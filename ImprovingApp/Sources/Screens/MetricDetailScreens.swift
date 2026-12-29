@@ -1,8 +1,9 @@
 import SwiftUI
 
-// MARK: - 0. Specific Trend Metric Detail Screen (Esfuerzo / Recuperación / Sueño / Estrés Trends — Never Forces HRV!)
+// MARK: - 0. Specific Trend Metric Detail Screen (v1.19.0 Light & OLED Dark Redesign)
 
 struct TrendMetricDetailScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let trend: EffortTrendItem
     let onBack: () -> Void
@@ -61,6 +62,7 @@ struct TrendMetricDetailScreen: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         let extractor = store.trendExtractor(for: trend.id)
         let window = store.customWindowSeries(spanDays: spanDays, windowPageOffset: windowPageOffset, extractor: extractor)
         let realPoints = window.realPoints
@@ -69,7 +71,7 @@ struct TrendMetricDetailScreen: View {
         let minVal: Double? = realPoints.min()
         let currentNumeric: Double? = store.currentDaySummary.flatMap(extractor)
         let displayVal: Double? = inspectedFloat ?? (windowPageOffset == 0 ? currentNumeric : nil) ?? realPoints.last
-        let accent = Color(hex: trend.lineColorHex)
+        let accent = DetailSemanticColors.harmonizedTrendLineColor(hex: trend.lineColorHex)
         let multiTrends = WhoopPhysiologyEngine.computeMultiPeriodTrendRows(
             history: store.activeHistory,
             anchorDate: store.selectedDate,
@@ -77,13 +79,14 @@ struct TrendMetricDetailScreen: View {
         )
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
                 headerChartSection(window: window, displayVal: displayVal, avgVal: avgVal, accent: accent)
                 detailsSection(avgVal: avgVal, maxVal: maxVal, minVal: minVal, accent: accent, multiTrends: multiTrends)
             }
+            .padding(.horizontal, 16)
             .padding(.bottom, 150)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
     @ViewBuilder
@@ -108,73 +111,79 @@ struct TrendMetricDetailScreen: View {
             ?? (hasRealPoints ? rollingBand.highs.last : nil) ?? trend.bandHigh
 
         VStack(alignment: .leading, spacing: 14) {
-            DetailSheetHeader(title: trend.title, onBack: onBack)
+            HStack {
+                AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 13.5, action: onBack)
+                Spacer()
+                Text(trend.title)
+                    .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Color.clear.frame(width: 38, height: 38)
+            }
+            .padding(.top, 6)
 
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
                     if let val = displayVal {
                         Text(formatValue(val))
-                            .font(ImprovingFont.displayLarge(31))
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                     } else {
                         Text("Sin datos")
-                            .font(ImprovingFont.displayLarge(28))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                     Text(inspectedDate ?? window.windowRangeLabel)
-                        .font(ImprovingFont.caption(13))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 3) {
+                VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 5) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 2).fill(accent.opacity(0.24)).frame(width: 11, height: 11)
-                            VStack(spacing: 5) {
-                                Rectangle().fill(accent.opacity(0.75)).frame(width: 11, height: 1.5)
-                                Rectangle().fill(accent.opacity(0.65)).frame(width: 11, height: 1.5)
-                            }
-                        }
+                        Image(systemName: "water.waves")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(accent)
                         Text("Zona tendencia")
-                            .font(ImprovingFont.cardTitle(13))
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundColor(accent)
                     }
                     Text("\(formatValue(activeBandLow)) – \(formatValue(activeBandHigh))")
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.semibold)
                         .monospacedDigit()
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                 }
             }
-            .padding(.horizontal, 16)
 
-            HealthMetricBaselineChart(
-                optionalPoints: window.values,
-                dates: window.dates,
-                bandLow: trend.bandLow,
-                bandHigh: trend.bandHigh,
-                priorPoints: window.priorValues,
-                rollingBandLow: rollingBand.lows,
-                rollingBandHigh: rollingBand.highs,
-                averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
-                accentColor: accent,
-                valueFormatter: { formatValue($0) },
-                onPointSelected: { idx, v, d in
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        inspectedIndex = idx
-                        inspectedFloat = v
-                        inspectedDate = d
-                    }
+            AiSurfaceCard(cornerRadius: 22) {
+                VStack(spacing: 14) {
+                    HealthMetricBaselineChart(
+                        optionalPoints: window.values,
+                        dates: window.dates,
+                        bandLow: trend.bandLow,
+                        bandHigh: trend.bandHigh,
+                        priorPoints: window.priorValues,
+                        rollingBandLow: rollingBand.lows,
+                        rollingBandHigh: rollingBand.highs,
+                        averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
+                        accentColor: accent,
+                        valueFormatter: { formatValue($0) },
+                        onPointSelected: { idx, v, d in
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                inspectedIndex = idx
+                                inspectedFloat = v
+                                inspectedDate = d
+                            }
+                        }
+                    )
+
+                    rangeSelectorBar(window: window)
                 }
-            )
-            .padding(.horizontal, 14)
-
-            rangeSelectorBar(window: window)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 16)
+                .padding(16)
+            }
         }
-        .background(BevelColors.sheetHeaderBg)
     }
 
     @ViewBuilder
@@ -182,6 +191,7 @@ struct TrendMetricDetailScreen: View {
         HStack(spacing: 6) {
             Button {
                 if window.canStepBackward {
+                    AppHaptics.selection()
                     inspectedIndex = nil
                     inspectedFloat = nil
                     inspectedDate = nil
@@ -189,38 +199,44 @@ struct TrendMetricDetailScreen: View {
                 }
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(window.canStepBackward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(!window.canStepBackward)
 
             HStack(spacing: 2) {
                 ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
                     let active = selectedRange == r
                     Button {
+                        AppHaptics.selection()
                         inspectedIndex = nil
                         inspectedFloat = nil
                         inspectedDate = nil
                         windowPageOffset = 0
                         selectedRange = r
                     } label: {
-                        Text(r)
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(active ? .white : BevelColors.textSecondary)
+                        Text(r.replacingOccurrences(of: " ", with: ""))
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium, design: .rounded))
+                            .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
+                            .background(Capsule().fill(active ? AiRedesignPalette.card : .clear))
+                            .overlay(Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.75))
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(Capsule().fill(BevelColors.cardSubtle))
+            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+            .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
 
             Button {
                 if window.canStepForward {
+                    AppHaptics.selection()
                     inspectedIndex = nil
                     inspectedFloat = nil
                     inspectedDate = nil
@@ -228,11 +244,13 @@ struct TrendMetricDetailScreen: View {
                 }
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(window.canStepForward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(!window.canStepForward)
         }
     }
@@ -245,39 +263,44 @@ struct TrendMetricDetailScreen: View {
         accent: Color,
         multiTrends: [MetricTrendPeriodRow]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 summaryPill(label: "Promedio", value: avgVal.map(formatValue) ?? "--", color: accent)
-                summaryPill(label: "Máximo", value: maxVal.map(formatValue) ?? "--", color: BevelColors.textPrimary)
-                summaryPill(label: "Mínimo", value: minVal.map(formatValue) ?? "--", color: BevelColors.textSecondary)
+                summaryPill(label: "Máximo", value: maxVal.map(formatValue) ?? "--", color: AiRedesignPalette.textPrimary)
+                summaryPill(label: "Mínimo", value: minVal.map(formatValue) ?? "--", color: AiRedesignPalette.textSecondary)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Tendencias por período")
-                    .font(ImprovingFont.sectionTitle(17.5))
-                    .foregroundColor(BevelColors.textPrimary)
+            AiSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Tendencias por período")
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 15)
+                        .padding(.bottom, 10)
 
-                BevelCard(cornerRadius: 18) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(multiTrends.enumerated()), id: \.element.id) { idx, row in
-                            multiPeriodRowView(row: row, accent: accent)
-                            if idx < multiTrends.count - 1 {
-                                Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                            }
-                        }
+                    ForEach(Array(multiTrends.enumerated()), id: \.element.id) { idx, row in
+                        Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+                        multiPeriodRowView(row: row, accent: accent)
                     }
                 }
+                .padding(.bottom, 4)
             }
 
             if !trend.detailNote.isEmpty {
-                BevelCard(cornerRadius: 18) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Sobre esta tendencia")
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                AiSurfaceCard(cornerRadius: 20) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                            Text("Sobre esta tendencia")
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                        }
                         Text(trend.detailNote)
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -285,8 +308,6 @@ struct TrendMetricDetailScreen: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
     }
 
     @ViewBuilder
@@ -295,12 +316,12 @@ struct TrendMetricDetailScreen: View {
         HStack {
             Text(row.label)
                 .font(ImprovingFont.body(13.5))
-                .foregroundColor(BevelColors.textSecondary)
+                .foregroundColor(AiRedesignPalette.textSecondary)
             Spacer()
             Text(latestVal.map(formatValue) ?? "--")
-                .font(ImprovingFont.cardTitle(14))
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textPrimary)
+                .foregroundColor(AiRedesignPalette.textPrimary)
             if let delta = row.delta {
                 let isIntTrend = (trend.id == "t_steps" || trend.id == "t_kcal")
                 let dTxt: String = {
@@ -316,17 +337,16 @@ struct TrendMetricDetailScreen: View {
                     return String(format: "%+.1f", locale: Locale(identifier: "es_ES"), delta)
                 }()
                 let deltaColor: Color = {
-                    guard abs(delta) >= 0.05 else { return BevelColors.textMuted }
+                    guard abs(delta) >= 0.05 else { return AiRedesignPalette.textMuted }
                     if Self.neutralTrendIds.contains(trend.id) {
                         return accent
                     }
                     let isLowerBetter = Self.lowerIsBetterTrendIds.contains(trend.id)
                     let isImprovement = isLowerBetter ? (delta < 0) : (delta > 0)
-                    return isImprovement ? BevelColors.greenPrimary : BevelColors.coralHigh
+                    return isImprovement ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral
                 }()
                 Text(dTxt)
-                    .font(ImprovingFont.caption(12))
-                    .fontWeight(.semibold)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -335,22 +355,22 @@ struct TrendMetricDetailScreen: View {
             } else {
                 Text("--")
                     .font(ImprovingFont.caption(12))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                     .frame(width: 64, alignment: .trailing)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
     private func summaryPill(label: String, value: String, color: Color) -> some View {
-        BevelCard(cornerRadius: 14) {
+        AiSurfaceCard(cornerRadius: 16) {
             VStack(spacing: 4) {
                 Text(label)
                     .font(ImprovingFont.caption(11))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                 Text(value)
-                    .font(ImprovingFont.cardTitle(13.5))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(color)
                     .lineLimit(1)
@@ -363,9 +383,10 @@ struct TrendMetricDetailScreen: View {
     }
 }
 
-// MARK: - 1. Health Monitor Metric Detail Sheet (7 d | 30 d | 3 M | 6 M | 1 A + Working < > Time Navigation + Zero Fake Data)
+// MARK: - 1. Health Monitor Metric Detail Screen (v1.19.0 Light & OLED Dark Redesign — All 5 Vitals + Sleep)
 
 struct HealthMetricDetailScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onBack: () -> Void
 
@@ -409,18 +430,18 @@ struct HealthMetricDetailScreen: View {
         switch kind {
         case .respiratoryRate:
             return [
-                "La FR registra tus respiraciones por minuto durante el sueño.",
-                "La FR suele tener un nivel similar todas las noches, por lo que, en caso de observar un gran cambio, puede deberse a cansancio, infección, alergias o cambios de altitud."
+                "La frecuencia respiratoria registra tus respiraciones por minuto durante el sueño.",
+                "Suele mantenerse muy estable cada noche; subidas sostenidas pueden señalar fatiga, infección, alergias o cambios de altitud."
             ]
         case .restingHeartRate:
             return [
-                "La FCR mide el promedio de los latidos del corazón por minuto mientras estás completamente en reposo.",
-                "Una FCR más baja suele reflejar mejor eficiencia cardiovascular, mientras que subidas temporales pueden señalar fatiga o falta de recuperación."
+                "La frecuencia cardíaca en reposo mide tus pulsaciones medias por minuto durante el descanso profundo.",
+                "Una FCR más baja refleja mayor eficiencia cardiovascular, mientras que subidas temporales pueden avisar de estrés o fatiga."
             ]
         case .hrv:
             return [
-                "La VFC en reposo es la variación temporal entre latidos mientras duermes y refleja el equilibrio de tu sistema nervioso autónomo.",
-                "Si sube indica buena adaptación; si baja varios días seguidos puede señalar sobrecarga, estrés o descanso insuficiente."
+                "La variabilidad de la frecuencia cardíaca (RMSSD) mide la variación en milisegundos entre latidos consecutivos y refleja la actividad del sistema nervioso parasimpático.",
+                "Valores más altos respecto a tu línea base indican buena recuperación y disponibilidad fisiológica."
             ]
         case .oxygenSaturation:
             return [
@@ -430,7 +451,7 @@ struct HealthMetricDetailScreen: View {
         case .wristTemperature:
             return [
                 "La temperatura de la muñeca se muestra siempre como desviación (Δ °C) respecto a tu línea base nocturna, unificando Apple Watch, WHOOP y Helio Strap en la misma escala.",
-                "Valores cercanos o por debajo de 0,0 °C reflejan buena recuperación y termorregulación; subidas sostenidas (+0,5 °C o más) suelen avisar de estrés fisiológico, inicio de enfermedad o fase lútea."
+                "Valores cercanos o por debajo de 0,0 °C reflejan buena termorregulación; subidas sostenidas (+0,5 °C o más) suelen avisar de estrés fisiológico, enfermedad o fase lútea."
             ]
         case .sleepDuration:
             return [
@@ -440,7 +461,26 @@ struct HealthMetricDetailScreen: View {
         }
     }
 
+    private func computeWeekdaySleepAvgs(for kind: HealthMetricKind) -> [(String, Double)] {
+        guard kind == .sleepDuration else { return [] }
+        let cal = Calendar.current
+        var buckets: [Int: [Double]] = [:]
+        for (iso, summary) in store.activeHistory {
+            guard let mins = summary.asleepMinutes, mins > 0, let dt = store.isoFormatter.date(from: iso) else { continue }
+            let wd = cal.component(.weekday, from: dt)
+            buckets[wd, default: []].append(Double(mins) / 60.0)
+        }
+        guard !buckets.isEmpty else { return [] }
+        let order: [(Int, String)] = [(2, "lun"), (3, "mar"), (4, "mié"), (5, "jue"), (6, "vie"), (7, "sáb"), (1, "dom")]
+        return order.map { wd, name in
+            let arr = buckets[wd] ?? []
+            let mean = arr.isEmpty ? 0.0 : arr.reduce(0, +) / Double(arr.count)
+            return (name, mean)
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let kind = store.selectedHealthMetric
         let personalBand = store.personalVitalNormalBand(for: kind)
         let window = store.metricWindowSeries(for: kind, spanDays: spanDays, windowPageOffset: windowPageOffset)
@@ -464,418 +504,187 @@ struct HealthMetricDetailScreen: View {
         case .restingHeartRate: store.dataAvailability.hasRestingHrData ? store.restingHrBpm : nil
         case .hrv: store.dataAvailability.hasHrvData ? store.hrvMs : nil
         case .oxygenSaturation: store.spo2Value
-        case .wristTemperature:
-            store.resolvedWristTempDeltaCToday
+        case .wristTemperature: store.resolvedWristTempDeltaCToday
         case .sleepDuration: store.currentDaySummary?.asleepMinutes.map { Double($0) / 60.0 }
         }
         let avgVal: Double? = realPoints.isEmpty ? nil : (realPoints.reduce(0, +) / Double(realPoints.count))
         let displayVal: Double? = inspectedFloat ?? (windowPageOffset == 0 ? currentNumeric : nil) ?? realPoints.last
 
-        // Real weekday sleep distribution (only computed from real recorded sleep days!)
-        let weekdaySleepAvgs: [(String, Double)] = {
-            guard kind == .sleepDuration else { return [] }
-            let cal = Calendar.current
-            var buckets: [Int: [Double]] = [:]
-            for (iso, summary) in store.activeHistory {
-                guard let mins = summary.asleepMinutes, mins > 0, let dt = store.isoFormatter.date(from: iso) else { continue }
-                let wd = cal.component(.weekday, from: dt) // 1=Sun .. 7=Sat
-                buckets[wd, default: []].append(Double(mins) / 60.0)
-            }
-            guard !buckets.isEmpty else { return [] }
-            let order: [(Int, String)] = [(2, "lun"), (3, "mar"), (4, "mié"), (5, "jue"), (6, "vie"), (7, "sáb"), (1, "dom")]
-            return order.map { wd, name in
-                let arr = buckets[wd] ?? []
-                let mean = arr.isEmpty ? 0.0 : arr.reduce(0, +) / Double(arr.count)
-                return (name, mean)
-            }
-        }()
+        let weekdaySleepAvgs = computeWeekdaySleepAvgs(for: kind)
 
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: kind.title, onBack: onBack)
-
-                        HStack(alignment: .bottom) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                if let val = displayVal {
-                                    if kind == .sleepDuration {
-                                        let totalM = Int((val * 60.0).rounded())
-                                        Text("\(totalM / 60) h \(String(format: "%02d", totalM % 60)) min")
-                                            .font(ImprovingFont.displayLarge(31))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textPrimary)
-                                    } else {
-                                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                            if kind == .wristTemperature {
-                                                Text(ImprovingStore.formatTempDelta(val, includeUnit: false))
-                                                    .font(ImprovingFont.displayLarge(33))
-                                                    .monospacedDigit()
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                                Text("°C")
-                                                    .font(ImprovingFont.sectionTitle(19))
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                            } else {
-                                                EmptyView().animatableNumber(
-                                                    val,
-                                                    decimals: 1,
-                                                    font: ImprovingFont.displayLarge(33),
-                                                    color: BevelColors.textPrimary
-                                                )
-                                                if !kind.unit.isEmpty {
-                                                    Text(kind.unit)
-                                                        .font(ImprovingFont.sectionTitle(19))
-                                                        .foregroundColor(BevelColors.textPrimary)
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Text("Sin datos")
-                                        .font(ImprovingFont.displayLarge(28))
-                                        .foregroundColor(BevelColors.textMuted)
-                                }
-                                Text(inspectedDate ?? window.windowRangeLabel)
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 3) {
-                                HStack(spacing: 5) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 2).fill(BevelColors.greenPrimary.opacity(0.24)).frame(width: 11, height: 11)
-                                        VStack(spacing: 5) {
-                                            Rectangle().fill(BevelColors.greenPrimary.opacity(0.8)).frame(width: 11, height: 1.5)
-                                            Rectangle().fill(BevelColors.greenPrimary.opacity(0.65)).frame(width: 11, height: 1.5)
-                                        }
-                                    }
-                                    Text("Zona tendencia")
-                                        .font(ImprovingFont.cardTitle(13.5))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                }
-                                Text({
-                                    if kind == .sleepDuration {
-                                        let lowMin = max(0, Int((activeBandLow * 60.0).rounded()))
-                                        let highMin = max(0, Int((activeBandHigh * 60.0).rounded()))
-                                        return "\(lowMin / 60) h \(String(format: "%02d", lowMin % 60)) min – \(highMin / 60) h \(String(format: "%02d", highMin % 60)) min"
-                                    } else if kind == .wristTemperature {
-                                        return "\(ImprovingStore.formatTempDelta(activeBandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(activeBandHigh, includeUnit: true))"
-                                    } else {
-                                        return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), activeBandLow, activeBandHigh, kind.unit)
-                                    }
-                                }())
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.semibold)
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-
-                        // Metric Switcher Pills
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(HealthMetricKind.allCases) { item in
-                                    let active = item == kind
-                                    Button {
-                                        inspectedIndex = nil
-                                        inspectedFloat = nil
-                                        inspectedDate = nil
-                                        windowPageOffset = 0
-                                        store.selectedHealthMetric = item
-                                    } label: {
-                                        Text(item.title)
-                                            .font(ImprovingFont.caption(12.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(active ? .white : BevelColors.textSecondary)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-
-                        // Sparse Interactive Baseline Chart with Curved Rolling Trend Zone
-                        HealthMetricBaselineChart(
-                            optionalPoints: window.values,
-                            dates: window.dates,
-                            bandLow: bandLow,
-                            bandHigh: bandHigh,
-                            priorPoints: window.priorValues,
-                            rollingBandLow: rollingBand.lows,
-                            rollingBandHigh: rollingBand.highs,
-                            averageText: avgVal.map { a in
-                                if kind == .sleepDuration {
-                                    let totMin = max(0, Int((a * 60.0).rounded()))
-                                    return String(format: "Prom. %d h %02d min", totMin / 60, totMin % 60)
-                                } else if kind == .wristTemperature {
-                                    return "Prom. \(ImprovingStore.formatTempDelta(a, includeUnit: true))"
-                                } else {
-                                    return String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
-                                }
-                            } ?? "",
-                            accentColor: BevelColors.greenPrimary,
-                            valueFormatter: { v in
-                                if kind == .sleepDuration {
-                                    let totMin = max(0, Int((v * 60.0).rounded()))
-                                    return String(format: "%d h %02d min", totMin / 60, totMin % 60)
-                                } else if kind == .wristTemperature {
-                                    return ImprovingStore.formatTempDelta(v, includeUnit: true)
-                                } else {
-                                    return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
-                                }
-                            },
-                            onPointSelected: { idx, v, d in
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    inspectedIndex = idx
-                                    inspectedFloat = v
-                                    inspectedDate = d
-                                }
-                            }
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Clean Top Header Bar (X | Title | Lectura real pill)
+                    HStack(spacing: 8) {
+                        AiCircleIconButton(
+                            systemName: "xmark",
+                            size: 38,
+                            iconSize: 13.5,
+                            foreground: AiRedesignPalette.textPrimary,
+                            action: onBack
                         )
-                        .padding(.horizontal, 14)
-
-                        // Interactive Range Selector: < [ 7 d | 30 d | 3 M | 6 M | 1 A ] 📅 >
-                        HStack(spacing: 6) {
-                            Button {
-                                if window.canStepBackward {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    inspectedIndex = nil
-                                    inspectedFloat = nil
-                                    inspectedDate = nil
-                                    windowPageOffset += 1
-                                }
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
-                            }
-                            .disabled(!window.canStepBackward)
-
-                            HStack(spacing: 2) {
-                                ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
-                                    let active = store.selectedHealthRange == r
-                                    Button {
-                                        UISelectionFeedbackGenerator().selectionChanged()
-                                        inspectedIndex = nil
-                                        inspectedFloat = nil
-                                        inspectedDate = nil
-                                        windowPageOffset = 0
-                                        store.selectedHealthRange = r
-                                    } label: {
-                                        Text(r)
-                                            .font(ImprovingFont.caption(11.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(active ? .white : BevelColors.textSecondary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 6)
-                                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
-                                    }
-                                }
-                            }
-                            .padding(3)
-                            .background(Capsule().fill(BevelColors.cardSubtle))
-
-                            CalendarAnchorButton(
-                                store: store,
-                                preferredTab: kind == .sleepDuration ? .sleep : .recovery,
-                                onDateSelected: { _ in
-                                    windowPageOffset = 0
-                                    inspectedIndex = nil
-                                    inspectedFloat = nil
-                                    inspectedDate = nil
-                                }
-                            ) {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(BevelColors.cardSubtle))
-                            }
-
-                            Button {
-                                if window.canStepForward {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    inspectedIndex = nil
-                                    inspectedFloat = nil
-                                    inspectedDate = nil
-                                    windowPageOffset = max(0, windowPageOffset - 1)
-                                }
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
-                            }
-                            .disabled(!window.canStepForward)
+                        Spacer()
+                        Text(kind.title)
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(displayVal != nil ? "Lectura real" : "Sin lecturas")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 16)
+                        .foregroundColor(displayVal != nil ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textMuted)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(Capsule().fill(displayVal != nil ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
+                        .overlay(Capsule().strokeBorder(displayVal != nil ? AiRedesignPalette.emeraldPillFg.opacity(0.28) : AiRedesignPalette.cardBorder, lineWidth: 0.8))
                     }
-                    .background(BevelColors.sheetHeaderBg)
+                    .padding(.top, 6)
 
-                    VStack(alignment: .leading, spacing: 18) {
-                        // Unified Collapsible Continuous Readings Card with Night / Day Switcher for VFC, SpO₂ & FR
-                        if kind == .hrv || kind == .oxygenSaturation || kind == .respiratoryRate {
-                            let nightSeries = store.healthMonitorVitalSeries(for: kind, period: .night)
-                            let daySeries = store.healthMonitorVitalSeries(for: kind, period: .day)
-                            if !nightSeries.samples.isEmpty || !daySeries.samples.isEmpty {
-                                HealthMonitorContinuousReadingsCard(
-                                    store: store,
-                                    kind: kind,
-                                    nightSeries: nightSeries,
-                                    daySeries: daySeries,
-                                    session: store.currentDaySummary?.sleepSession ?? store.watchRawByDate[store.selectedDateIso]?.sleepSession
-                                )
+                    // 2. Hero Value & Trend Zone Row
+                    heroMetricRow(
+                        kind: kind,
+                        displayVal: displayVal,
+                        dateLabel: inspectedDate ?? window.windowRangeLabel,
+                        activeBandLow: activeBandLow,
+                        activeBandHigh: activeBandHigh
+                    )
+
+                    // 3. Scrollable Vital Switcher Pills
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(HealthMetricKind.allCases) { item in
+                                let active = item == kind
+                                Button {
+                                    AppHaptics.selection()
+                                    inspectedIndex = nil
+                                    inspectedFloat = nil
+                                    inspectedDate = nil
+                                    windowPageOffset = 0
+                                    store.selectedHealthMetric = item
+                                } label: {
+                                    Text(item.title)
+                                        .font(.system(size: 12.5, weight: active ? .bold : .medium, design: .rounded))
+                                        .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8.5)
+                                        .background(
+                                            Capsule()
+                                                .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                                                .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(active ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.9)
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(.vertical, 2)
+                    }
 
-                        // Estabilidad de VFC (CV% 7d), Detector de Falso Verde y Ventana de Pico
-                        if kind == .hrv {
-                            HrvStabilityAndPeakCard(store: store)
-                        }
-
-                        // Real Weekly Sleep Distribution (only if real sleep days exist!)
-                        if kind == .sleepDuration && !weekdaySleepAvgs.isEmpty {
-                            let maxHrs = max(weekdaySleepAvgs.map(\.1).max() ?? 9.0, 1.0)
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Distribución semanal del sueño")
-                                    .font(ImprovingFont.sectionTitle(17.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-
-                                HStack(spacing: 4) {
-                                    ForEach(weekdaySleepAvgs, id: \.0) { name, hrs in
-                                        let intensity = hrs > 0 ? min(max(hrs / maxHrs, 0.22), 1.0) : 0.08
-                                        VStack(spacing: 6) {
-                                            RoundedRectangle(cornerRadius: 5)
-                                                .fill(hrs > 0 ? BevelColors.greenPrimary.opacity(intensity) : BevelColors.trackGroove)
-                                                .frame(height: 16)
-                                            Text(name)
-                                                .font(ImprovingFont.caption(12))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                        }
-                                        .frame(maxWidth: .infinity)
+                    // 4. Unified Rolling Ribbon Chart + Range Pagination Surface Card
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(spacing: 14) {
+                            HealthMetricBaselineChart(
+                                optionalPoints: window.values,
+                                dates: window.dates,
+                                bandLow: bandLow,
+                                bandHigh: bandHigh,
+                                priorPoints: window.priorValues,
+                                rollingBandLow: rollingBand.lows,
+                                rollingBandHigh: rollingBand.highs,
+                                averageText: avgVal.map { a in
+                                    if kind == .sleepDuration {
+                                        let totMin = max(0, Int((a * 60.0).rounded()))
+                                        return String(format: "Prom. %d h %02d min", totMin / 60, totMin % 60)
+                                    } else if kind == .wristTemperature {
+                                        return "Prom. \(ImprovingStore.formatTempDelta(a, includeUnit: true))"
+                                    } else {
+                                        return String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
+                                    }
+                                } ?? "",
+                                accentColor: DetailSemanticColors.recoveryGreen,
+                                valueFormatter: { v in
+                                    if kind == .sleepDuration {
+                                        let totMin = max(0, Int((v * 60.0).rounded()))
+                                        return String(format: "%d h %02d min", totMin / 60, totMin % 60)
+                                    } else if kind == .wristTemperature {
+                                        return ImprovingStore.formatTempDelta(v, includeUnit: true)
+                                    } else {
+                                        return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
+                                    }
+                                },
+                                onPointSelected: { idx, v, d in
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        inspectedIndex = idx
+                                        inspectedFloat = v
+                                        inspectedDate = d
                                     }
                                 }
-                            }
+                            )
+
+                            healthRangeControlBar(kind: kind, window: window)
                         }
+                        .padding(16)
+                    }
 
-                        // Análisis de tendencias (Strict Zero Fabrication!)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Análisis de tendencias")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("Comparando el período actual frente a tus medias históricas reales")
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                    // 5. Collapsible Continuous Readings Card with Smart Night/Day Switcher (VFC, SpO₂, FR)
+                    if kind == .hrv || kind == .oxygenSaturation || kind == .respiratoryRate {
+                        let nightSeries = store.healthMonitorVitalSeries(for: kind, period: .night)
+                        let daySeries = store.healthMonitorVitalSeries(for: kind, period: .day)
+                        if !nightSeries.samples.isEmpty || !daySeries.samples.isEmpty {
+                            HealthMonitorContinuousReadingsCard(
+                                store: store,
+                                kind: kind,
+                                nightSeries: nightSeries,
+                                daySeries: daySeries,
+                                session: store.currentDaySummary?.sleepSession ?? store.watchRawByDate[store.selectedDateIso]?.sleepSession
+                            )
                         }
+                    }
 
-                        BevelCard(cornerRadius: 20) {
-                            VStack(spacing: 0) {
-                                HStack {
-                                    Text("Período").frame(width: 82, alignment: .leading)
-                                    Text("Variación")
-                                    Spacer()
-                                    Text("Tendencia").frame(width: 96, alignment: .trailing)
-                                }
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textMuted)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 14)
-                                .padding(.bottom, 8)
+                    // 6. Estabilidad de la VFC Card (HRV only)
+                    if kind == .hrv {
+                        HrvStabilityAndPeakCard(store: store)
+                    }
 
-                                let periods = [7, 14, 30, 90, 365]
-                                ForEach(Array(periods.enumerated()), id: \.offset) { idx, p in
-                                    let pSeries = store.metricWindowSeries(for: kind, spanDays: p, windowPageOffset: 0)
-                                    let pReal = pSeries.realPoints
+                    // 7. Weekly Sleep Distribution (Sleep Duration only)
+                    if kind == .sleepDuration && !weekdaySleepAvgs.isEmpty {
+                        weeklySleepDistributionCard(weekdaySleepAvgs: weekdaySleepAvgs)
+                    }
 
-                                    HStack {
-                                        Text(p == 365 ? "1 año" : "\(p) días")
-                                            .font(ImprovingFont.body(14))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .frame(width: 82, alignment: .leading)
+                    // 8. Análisis de tendencias Unified Card
+                    trendAnalysisCard(kind: kind)
 
-                                        if pReal.count >= 2, let latest = pReal.last {
-                                            let pAvg = pReal.reduce(0, +) / Double(pReal.count)
-                                            let delta = latest - pAvg
-                                            let sigThreshold: Double = switch kind {
-                                            case .hrv: 3.5
-                                            case .sleepDuration: 0.35
-                                            case .wristTemperature: 0.25
-                                            case .restingHeartRate: 1.5
-                                            case .respiratoryRate: 0.6
-                                            case .oxygenSaturation: 0.8
-                                            }
-                                            let isSignificant = abs(delta) >= sigThreshold
-                                            let lowerIsBetter = (kind == .restingHeartRate || kind == .respiratoryRate || kind == .wristTemperature)
-                                            let isGoodChange = lowerIsBetter ? (delta < 0) : (delta > 0)
-                                            let icon = !isSignificant ? "arrow.right.circle.fill" : (delta > 0 ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                                            let color: Color = !isSignificant
-                                                ? BevelColors.textMuted
-                                                : (isGoodChange ? BevelColors.greenPrimary : BevelColors.coralHigh)
-
-                                            HStack(spacing: 7) {
-                                                Image(systemName: icon)
-                                                    .font(.system(size: 16))
-                                                    .foregroundColor(color)
-                                                Text(kind == .sleepDuration
-                                                     ? String(format: "%+d min", Int((delta * 60).rounded()))
-                                                     : (kind == .wristTemperature
-                                                        ? ImprovingStore.formatTempDelta(delta, includeUnit: true)
-                                                        : String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)))
-                                                    .font(ImprovingFont.cardTitle(14))
-                                                    .monospacedDigit()
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                            }
-                                            Spacer()
-                                            TrendSparklineWithBand(
-                                                optionalPoints: pSeries.values,
-                                                lineColor: color,
-                                                fillUnder: true
-                                            )
-                                            .frame(width: 96, height: 24)
-                                        } else {
-                                            Text("Sin datos suficientes")
-                                                .font(ImprovingFont.caption(12.5))
-                                                .foregroundColor(BevelColors.textMuted)
-                                            Spacer()
-                                        }
-                                    }
-                                    .padding(.vertical, 12)
-                                    .padding(.horizontal, 16)
-
-                                    if idx < periods.count - 1 {
-                                        Divider().background(BevelColors.divider).padding(.horizontal, 16)
-                                    }
-                                }
-                            }
-                        }
-
-                        // Educational Block
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "info.circle").font(.system(size: 14)).foregroundColor(BevelColors.textSecondary)
-                                Text(kind.title).font(ImprovingFont.cardTitle(14.5)).foregroundColor(BevelColors.textSecondary)
+                    // 9. Bottom Educational Info Card
+                    AiSurfaceCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                Text(kind.title)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             }
                             ForEach(educationalText(for: kind), id: \.self) { para in
                                 Text(para)
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.body(13))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineSpacing(2.5)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 20).fill(BevelColors.card.opacity(0.7)))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
                 }
+                .padding(.horizontal, 16)
                 .padding(.bottom, 185)
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
@@ -890,7 +699,7 @@ struct HealthMetricDetailScreen: View {
                 )
             }
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)_\(store.hideAiMessages)") {
             guard store.shouldShowEmbeddedAiMessages else { return }
             let valStr = displayVal.map { v in
@@ -921,11 +730,311 @@ struct HealthMetricDetailScreen: View {
             }
         }
     }
+
+    // MARK: - Modular Subviews for HealthMetricDetailScreen
+
+    @ViewBuilder
+    private func heroMetricRow(
+        kind: HealthMetricKind,
+        displayVal: Double?,
+        dateLabel: String,
+        activeBandLow: Double,
+        activeBandHigh: Double
+    ) -> some View {
+        let rangeString: String = {
+            if kind == .sleepDuration {
+                let lowMin = max(0, Int((activeBandLow * 60.0).rounded()))
+                let highMin = max(0, Int((activeBandHigh * 60.0).rounded()))
+                return "\(lowMin / 60) h \(String(format: "%02d", lowMin % 60)) min – \(highMin / 60) h \(String(format: "%02d", highMin % 60)) min"
+            } else if kind == .wristTemperature {
+                return "\(ImprovingStore.formatTempDelta(activeBandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(activeBandHigh, includeUnit: true))"
+            } else {
+                return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), activeBandLow, activeBandHigh, kind.unit)
+            }
+        }()
+
+        HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let val = displayVal {
+                    if kind == .sleepDuration {
+                        let totalM = Int((val * 60.0).rounded())
+                        Text("\(totalM / 60) h \(String(format: "%02d", totalM % 60)) min")
+                            .font(.system(size: 31, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                    } else if kind == .wristTemperature {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(ImprovingStore.formatTempDelta(val, includeUnit: false))
+                                .font(.system(size: 34, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("°C")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), val))
+                                .font(.system(size: 35, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            if !kind.unit.isEmpty {
+                                Text(kind.unit)
+                                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+                        }
+                    }
+                } else {
+                    Text("Sin datos")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                }
+                Text(dateLabel)
+                    .font(ImprovingFont.caption(12.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+            }
+
+            Spacer(minLength: 6)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: "water.waves")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(DetailSemanticColors.recoveryGreen)
+                    Text("Zona tendencia")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(DetailSemanticColors.recoveryGreen)
+                }
+                Text(rangeString)
+                    .font(ImprovingFont.caption(12))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+            }
+        }
+    }
+
+    private func healthRangeControlBar(kind: HealthMetricKind, window: MetricWindowSeries) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                if window.canStepBackward {
+                    AppHaptics.selection()
+                    inspectedIndex = nil
+                    inspectedFloat = nil
+                    inspectedDate = nil
+                    windowPageOffset += 1
+                }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(window.canStepBackward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .disabled(!window.canStepBackward)
+
+            HStack(spacing: 2) {
+                ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
+                    let active = store.selectedHealthRange == r
+                    Button {
+                        AppHaptics.selection()
+                        inspectedIndex = nil
+                        inspectedFloat = nil
+                        inspectedDate = nil
+                        windowPageOffset = 0
+                        store.selectedHealthRange = r
+                    } label: {
+                        Text(r.replacingOccurrences(of: " ", with: ""))
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium, design: .rounded))
+                            .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(active ? AiRedesignPalette.card : Color.clear)
+                                    .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
+                            )
+                            .overlay(Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+            .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+
+            CalendarAnchorButton(
+                store: store,
+                preferredTab: kind == .sleepDuration ? .sleep : .recovery,
+                onDateSelected: { _ in
+                    windowPageOffset = 0
+                    inspectedIndex = nil
+                    inspectedFloat = nil
+                    inspectedDate = nil
+                }
+            ) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+            }
+
+            Button {
+                if window.canStepForward {
+                    AppHaptics.selection()
+                    inspectedIndex = nil
+                    inspectedFloat = nil
+                    inspectedDate = nil
+                    windowPageOffset = max(0, windowPageOffset - 1)
+                }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(window.canStepForward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .disabled(!window.canStepForward)
+        }
+    }
+
+    private func weeklySleepDistributionCard(weekdaySleepAvgs: [(String, Double)]) -> some View {
+        let maxHrs = max(weekdaySleepAvgs.map(\.1).max() ?? 9.0, 1.0)
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Distribución semanal del sueño")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+
+                HStack(spacing: 6) {
+                    ForEach(weekdaySleepAvgs, id: \.0) { name, hrs in
+                        let intensity = hrs > 0 ? min(max(hrs / maxHrs, 0.25), 1.0) : 0.12
+                        VStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(hrs > 0 ? DetailSemanticColors.sleepBlue.opacity(intensity) : AiRedesignPalette.trackFill)
+                                .frame(height: 18)
+                            Text(name)
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func trendAnalysisCard(kind: HealthMetricKind) -> some View {
+        let periods = [7, 14, 30, 90, 365]
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Análisis de tendencias")
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Text("Comparando el período actual frente a tus medias históricas reales")
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+
+                HStack {
+                    Text("Período").frame(width: 82, alignment: .leading)
+                    Text("Variación")
+                    Spacer()
+                    Text("Tendencia").frame(width: 90, alignment: .trailing)
+                }
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+
+                Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+
+                ForEach(Array(periods.enumerated()), id: \.offset) { idx, p in
+                    let pSeries = store.metricWindowSeries(for: kind, spanDays: p, windowPageOffset: 0)
+                    let pReal = pSeries.realPoints
+
+                    HStack {
+                        Text(p == 365 ? "1 año" : "\(p) días")
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 82, alignment: .leading)
+
+                        if pReal.count >= 2, let latest = pReal.last {
+                            let pAvg = pReal.reduce(0, +) / Double(pReal.count)
+                            let delta = latest - pAvg
+                            let sigThreshold: Double = switch kind {
+                            case .hrv: 3.5
+                            case .sleepDuration: 0.35
+                            case .wristTemperature: 0.25
+                            case .restingHeartRate: 1.5
+                            case .respiratoryRate: 0.6
+                            case .oxygenSaturation: 0.8
+                            }
+                            let isSignificant = abs(delta) >= sigThreshold
+                            let lowerIsBetter = (kind == .restingHeartRate || kind == .respiratoryRate || kind == .wristTemperature)
+                            let isGoodChange = lowerIsBetter ? (delta < 0) : (delta > 0)
+                            let color: Color = !isSignificant
+                                ? AiRedesignPalette.textSecondary
+                                : (isGoodChange ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
+                            let deltaLabel: String = {
+                                if kind == .sleepDuration {
+                                    return String(format: "%+d min", Int((delta * 60).rounded()))
+                                } else if kind == .wristTemperature {
+                                    return ImprovingStore.formatTempDelta(delta, includeUnit: true)
+                                } else {
+                                    return String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)
+                                }
+                            }()
+
+                            Text(deltaLabel)
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(color)
+
+                            Spacer()
+
+                            TrendSparklineWithBand(
+                                optionalPoints: pSeries.values,
+                                lineColor: color,
+                                fillUnder: false
+                            )
+                            .frame(width: 86, height: 22)
+                        } else {
+                            Text("Sin datos suficientes")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                            Spacer()
+                        }
+                    }
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 16)
+
+                    if idx < periods.count - 1 {
+                        Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.bottom, 4)
+        }
+    }
 }
 
 /// Unified collapsible, touch-interactive Night / Day measurements card inside `HealthMetricDetailScreen`
 /// for VFC (HRV), Oxígeno en sangre (SpO₂), and Frecuencia respiratoria (FR).
 private struct HealthMonitorContinuousReadingsCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let kind: HealthMetricKind
     let nightSeries: HealthMonitorVitalSeriesSnapshot
@@ -955,18 +1064,26 @@ private struct HealthMonitorContinuousReadingsCard: View {
 
     private var accentColor: Color {
         switch kind {
-        case .hrv: return Color(hex: 0x5CE1E6)
-        case .oxygenSaturation: return Color(hex: 0x26B4F6)
-        case .respiratoryRate: return Color(hex: 0xA884FF)
-        default: return BevelColors.skyBlue
+        case .hrv: return DetailSemanticColors.recoveryGreen
+        case .oxygenSaturation: return DetailSemanticColors.sleepBlue
+        case .respiratoryRate: return AiRedesignPalette.primaryAccent
+        default: return AiRedesignPalette.primaryAccent
+        }
+    }
+
+    private var pillColors: (bg: Color, fg: Color) {
+        switch kind {
+        case .hrv: return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+        case .oxygenSaturation, .respiratoryRate: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        default: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
         }
     }
 
     private var iconName: String {
         switch kind {
-        case .hrv: return "waveform.path.ecg"
-        case .oxygenSaturation: return "drop.fill"
-        case .respiratoryRate: return "lungs.fill"
+        case .hrv: return "heart.text.square"
+        case .oxygenSaturation: return "drop"
+        case .respiratoryRate: return "lungs"
         default: return "waveform.path.ecg"
         }
     }
@@ -1020,28 +1137,20 @@ private struct HealthMonitorContinuousReadingsCard: View {
     }
 
     private func headerSubtitle(for active: HealthMonitorVitalSeriesSnapshot) -> String {
-        let nightCount = nightSeries.samples.count
-        let dayCount = daySeries.samples.count
-        if nightCount > 0 && dayCount > 0 {
-            return "Día (\(dayCount)) · Noche (\(nightCount))"
-        }
         let pts = active.samples
         guard !pts.isEmpty else { return "Noche y día" }
         let sorted = pts.map(\.value).sorted()
-        let minV = sorted.first ?? 0
-        let maxV = sorted.last ?? 0
         let centerV = kind == .hrv
             ? sorted[sorted.count / 2]
             : (sorted.reduce(0, +) / Double(sorted.count))
         let centerLbl = kind == .hrv ? "Mediana" : "Media"
         let periodTag = active.period == .night ? "Noche" : "Día"
-        let rangeStr: String = kind == .respiratoryRate
-            ? String(format: "%.1f–%.1f %@", locale: Locale(identifier: "es_ES"), minV, maxV, unitSuffix)
-            : String(format: "%.0f–%.0f%@", locale: Locale(identifier: "es_ES"), minV, maxV, kind == .oxygenSaturation ? "%" : " \(unitSuffix)")
-        return "\(periodTag) · \(centerLbl) \(formatSummaryValue(centerV)) · \(rangeStr)"
+        let src = active.isHelio ? "Helio Strap" : active.sourceLabel
+        return "\(periodTag) · \(centerLbl) \(formatSummaryValue(centerV)) · \(src)"
     }
 
     var body: some View {
+        let _ = colorScheme
         let active = activeSeries
         let pts = active.samples
         let sortedVals = pts.map(\.value).sorted()
@@ -1050,69 +1159,70 @@ private struct HealthMonitorContinuousReadingsCard: View {
         let avgV = sortedVals.isEmpty ? 0 : (sortedVals.reduce(0, +) / Double(sortedVals.count))
         let medV = sortedVals.isEmpty ? 0 : sortedVals[sortedVals.count / 2]
         let centerVal = (kind == .hrv) ? medV : avgV
-        let badgeColor: Color = active.isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue
-        let badgeIcon: String = (active.isWhoop || active.isHelio) ? "waveform.path.ecg" : "applewatch"
+        let pill = pillColors
 
-        BevelCard(cornerRadius: 20) {
+        let swsSpans: [ClosedRange<Int64>] = {
+            guard kind == .hrv, selectedPeriod == .night, store.hrvCalculationMethod == .whoop, let sess = session else {
+                return []
+            }
+            return sess.stages
+                .filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }
+                .map { $0.startEpochSec...$0.endEpochSec }
+        }()
+
+        AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: isExpanded ? 12 : 0) {
                 Button {
                     AppHaptics.selection()
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         if !isExpanded {
-                            // Always default to Daytime when available, else Nighttime, on each expand
                             userPickedPeriod = nil
                         }
                         isExpanded.toggle()
                     }
                 } label: {
-                    HStack(alignment: .center, spacing: 9) {
+                    HStack(alignment: .center, spacing: 10) {
                         Image(systemName: iconName)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(accentColor)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(accentColor.opacity(0.16)))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(pill.fg)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(pill.bg))
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(cardTitle)
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                             Text(headerSubtitle(for: active))
-                                .font(ImprovingFont.caption(11))
+                                .font(ImprovingFont.caption(11.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
-                                .lineLimit(1)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineLimit(2)
                         }
 
                         Spacer(minLength: 4)
 
                         if !active.samples.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: badgeIcon)
-                                    .font(.system(size: 9.5, weight: .bold))
-                                Text(active.isHelio ? "Helio Strap" : active.sourceLabel)
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(badgeColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(active.isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+                            Text(active.isHelio ? "Helio Strap" : active.sourceLabel)
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                                .lineLimit(1)
                         }
 
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 if isExpanded {
-                    Divider().background(BevelColors.divider)
-
-                    // Show ONLY periods that actually have recorded measurements (defaulting to Día if available, else Noche)
-                    if availablePeriods.count > 1 {
-                        HStack(spacing: 4) {
+                    // Period Switcher Pills + SWS Indicator
+                    HStack(spacing: 8) {
+                        if availablePeriods.count > 1 {
                             ForEach(availablePeriods) { period in
                                 let isSelected = (selectedPeriod == period)
                                 let count = (period == .night ? nightSeries.samples.count : daySeries.samples.count)
@@ -1123,72 +1233,47 @@ private struct HealthMonitorContinuousReadingsCard: View {
                                         userPickedPeriod = period
                                     }
                                 } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: period == .night ? "moon.fill" : "sun.max.fill")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                        Text(period.rawValue)
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(isSelected ? .bold : .medium)
-                                        Text("(\(count))")
-                                            .font(ImprovingFont.microLabel(10))
-                                            .monospacedDigit()
-                                            .opacity(isSelected ? 0.92 : 0.65)
-                                    }
-                                    .foregroundColor(isSelected ? BevelColors.textPrimary : BevelColors.textSecondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        Capsule().fill(isSelected ? accentColor.opacity(0.22) : Color.clear)
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(isSelected ? accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
-                                    )
+                                    Text("\(period.rawValue) (\(count))")
+                                        .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(isSelected ? pill.fg : AiRedesignPalette.textSecondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(isSelected ? pill.bg : AiRedesignPalette.nestedTile))
+                                        .overlay(Capsule().strokeBorder(isSelected ? pill.fg.opacity(0.32) : AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                                 }
                                 .buttonStyle(.plain)
                             }
-                        }
-                        .padding(3)
-                        .background(Capsule().fill(BevelColors.cardSubtle))
-                    } else if let onlyPeriod = availablePeriods.first {
-                        let count = (onlyPeriod == .night ? nightSeries.samples.count : daySeries.samples.count)
-                        HStack(spacing: 5) {
-                            Image(systemName: onlyPeriod == .night ? "moon.fill" : "sun.max.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(accentColor)
-                            Text(onlyPeriod.rawValue)
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.bold)
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("(\(count))")
-                                .font(ImprovingFont.microLabel(10))
+                        } else if let onlyPeriod = availablePeriods.first {
+                            let count = (onlyPeriod == .night ? nightSeries.samples.count : daySeries.samples.count)
+                            Text("\(onlyPeriod.rawValue) (\(count))")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(pill.fg)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(pill.bg))
                         }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5.5)
-                        .background(Capsule().fill(accentColor.opacity(0.16)))
-                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.42), lineWidth: 0.8))
+
+                        Spacer()
+
+                        if !swsSpans.isEmpty {
+                            Text("Bandas SWS")
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                        }
                     }
 
                     if kind == .hrv, selectedPeriod == .night, let lockStatus = store.morningLockDisplayStatus {
                         HStack(spacing: 5) {
                             Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
                                 .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                .foregroundColor(lockStatus.isFinal ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.strainWarm)
                             Text(lockStatus.summary)
                                 .font(ImprovingFont.microLabel(10))
-                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                .foregroundColor(lockStatus.isFinal ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.strainWarm)
                         }
                     }
-
-                    let swsSpans: [ClosedRange<Int64>] = {
-                        guard kind == .hrv, selectedPeriod == .night, store.hrvCalculationMethod == .whoop, let sess = session else {
-                            return []
-                        }
-                        return sess.stages
-                            .filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }
-                            .map { $0.startEpochSec...$0.endEpochSec }
-                    }()
 
                     let refLineVal: Double? = {
                         guard !pts.isEmpty else { return nil }
@@ -1200,11 +1285,8 @@ private struct HealthMonitorContinuousReadingsCard: View {
 
                     let refLineLbl: String? = {
                         guard let rv = refLineVal else { return nil }
-                        if kind == .hrv && selectedPeriod == .night && store.dataAvailability.hasHrvData {
-                            return String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, rv)
-                        }
                         let prefix = (kind == .hrv)
-                            ? (selectedPeriod == .night ? "Mediana" : "Mediana día")
+                            ? (selectedPeriod == .night ? "Mediana noche" : "Mediana día")
                             : (selectedPeriod == .night ? "Media noche" : "Media día")
                         return "\(prefix) \(formatSummaryValue(rv))"
                     }()
@@ -1218,46 +1300,43 @@ private struct HealthMonitorContinuousReadingsCard: View {
                         highlightSpans: swsSpans,
                         highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)",
                         isDaytimeMode: selectedPeriod == .day,
-                        emptyMessageOverride: active.emptyHint
+                        emptyMessageOverride: active.emptyHint,
+                        accentOverride: accentColor
                     )
 
                     if !pts.isEmpty {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                Text(formatSummaryValue(minV, compact: true))
-                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                    .foregroundColor((kind == .oxygenSaturation && minV < 92) ? BevelColors.coralHigh : BevelColors.textPrimary)
-                            }
-                            Spacer()
-                            VStack(alignment: .center, spacing: 1) {
-                                let centerTitle: String = {
-                                    if kind == .hrv { return selectedPeriod == .night ? "MEDIANA NOCHE" : "MEDIANA DÍA" }
-                                    return selectedPeriod == .night ? "MEDIA NOCHE" : "MEDIA DÍA"
-                                }()
-                                Text(centerTitle).font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                Text(formatSummaryValue(centerVal))
-                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                    .foregroundColor(kind == .hrv ? BevelColors.emeraldEnd : accentColor)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                Text(formatSummaryValue(maxV, compact: true))
-                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                        }
-                        .padding(.top, 2)
+                        Divider().background(AiRedesignPalette.divider)
 
-                        HStack(spacing: 5) {
-                            Text(active.densityLabel)
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textMuted)
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Mínima")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Text(formatSummaryValue(minV, compact: true))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor((kind == .oxygenSaturation && minV < 92) ? DetailSemanticColors.hrCoral : AiRedesignPalette.textPrimary)
+                            }
                             Spacer()
-                            Text(active.isHelio ? "Amazfit Helio Strap" : active.sourceLabel)
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textMuted)
+                            VStack(alignment: .center, spacing: 2) {
+                                Text(kind == .hrv ? "Mediana" : "Media")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Text(formatSummaryValue(centerVal))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(accentColor)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Máxima")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Text(formatSummaryValue(maxV, compact: true))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                            }
                         }
                     }
 
@@ -1265,19 +1344,19 @@ private struct HealthMonitorContinuousReadingsCard: View {
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: "info.circle.fill")
                                 .font(.system(size: 11.5))
-                                .foregroundColor(BevelColors.skyBlue)
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
                                 .padding(.top, 1)
                             Text("La app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud. Activa el «Modo directo completo (Auth Key)» en Ajustes → Amazfit Helio Strap para descargar toda la curva nocturna de VFC directamente desde la pulsera por BLE.")
                                 .font(ImprovingFont.caption(10.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(9)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
                     }
                 }
             }
-            .padding(14)
+            .padding(15)
         }
         .onChange(of: store.selectedDateIso) { _, _ in
             userPickedPeriod = nil

@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-// MARK: - N5 + Apartado 1.6. Evaluación Semanal (7d), Mensual MPA (30d) y Trimestral (90d) + Exportación PDF Clínico y CSV
+// MARK: - N5 + Apartado 1.6. Evaluación Semanal (7d), Mensual MPA (30d) y Trimestral (90d) + Exportación PDF Clínico y CSV (v1.19.0 Light & OLED Dark Redesign)
 
 struct WeeklyReviewScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onBack: () -> Void
     let onAskCoach: () -> Void
@@ -47,7 +48,32 @@ struct WeeklyReviewScreen: View {
         )
     }
 
+    private func computePeriodTopHabits(
+        span: Int,
+        report: WeeklyReviewReport,
+        curWindow: [(iso: String, summary: RealBiometricDaySummary?)]
+    ) -> [(title: String, emoji: String, count: Int)] {
+        if span == 7 {
+            return report.topHabits.map { ($0.title, $0.emoji, $0.count) }
+        }
+        var counts: [String: Int] = [:]
+        for item in curWindow {
+            let map = store.journalCheckinsByDate[item.iso] ?? [:]
+            for (hid, st) in map where st == .yes {
+                counts[hid, default: 0] += 1
+            }
+        }
+        return counts
+            .sorted { $0.value > $1.value }
+            .prefix(5)
+            .compactMap { hid, cnt in
+                guard cnt > 0, let cat = JournalCatalog.byId[hid] else { return nil }
+                return (cat.title, cat.emoji, cnt)
+            }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let report = store.computeWeeklyReview()
         let aiInsight = store.weeklyAiInsightsCache[report.weekKey]
         let span = selectedPeriod.rawValue
@@ -60,8 +86,6 @@ struct WeeklyReviewScreen: View {
         let strainSeries: [Double?] = curWindow.map { $0.summary?.strainPct.map { Double($0) } }
         let zoneProg = store.longevityZoneProgress
 
-        // Period-accurate aggregates matching `selectedPeriod` (7d / 30d / 90d) so workouts, steps, nutrition,
-        // and top habits stay 100% consistent with the selected time window!
         let curWorkouts = curWindow.flatMap { $0.summary?.workouts ?? [] }
         let prevWorkoutsCount = prevWindow.reduce(0) { $0 + ($1.summary?.workouts.count ?? 0) }
         let periodWorkoutsCount = (span == 7) ? report.workoutsCount : curWorkouts.count
@@ -76,371 +100,247 @@ struct WeeklyReviewScreen: View {
             return Int((Double(sum) / Double(ms.count)).rounded())
         }
         let periodAvgNutScore: Int? = (span == 7) ? report.avgNutritionScore : (periodNutScores.isEmpty ? nil : Int((Double(periodNutScores.reduce(0, +)) / Double(periodNutScores.count)).rounded()))
-        let periodTopHabits: [(title: String, emoji: String, count: Int)] = {
-            if span == 7 {
-                return report.topHabits.map { ($0.title, $0.emoji, $0.count) }
-            }
-            var counts: [String: Int] = [:]
-            for item in curWindow {
-                let map = store.journalCheckinsByDate[item.iso] ?? [:]
-                for (hid, st) in map where st == .yes {
-                    counts[hid, default: 0] += 1
-                }
-            }
-            return counts
-                .sorted { $0.value > $1.value }
-                .prefix(5)
-                .compactMap { hid, cnt in
-                    guard cnt > 0, let cat = JournalCatalog.byId[hid] else { return nil }
-                    return (cat.title, cat.emoji, cnt)
-                }
-        }()
+        let periodTopHabits = computePeriodTopHabits(span: span, report: report, curWindow: curWindow)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Atmospheric Header
-                ZStack(alignment: .top) {
-                    LinearGradient(
-                        colors: BevelColors.isDarkMode
-                            ? [Color(hex: 0x202744), Color(hex: 0x171A2A), BevelColors.canvas]
-                            : [Color(hex: 0xEDF0FA), BevelColors.canvas],
-                        startPoint: .top,
-                        endPoint: .bottom
+            VStack(alignment: .leading, spacing: 16) {
+                // 1. Clean Top Navigation Bar (<   |   ⇧ Compartir)
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "chevron.left",
+                        size: 38,
+                        iconSize: 14,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onBack
                     )
-                    .ignoresSafeArea(edges: .top)
-
-                    VStack(spacing: 14) {
-                        HStack {
-                            Button(action: onBack) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
-                            Spacer()
-                            Button { showShareSheet = true } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                    Text("Compartir")
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.semibold)
-                                }
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(.horizontal, 14)
-                                .frame(height: 38)
-                                .background(Capsule().fill(BevelColors.glassChromeFill))
-                                .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        showShareSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Compartir")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-
-                        VStack(spacing: 6) {
-                            Text(selectedPeriod.badgeTitle)
-                                .font(ImprovingFont.microLabel(11))
-                                .foregroundColor(BevelColors.periwinkleStart)
-                            Text(selectedPeriod == .weekly7d ? report.dateRangeLabel : "Últimos \(selectedPeriod.rawValue) días")
-                                .font(ImprovingFont.displayLarge(26))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("Comparado con los \(selectedPeriod.rawValue) días anteriores · \(periodStats.daysWithData) días con lecturas reales")
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textSecondary)
-
-                            // 7d / 30d MPA / 90d Period Selector
-                            HStack(spacing: 8) {
-                                ForEach(PerformanceAssessmentPeriod.allCases) { p in
-                                    let sel = selectedPeriod == p
-                                    Button {
-                                        AppHaptics.selection()
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            selectedPeriod = p
-                                        }
-                                    } label: {
-                                        Text(p.title)
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.bold)
-                                            .foregroundColor(sel ? .white : BevelColors.textSecondary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(Capsule().fill(sel ? BevelColors.indigoEnd : BevelColors.card))
-                                    }
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                        .padding(.bottom, 8)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 38)
+                        .background(
+                            Capsule()
+                                .fill(AiRedesignPalette.card)
+                                .shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2)
+                        )
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                     }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 6)
+
+                // 2. Centered Header & Period Switcher Pills
+                VStack(spacing: 6) {
+                    Text(selectedPeriod.badgeTitle)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .tracking(0.8)
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+
+                    Text(selectedPeriod == .weekly7d ? report.dateRangeLabel : "Últimos \(selectedPeriod.rawValue) días")
+                        .font(.system(size: 27, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+
+                    Text("Comparado con los \(selectedPeriod.rawValue) días anteriores · \(periodStats.daysWithData) días con lecturas reales")
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+
+                    HStack(spacing: 8) {
+                        ForEach(PerformanceAssessmentPeriod.allCases) { p in
+                            let sel = selectedPeriod == p
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    selectedPeriod = p
+                                }
+                            } label: {
+                                Text(p.title)
+                                    .font(.system(size: 12.5, weight: sel ? .bold : .medium, design: .rounded))
+                                    .foregroundColor(sel ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule()
+                                            .fill(sel ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                                            .shadow(color: sel ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(sel ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.9)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 2)
+
+                // 3. AI Weekly Analysis Card (when AI is enabled)
+                if store.isAIEnabled {
+                    aiWeeklyAnalysisCard(report: report, aiInsight: aiInsight)
                 }
 
-                VStack(alignment: .leading, spacing: 16) {
-                    // 1. AI 3 Actionable Conclusions Card (hidden completely in Sin IA mode)
-                    if store.isAIEnabled {
-                    BevelCard(cornerRadius: 22) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 8) {
-                                BevelMascotOrb(size: 26)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(aiInsight?.modelUsed == "Apple Intelligence" || store.coachAIEngine == .appleIntelligence ? "ANÁLISIS SEMANAL · APPLE INTELLIGENCE" : "ANÁLISIS SEMANAL IA")
-                                        .font(ImprovingFont.microLabel(10.5))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                    if let ins = aiInsight {
-                                        Text("\(ins.modelUsed) · \(ins.generatedAtLabel)")
-                                            .font(ImprovingFont.caption(10.5))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                }
-                                Spacer()
-                                Button {
-                                    store.generateWeeklyReviewAI(report: report, force: true)
-                                } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .frame(width: 32, height: 32)
-                                        .background(Circle().fill(BevelColors.cardSubtle))
-                                }
-                                .disabled(store.isGeneratingWeeklyReviewAI)
-                            }
-
-                            if store.isGeneratingWeeklyReviewAI {
-                                HStack(spacing: 10) {
-                                    ProgressView().scaleEffect(0.85)
-                                    Text("Sintetizando tus últimos 14 días reales…")
-                                        .font(ImprovingFont.body(13.5))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                                .padding(.vertical, 8)
-                            } else if let ins = aiInsight {
-                                Text(ins.headline)
-                                    .font(ImprovingFont.sectionTitle(17))
-                                    .foregroundColor(BevelColors.textPrimary)
-
-                                VStack(alignment: .leading, spacing: 10) {
-                                    ForEach(Array(ins.takeaways.enumerated()), id: \.offset) { idx, item in
-                                        HStack(alignment: .top, spacing: 10) {
-                                            Text("\(idx + 1)")
-                                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                                .foregroundColor(.white)
-                                                .frame(width: 22, height: 22)
-                                                .background(Circle().fill(BevelColors.indigoEnd))
-                                            Text(item)
-                                                .font(ImprovingFont.body(13.5))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                        }
-                                    }
-                                }
-
-                                Button(action: onAskCoach) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "bubble.left.and.sparkles.fill")
-                                            .font(.system(size: 12))
-                                        Text("Profundizar en el chat con Improving IA")
-                                            .font(ImprovingFont.caption(12.5))
-                                            .fontWeight(.semibold)
-                                    }
-                                    .foregroundColor(BevelColors.periwinkleStart)
-                                    .padding(.top, 4)
-                                }
-                            } else {
-                                Button {
-                                    store.generateWeeklyReviewAI(report: report, force: true)
-                                } label: {
-                                    Label("Generar 3 conclusiones con \(store.coachAIEngine.shortTitle)", systemImage: "sparkles")
-                                        .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(.white)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(Capsule().fill(BevelColors.indigoEnd))
-                                }
-                            }
-                        }
-                        .padding(16)
-                    }
-                    }
-
-                    // 2. Core KPIs Grid (7d / 30d MPA / 90d vs Prev Period Deltas)
+                // 4. 2x2 KPI Evolution Grid
+                VStack(alignment: .leading, spacing: 10) {
                     Text("Evolución frente a los \(selectedPeriod.rawValue) días previos")
-                        .font(ImprovingFont.sectionTitle(18))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         kpiTile(
                             title: "Recuperación",
-                            icon: "leaf.fill",
-                            accent: BevelColors.greenPrimary,
+                            icon: "leaf",
+                            accent: DetailSemanticColors.recoveryGreen,
                             value: periodStats.avgRec.map { "\($0)%" } ?? "--",
                             deltaText: periodStats.recDelta.map { "\($0 >= 0 ? "+" : "")\($0) pts" },
                             isGoodDelta: (periodStats.recDelta ?? 0) >= 0,
+                            isNeutralDelta: false,
                             spark: recSeries
                         )
                         kpiTile(
                             title: "VFC media",
                             icon: "waveform.path.ecg",
-                            accent: BevelColors.bioTeal,
+                            accent: DetailSemanticColors.recoveryGreen,
                             value: periodStats.avgHrv.map { String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
                             deltaText: periodStats.hrvDelta.map { String(format: "%+.1f ms", locale: Locale(identifier: "es_ES"), $0) },
                             isGoodDelta: (periodStats.hrvDelta ?? 0) >= 0,
+                            isNeutralDelta: false,
                             spark: curWindow.map { $0.summary?.hrvMs }
                         )
                         kpiTile(
                             title: "Sueño medio",
-                            icon: "moon.stars.fill",
-                            accent: BevelColors.periwinkleStart,
+                            icon: "moon",
+                            accent: DetailSemanticColors.sleepBlue,
                             value: periodStats.avgSleepMin.map { formatHM($0) } ?? "--",
                             deltaText: periodStats.sleepDelta.map { "\($0 >= 0 ? "+" : "")\($0) min" },
                             isGoodDelta: (periodStats.sleepDelta ?? 0) >= 0,
+                            isNeutralDelta: false,
                             spark: sleepSeries
                         )
                         kpiTile(
                             title: "Esfuerzo medio",
-                            icon: "flame.fill",
-                            accent: BevelColors.amberStart,
+                            icon: "flame",
+                            accent: DetailSemanticColors.strainWarm,
                             value: periodStats.avgStrain.map { "\($0)%" } ?? "--",
                             deltaText: periodStats.strainDelta.map { "\($0 >= 0 ? "+" : "")\($0) pts" },
                             isGoodDelta: true,
+                            isNeutralDelta: true,
                             spark: strainSeries
                         )
                     }
+                }
 
-                    // 2B. Longevity HR Zones & Weekly Strength Compliance Card (Apartado 1.6)
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 11) {
-                            HStack {
-                                Image(systemName: "heart.text.square.fill")
-                                    .foregroundColor(BevelColors.greenPrimary)
-                                Text("METAS DE LONGEVIDAD SEMANAL (OMS / HEALTHSPAN)")
-                                    .font(ImprovingFont.microLabel(10))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Spacer()
-                                Text("\(zoneProg.overallCompliancePct)% cumplido")
-                                    .font(ImprovingFont.caption(11))
-                                    .fontWeight(.bold)
-                                    .monospacedDigit()
-                                    .foregroundColor(zoneProg.overallCompliancePct >= 75 ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill((zoneProg.overallCompliancePct >= 75 ? BevelColors.greenPrimary : BevelColors.amberStart).opacity(0.14)))
-                            }
+                // 5. Weekly Longevity Goals Card
+                longevityGoalsCard(zoneProg: zoneProg)
+
+                // 6. Training, Cardio EWMA, Sleep Debt, Nutrition & Steps Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(spacing: 13) {
+                        summaryMetricRow(
+                            icon: "figure.run",
+                            pillBg: AiRedesignPalette.coralPillBg,
+                            pillFg: AiRedesignPalette.coralPillFg,
+                            label: "Entrenamientos completados (\(span)d)",
+                            value: "\(periodWorkoutsCount) (\(periodWorkoutMin) min)",
+                            sub: periodWorkoutsDelta == 0
+                                ? "Igual que período previo"
+                                : (periodWorkoutsDelta > 0 ? "+\(periodWorkoutsDelta) vs período previo" : "\(periodWorkoutsDelta) vs período previo")
+                        )
+                        Divider().background(AiRedesignPalette.divider)
+                        summaryMetricRow(
+                            icon: "waveform.path.ecg.rectangle",
+                            pillBg: AiRedesignPalette.bluePillBg,
+                            pillFg: AiRedesignPalette.bluePillFg,
+                            label: "Carga cardiovascular EWMA",
+                            value: "\(report.cardioLoadCurrent)",
+                            sub: report.cardioLoadState.rawValue
+                        )
+                        Divider().background(AiRedesignPalette.divider)
+                        summaryMetricRow(
+                            icon: "bed.double",
+                            pillBg: report.sleepDebtMinutes > 40 ? AiRedesignPalette.amberPillBg : AiRedesignPalette.emeraldPillBg,
+                            pillFg: report.sleepDebtMinutes > 40 ? AiRedesignPalette.amberPillFg : AiRedesignPalette.emeraldPillFg,
+                            label: "Deuda de sueño actual",
+                            value: report.sleepDebtMinutes > 0 ? formatHM(report.sleepDebtMinutes) : "0 min",
+                            sub: report.sleepDebtMinutes > 40 ? "Conviene adelantar la hora de dormir" : "Deuda controlada"
+                        )
+                        Divider().background(AiRedesignPalette.divider)
+                        summaryMetricRow(
+                            icon: "fork.knife",
+                            pillBg: AiRedesignPalette.bluePillBg,
+                            pillFg: AiRedesignPalette.bluePillFg,
+                            label: "Nutrición media (\(span)d)",
+                            value: periodAvgNutScore.map { "\($0)/100" } ?? "--",
+                            sub: (span == 7 ? report.avgNetEnergyKcal.map { "Balance neto: \($0 > 0 ? "+" : "")\($0) kcal/día" } : nil) ?? "Calidad media de tus comidas registradas"
+                        )
+                        if let steps = periodAvgSteps {
+                            Divider().background(AiRedesignPalette.divider)
                             summaryMetricRow(
-                                icon: "figure.run",
-                                color: BevelColors.greenPrimary,
-                                label: "Zonas 1–3 Aeróbica (base mitocondrial)",
-                                value: "\(zoneProg.weeklyZone1To3Minutes) / \(zoneProg.targetZone1To3Minutes) min",
-                                sub: "Objetivo clínico ≥150 min/semana"
-                            )
-                            Divider().background(BevelColors.divider)
-                            summaryMetricRow(
-                                icon: "bolt.heart.fill",
-                                color: BevelColors.coralHigh,
-                                label: "Zonas 4–5 Alta intensidad (VO₂ máx.)",
-                                value: "\(zoneProg.weeklyZone4To5Minutes) / \(zoneProg.targetZone4To5Minutes) min",
-                                sub: "Objetivo pico ≥25 min/semana"
-                            )
-                            Divider().background(BevelColors.divider)
-                            summaryMetricRow(
-                                icon: "figure.strengthtraining.traditional",
-                                color: BevelColors.amberStart,
-                                label: "Fuerza muscular semanal",
-                                value: "\(zoneProg.weeklyStrengthSessions) / \(zoneProg.targetStrengthSessions) ses. (\(zoneProg.weeklyStrengthMinutes)m)",
-                                sub: "Objetivo ≥3 sesiones o ≥75 min/semana"
+                                icon: "shoeprints.fill",
+                                pillBg: AiRedesignPalette.emeraldPillBg,
+                                pillFg: AiRedesignPalette.emeraldPillFg,
+                                label: "Pasos medios diarios (\(span)d)",
+                                value: "\(steps)",
+                                sub: steps >= 8000 ? "Por encima del objetivo activo" : "Margen de mejora en actividad diaria"
                             )
                         }
-                        .padding(16)
                     }
+                    .padding(16)
+                }
 
-                    // 3. Training, Nutrition & Sleep Debt Breakdown
-                    BevelCard(cornerRadius: 20) {
-                        VStack(spacing: 12) {
-                            summaryMetricRow(
-                                icon: "figure.run",
-                                color: BevelColors.orangeEnd,
-                                label: "Entrenamientos completados (\(span) d)",
-                                value: "\(periodWorkoutsCount) (\(periodWorkoutMin) min)",
-                                sub: periodWorkoutsDelta == 0 ? "Igual que período previo" : (periodWorkoutsDelta > 0 ? "+\(periodWorkoutsDelta) vs período previo" : "\(periodWorkoutsDelta) vs período previo")
-                            )
-                            Divider().background(BevelColors.divider)
-                            summaryMetricRow(
-                                icon: "heart.circle.fill",
-                                color: report.cardioLoadState.accentColor,
-                                label: "Carga cardiovascular EWMA",
-                                value: "\(report.cardioLoadCurrent)",
-                                sub: report.cardioLoadState.rawValue
-                            )
-                            Divider().background(BevelColors.divider)
-                            summaryMetricRow(
-                                icon: "bed.double.fill",
-                                color: report.sleepDebtMinutes > 40 ? BevelColors.amberStart : BevelColors.greenPrimary,
-                                label: "Deuda de sueño actual",
-                                value: report.sleepDebtMinutes > 0 ? formatHM(report.sleepDebtMinutes) : "0 min",
-                                sub: report.sleepDebtMinutes > 40 ? "Conviene adelantar la hora de dormir" : "Deuda controlada"
-                            )
-                            Divider().background(BevelColors.divider)
-                            summaryMetricRow(
-                                icon: "fork.knife",
-                                color: NutritionPalette.scoreLavender,
-                                label: "Nutrición media (\(span) d)",
-                                value: periodAvgNutScore.map { "\($0)/100" } ?? "--",
-                                sub: (span == 7 ? report.avgNetEnergyKcal.map { "Balance neto medio: \($0 > 0 ? "+" : "")\($0) kcal/día" } : nil) ?? "Calidad media de tus comidas registradas"
-                            )
-                            if let steps = periodAvgSteps {
-                                Divider().background(BevelColors.divider)
-                                summaryMetricRow(
-                                    icon: "shoeprints.fill",
-                                    color: BevelColors.skyBlue,
-                                    label: "Pasos medios diarios (\(span) d)",
-                                    value: "\(steps)",
-                                    sub: steps >= 8000 ? "Por encima del objetivo activo" : "Margen de mejora en actividad diaria"
-                                )
-                            }
-                        }
-                        .padding(16)
-                    }
+                // 7. Most Consistent Journal Habits
+                if !periodTopHabits.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Hábitos más constantes (\(span)d)")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
 
-                    // 4. Most Consistent Journal Habits
-                    if !periodTopHabits.isEmpty {
-                        Text("Hábitos más constantes del Diario (\(span) d)")
-                            .font(ImprovingFont.sectionTitle(17.5))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(spacing: 10) {
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(spacing: 11) {
                                 ForEach(Array(periodTopHabits.enumerated()), id: \.offset) { idx, h in
                                     HStack(spacing: 10) {
-                                        Text(h.emoji).font(.system(size: 18))
+                                        Text(h.emoji).font(.system(size: 17))
                                         Text(h.title)
                                             .font(ImprovingFont.cardTitle(14))
-                                            .foregroundColor(BevelColors.textPrimary)
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                         Spacer()
                                         Text("\(h.count) / \(span) días")
-                                            .font(ImprovingFont.caption(12.5))
-                                            .fontWeight(.bold)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                                             .monospacedDigit()
-                                            .foregroundColor(BevelColors.greenPrimary)
+                                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 4)
-                                            .background(Capsule().fill(BevelColors.greenSoftBg))
+                                            .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
                                     }
                                     if idx < periodTopHabits.count - 1 {
-                                        Divider().background(BevelColors.divider)
+                                        Divider().background(AiRedesignPalette.divider)
                                     }
                                 }
                             }
-                            .padding(14)
+                            .padding(15)
                         }
                     }
-
-                    // 5. Clinical PDF & CSV Export Card (Apartado 1.6)
-                    ClinicalReportExportCard(store: store, periodDays: selectedPeriod.rawValue)
                 }
-                .padding(.horizontal, 16)
+
+                // 8. Clinical PDF & CSV Export Card
+                ClinicalReportExportCard(store: store, periodDays: selectedPeriod.rawValue)
             }
+            .padding(.horizontal, 16)
             .padding(.bottom, 150)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .onAppear {
             if store.isAIEnabled && store.weeklyAiInsightsCache[report.weekKey] == nil {
                 store.generateWeeklyReviewAI(report: report, force: false)
@@ -451,6 +351,177 @@ struct WeeklyReviewScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func aiWeeklyAnalysisCard(report: WeeklyReviewReport, aiInsight: WeeklyAiReviewInsight?) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.bluePillFg)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(AiRedesignPalette.bluePillBg))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(aiInsight?.modelUsed == "Apple Intelligence" || store.coachAIEngine == .appleIntelligence
+                             ? "ANÁLISIS SEMANAL · APPLE INTELLIGENCE"
+                             : "ANÁLISIS SEMANAL IA")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .tracking(0.5)
+                            .foregroundColor(AiRedesignPalette.activeGreen)
+                        if let ins = aiInsight {
+                            Text("\(ins.modelUsed) · \(ins.generatedAtLabel)")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        AppHaptics.selection()
+                        store.generateWeeklyReviewAI(report: report, force: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(AiRedesignPalette.nestedTile))
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isGeneratingWeeklyReviewAI)
+                }
+
+                if store.isGeneratingWeeklyReviewAI {
+                    HStack(spacing: 10) {
+                        ProgressView().scaleEffect(0.85)
+                        Text("Sintetizando tus últimos 14 días reales…")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    .padding(.vertical, 8)
+                } else if let ins = aiInsight {
+                    Text(ins.headline)
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 11) {
+                        ForEach(Array(ins.takeaways.enumerated()), id: \.offset) { idx, item in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("\(idx + 1)")
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.bluePillFg)
+                                    .frame(width: 22, height: 22)
+                                    .background(Circle().fill(AiRedesignPalette.bluePillBg))
+                                Text(item)
+                                    .font(ImprovingFont.body(13.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    Divider().background(AiRedesignPalette.divider).padding(.top, 2)
+
+                    Button {
+                        AppHaptics.selection()
+                        onAskCoach()
+                    } label: {
+                        HStack {
+                            Text("Profundizar en el chat con Improving IA")
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        AppHaptics.selection()
+                        store.generateWeeklyReviewAI(report: report, force: true)
+                    } label: {
+                        Label("Generar 3 conclusiones con \(store.coachAIEngine.shortTitle)", systemImage: "sparkles")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func longevityGoalsCard(zoneProg: LongevityZoneProgressSnapshot) -> some View {
+        let pct = zoneProg.overallCompliancePct
+        let badgeBg: Color = pct >= 75
+            ? AiRedesignPalette.emeraldPillBg
+            : (pct >= 30 ? AiRedesignPalette.amberPillBg : AiRedesignPalette.neutralPillBg)
+        let badgeFg: Color = pct >= 75
+            ? AiRedesignPalette.emeraldPillFg
+            : (pct >= 30 ? AiRedesignPalette.amberPillFg : AiRedesignPalette.textPrimary)
+
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.square")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    Text("METAS DE LONGEVIDAD SEMANAL")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .tracking(0.5)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    Spacer()
+                    Text("\(pct)% cumplido")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(badgeFg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(badgeBg))
+                }
+
+                summaryMetricRow(
+                    icon: "figure.run",
+                    pillBg: AiRedesignPalette.emeraldPillBg,
+                    pillFg: AiRedesignPalette.emeraldPillFg,
+                    label: "Zonas 1–3 Aeróbica",
+                    value: "\(zoneProg.weeklyZone1To3Minutes) / \(zoneProg.targetZone1To3Minutes) min",
+                    sub: "Objetivo clínico ≥150 min/sem"
+                )
+                Divider().background(AiRedesignPalette.divider)
+                summaryMetricRow(
+                    icon: "heart",
+                    pillBg: AiRedesignPalette.coralPillBg,
+                    pillFg: AiRedesignPalette.coralPillFg,
+                    label: "Zonas 4–5 Alta intensidad",
+                    value: "\(zoneProg.weeklyZone4To5Minutes) / \(zoneProg.targetZone4To5Minutes) min",
+                    sub: "Objetivo pico ≥25 min/sem"
+                )
+                Divider().background(AiRedesignPalette.divider)
+                summaryMetricRow(
+                    icon: "dumbbell",
+                    pillBg: AiRedesignPalette.amberPillBg,
+                    pillFg: AiRedesignPalette.amberPillFg,
+                    label: "Fuerza muscular semanal",
+                    value: "\(zoneProg.weeklyStrengthSessions) / \(zoneProg.targetStrengthSessions) ses. (\(zoneProg.weeklyStrengthMinutes)m)",
+                    sub: "Objetivo ≥3 ses. o ≥75 min"
+                )
+            }
+            .padding(16)
+        }
+    }
+
     private func kpiTile(
         title: String,
         icon: String,
@@ -458,40 +529,49 @@ struct WeeklyReviewScreen: View {
         value: String,
         deltaText: String?,
         isGoodDelta: Bool,
+        isNeutralDelta: Bool,
         spark: [Double?]
     ) -> some View {
-        BevelCard(cornerRadius: 20) {
-            VStack(alignment: .leading, spacing: 8) {
+        let deltaColor: Color = {
+            if isNeutralDelta { return AiRedesignPalette.textSecondary }
+            return isGoodDelta ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral
+        }()
+
+        return AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(accent)
                     Text(title)
                         .font(ImprovingFont.caption(12.5))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                         .lineLimit(1)
                 }
 
                 Text(value)
-                    .font(ImprovingFont.metricHero(22))
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(BevelColors.textPrimary)
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
-                HStack {
+                HStack(alignment: .center) {
                     if let d = deltaText {
                         Text(d)
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(isGoodDelta ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(deltaColor)
+                            .lineLimit(1)
                     } else {
                         Text("Sin previa")
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     if spark.compactMap({ $0 }).count >= 2 {
-                        TrendSparklineWithBand(optionalPoints: spark, lineColor: accent, fillUnder: true, showGlowDot: true)
-                            .frame(width: 58, height: 24)
+                        TrendSparklineWithBand(optionalPoints: spark, lineColor: accent, fillUnder: false, showGlowDot: true)
+                            .frame(width: 56, height: 22)
                     }
                 }
             }
@@ -499,26 +579,38 @@ struct WeeklyReviewScreen: View {
         }
     }
 
-    private func summaryMetricRow(icon: String, color: Color, label: String, value: String, sub: String) -> some View {
+    private func summaryMetricRow(
+        icon: String,
+        pillBg: Color,
+        pillFg: Color,
+        label: String,
+        value: String,
+        sub: String
+    ) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(color)
+                .foregroundColor(pillFg)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(color.opacity(0.15)))
+                .background(Circle().fill(pillBg))
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(ImprovingFont.cardTitle(14))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(sub)
                     .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
             }
+
             Spacer(minLength: 6)
+
             Text(value)
-                .font(ImprovingFont.cardTitle(14.5))
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textPrimary)
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .multilineTextAlignment(.trailing)
         }
     }
 }
@@ -526,6 +618,7 @@ struct WeeklyReviewScreen: View {
 // MARK: - Clinical PDF & CSV Exporter for Doctors, Nutritionists & Coaches (Apartado 1.6)
 
 struct ClinicalReportExportCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let periodDays: Int
 
@@ -538,62 +631,66 @@ struct ClinicalReportExportCard: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         let exportKey = "\(periodDays)#\(store.dataRevision)#\(store.labReports.count)"
-        BevelCard(cornerRadius: 20) {
-            VStack(alignment: .leading, spacing: 10) {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
-                    Image(systemName: "doc.richtext.fill")
-                        .foregroundColor(BevelColors.skyBlue)
+                    Image(systemName: "doc.richtext")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
                     Text("EXPORTACIÓN CLÍNICA Y DEPORTIVA (PDF / CSV)")
-                        .font(ImprovingFont.microLabel(10))
-                        .foregroundColor(BevelColors.textMuted)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(0.5)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
-                Text("Genera un informe clínico completo con tus medias de \(periodDays) días (VFC, FCR, Sueño, Esfuerzo, Zonas Cardíacas, Edad Biológica y última Analítica de Sangre) o una tabla CSV para Excel.")
+                Text("Genera un informe clínico completo con tus medias de \(periodDays) días (VFC, FCR, Sueño, Esfuerzo, Zonas Cardíacas, Edad Biológica y última Analítica) o una tabla CSV para Excel.")
                     .font(ImprovingFont.caption(12))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .lineSpacing(2)
 
                 HStack(spacing: 10) {
                     if let pdfURL = cachedPdfURL {
                         ShareLink(item: pdfURL) {
-                            Label("Exportar PDF médico", systemImage: "doc.fill")
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(.white)
+                            Label("Exportar PDF", systemImage: "doc.fill")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.indigoEnd))
+                                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                         }
                     } else {
                         Button { refreshExports() } label: {
-                            Label("Preparar PDF médico", systemImage: "doc.fill")
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(.white)
+                            Label("Preparar PDF", systemImage: "doc.fill")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.indigoEnd))
+                                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                         }
+                        .buttonStyle(.plain)
                     }
                     if let csvURL = cachedCsvURL {
                         ShareLink(item: csvURL) {
-                            Label("Exportar CSV", systemImage: "tablecells.fill")
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(BevelColors.textPrimary)
+                            Label("Exportar CSV", systemImage: "tablecells")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                         }
                     } else {
                         Button { refreshExports() } label: {
-                            Label("Preparar CSV", systemImage: "tablecells.fill")
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(BevelColors.textPrimary)
+                            Label("Preparar CSV", systemImage: "tablecells")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }

@@ -21,7 +21,10 @@ private enum DiarioHabitFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+// MARK: - 1. Diario Main Screen (v1.19.0 Light & OLED Dark Redesign)
+
 struct DiarioScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
 
@@ -29,15 +32,31 @@ struct DiarioScreen: View {
     @State private var showCustomizeSheet: Bool = false
     @State private var editingTimeTarget: DiarioTimeEditTarget? = nil
     @State private var calendarDayToken: Int = 0
-    @State private var collapsedSections: Set<String> = ["auto_legacy"]
+    @State private var collapsedSections: Set<String> = []
     @State private var selectedHabitFilter: DiarioHabitFilter = .all
 
     private func dismissKeyboardIfActive() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func computeHabitStates(
+        activeItems: [JournalCatalogItem],
+        visibleCustomHabits: [CustomJournalHabit],
+        selectedIso: String
+    ) -> [String: (state: JournalCheckState, isAuto: Bool)] {
+        var map: [String: (state: JournalCheckState, isAuto: Bool)] = [:]
+        map.reserveCapacity(activeItems.count + visibleCustomHabits.count)
+        for item in activeItems where !item.isMoodSpecial && !item.isHydrationSpecial {
+            map[item.id] = store.effectiveJournalHabitState(id: item.id, for: selectedIso)
+        }
+        for custom in visibleCustomHabits {
+            map[custom.id] = store.effectiveJournalHabitState(id: custom.id, for: selectedIso)
+        }
+        return map
+    }
+
     var body: some View {
-        // STRICT RULE: Every manual checkbox starts UNSET (center —) unless auto-tracked from real sensor data or actively chosen!
+        let _ = colorScheme
         let selectedIso = store.selectedDateIso
         let moodOpt = store.journalMoodByDate[selectedIso]
         let moodLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
@@ -52,18 +71,11 @@ struct DiarioScreen: View {
         }
         let visibleCustomHabits = store.customJournalHabits.filter { !store.isHabitHidden($0.id) }
 
-        // Compute effective habit states ONCE per active item (reused by filter counts, section headers, and rows!)
-        let habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)] = {
-            var map: [String: (state: JournalCheckState, isAuto: Bool)] = [:]
-            map.reserveCapacity(activeItems.count + visibleCustomHabits.count)
-            for item in activeItems where !item.isMoodSpecial && !item.isHydrationSpecial {
-                map[item.id] = store.effectiveJournalHabitState(id: item.id, for: selectedIso)
-            }
-            for custom in visibleCustomHabits {
-                map[custom.id] = store.effectiveJournalHabitState(id: custom.id, for: selectedIso)
-            }
-            return map
-        }()
+        let habitStatesById = computeHabitStates(
+            activeItems: activeItems,
+            visibleCustomHabits: visibleCustomHabits,
+            selectedIso: selectedIso
+        )
 
         let _ = calendarDayToken
         let cal = Calendar.current
@@ -71,179 +83,157 @@ struct DiarioScreen: View {
         let requiredCompletionCount = store.requiredManualCountForCompletion
         let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
-        let nightRangeLabel = "\(shortDayFmt.string(from: prevNightDate).replacingOccurrences(of: ".", with: "")) - \(shortDayFmt.string(from: store.selectedDate).replacingOccurrences(of: ".", with: ""))"
+        let nightRangeLabel = "\(shortDayFmt.string(from: prevNightDate).replacingOccurrences(of: ".", with: "")) – \(shortDayFmt.string(from: store.selectedDate).replacingOccurrences(of: ".", with: ""))"
 
-        VStack(spacing: 0) {
-            DiarioDayHeaderStrip(
-                store: store,
-                earliestPastDays: earliestPastDays,
-                requiredCompletionCount: requiredCompletionCount,
-                onOpenInsights: { onNavigate(.journalInsights) },
-                onShowCustomize: { showCustomizeSheet = true }
-            )
+        let todayManualDone = store.manualCompletedCount(for: selectedIso)
+        let todayCompleted = todayManualDone >= requiredCompletionCount
 
-            Divider().background(BevelColors.divider)
+        let isItemCompleted: (JournalCatalogItem) -> Bool = { item in
+            if item.isMoodSpecial { return moodOpt != nil }
+            if item.isHydrationSpecial { return waterMl > 0 }
+            return (habitStatesById[item.id]?.state ?? .unset) != .unset
+        }
+        let pendingCatalogCount = activeItems.filter { !isItemCompleted($0) }.count
+        let pendingCustomCount = visibleCustomHabits.filter {
+            (habitStatesById[$0.id]?.state ?? .unset) == .unset
+        }.count
+        let totalPendingCount = pendingCatalogCount + pendingCustomCount
+        let autoCatalogCount = activeItems.filter { $0.supportsAutoTrack }.count
 
-            let todayManualDone = store.manualCompletedCount(for: selectedIso)
-            let todayCompleted = todayManualDone >= requiredCompletionCount
+        let filteredBySection: [(section: JournalSectionKind, items: [JournalCatalogItem])] = activeBySection.compactMap { group in
+            let filteredItems: [JournalCatalogItem]
+            switch selectedHabitFilter {
+            case .all:
+                filteredItems = group.items
+            case .pending:
+                filteredItems = group.items.filter { !isItemCompleted($0) }
+            case .auto:
+                filteredItems = group.items.filter { $0.supportsAutoTrack }
+            }
+            return filteredItems.isEmpty ? nil : (group.section, filteredItems)
+        }
+        let filteredCustomHabits: [CustomJournalHabit] = {
+            switch selectedHabitFilter {
+            case .all:
+                return visibleCustomHabits
+            case .pending:
+                return visibleCustomHabits.filter {
+                    (habitStatesById[$0.id]?.state ?? .unset) == .unset
+                }
+            case .auto:
+                return []
+            }
+        }()
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center) {
-                        Text(store.dayOffset == 0 ? "Entradas de hoy" : "Entradas · \(store.dateLabel)")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Spacer()
-                        HStack(spacing: 5) {
-                            Image(systemName: todayCompleted ? "checkmark.circle.fill" : "circle.dashed")
-                                .font(.system(size: 12, weight: .bold))
-                            Text("\(todayManualDone)/\(store.requiredManualCountForCompletion) manuales")
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                        }
-                        .foregroundColor(todayCompleted ? BevelColors.greenPrimary : BevelColors.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(todayCompleted ? BevelColors.greenSoftBg : BevelColors.card))
-                        .overlay(Capsule().strokeBorder(todayCompleted ? BevelColors.greenSoftBorder : BevelColors.cardBorder, lineWidth: 0.8))
+        let autoRows: [AutoDiarioRow] = [
+            AutoDiarioRow(id: "a_steps", emoji: "👟", title: "10.000+ pasos", state: store.automaticHabitState(id: "a_steps", day: curSummary)),
+            AutoDiarioRow(id: "a_cardio", emoji: "🏃", title: "20+ minutos de cardio", state: store.automaticHabitState(id: "a_cardio", day: curSummary)),
+            AutoDiarioRow(id: "a_strength", emoji: "🏋️", title: "20+ minutos de fuerza", state: store.automaticHabitState(id: "a_strength", day: curSummary)),
+            AutoDiarioRow(id: "a_daylight", emoji: "☀️", title: "20+ minutos de luz natural", state: store.automaticHabitState(id: "a_daylight", day: curSummary)),
+            AutoDiarioRow(id: "a_z2", emoji: "🟠", title: "30+ minutos en la zona 2", state: store.automaticHabitState(id: "a_z2", day: curSummary)),
+            AutoDiarioRow(id: "a_stress", emoji: "💢", title: "50+ puntuación del Estrés", state: store.automaticHabitState(id: "a_stress", day: curSummary)),
+            AutoDiarioRow(id: "a_strain", emoji: "😮‍💨", title: "Objetivo de Esfuerzo superado", state: store.automaticHabitState(id: "a_strain", day: curSummary)),
+            AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary))
+        ]
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                // 1. Clean Top Header & 7-Day Strip (isolated to keep swiping 120 FPS)
+                DiarioDayHeaderStrip(
+                    store: store,
+                    earliestPastDays: earliestPastDays,
+                    requiredCompletionCount: requiredCompletionCount,
+                    onOpenInsights: { onNavigate(.journalInsights) },
+                    onShowCustomize: { showCustomizeSheet = true }
+                )
+
+                // 2. Section Title + Manual Completion Pill
+                HStack(alignment: .center) {
+                    Text(store.dayOffset == 0 ? "Entradas de hoy" : "Entradas · \(store.dateLabel)")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Image(systemName: todayCompleted ? "checkmark.circle.fill" : "circle.dashed")
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text("\(todayManualDone)/\(requiredCompletionCount) manuales")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
                     }
-                    .padding(.top, 12)
+                    .foregroundColor(todayCompleted ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(Capsule().fill(todayCompleted ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
+                    .overlay(Capsule().strokeBorder(todayCompleted ? AiRedesignPalette.emeraldPillFg.opacity(0.28) : AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
 
-                    // Valoración IA del Diario con contexto total (Diario + Nutrición + Analíticas + Biometría + Clima)
-                    LiveAiCoachingCard(section: .diario, store: store)
+                VStack(alignment: .leading, spacing: 12) {
+                    // 3. Inline AI Coaching Card (matches redesign Light & Dark)
+                    DetailInlineAiCoachingCard(
+                        section: .diario,
+                        store: store,
+                        accentTint: AiRedesignPalette.primaryAccent,
+                        accentSoftBg: AiRedesignPalette.bluePillBg
+                    )
 
-                    // Nota del día aislada (escribir aquí nunca redibuja la lista completa de hábitos!)
+                    // 4. Isolated Daily Note Card
                     DiarioDailyNoteCard(store: store)
 
-                    // Ventana de cafeína (curva farmacocinética T½ 5,5 h, umbral de sueño 20 mg y registro rápido)
+                    // 5. Redesigned Caffeine Window Card
                     CaffeineWindowCard(store: store, onAskCoach: store.isAIEnabled ? { onNavigate(.askBevel) } : nil)
 
-                    let isItemCompleted: (JournalCatalogItem) -> Bool = { item in
-                        if item.isMoodSpecial { return moodOpt != nil }
-                        if item.isHydrationSpecial { return waterMl > 0 }
-                        return (habitStatesById[item.id]?.state ?? .unset) != .unset
-                    }
-                    let pendingCatalogCount = activeItems.filter { !isItemCompleted($0) }.count
-                    let pendingCustomCount = visibleCustomHabits.filter {
-                        (habitStatesById[$0.id]?.state ?? .unset) == .unset
-                    }.count
-                    let totalPendingCount = pendingCatalogCount + pendingCustomCount
-                    let autoCatalogCount = activeItems.filter { $0.supportsAutoTrack }.count
-
-                    let filteredBySection: [(section: JournalSectionKind, items: [JournalCatalogItem])] = activeBySection.compactMap { group in
-                        let filteredItems: [JournalCatalogItem]
-                        switch selectedHabitFilter {
-                        case .all:
-                            filteredItems = group.items
-                        case .pending:
-                            filteredItems = group.items.filter { !isItemCompleted($0) }
-                        case .auto:
-                            filteredItems = group.items.filter { $0.supportsAutoTrack }
-                        }
-                        return filteredItems.isEmpty ? nil : (group.section, filteredItems)
-                    }
-                    let filteredCustomHabits: [CustomJournalHabit] = {
-                        switch selectedHabitFilter {
-                        case .all:
-                            return visibleCustomHabits
-                        case .pending:
-                            return visibleCustomHabits.filter {
-                                (habitStatesById[$0.id]?.state ?? .unset) == .unset
-                            }
-                        case .auto:
-                            return []
-                        }
-                    }()
-
+                    // 6. Active Habits Count + Personalizar Pill
                     HStack {
-                        Text("\(activeItems.count + visibleCustomHabits.count) hábitos activos en \(activeBySection.count) apartados")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
+                        Text("\(activeItems.count + visibleCustomHabits.count) hábitos activos · \(activeBySection.count) apartados")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                         Spacer()
                         Button {
                             AppHaptics.selection()
                             showCustomizeSheet = true
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 11, weight: .semibold))
                                 Text("Personalizar")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.semibold)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
                             }
-                            .foregroundColor(BevelColors.skyBlue)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(BevelColors.skySoftBg))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(.top, 2)
 
-                    // Quick 3-mode filter strip (Todos · Pendientes · AUTO)
-                    HStack(spacing: 7) {
-                        ForEach(DiarioHabitFilter.allCases) { mode in
-                            let active = selectedHabitFilter == mode
-                            let count: Int = {
-                                switch mode {
-                                case .all: return activeItems.count + visibleCustomHabits.count
-                                case .pending: return totalPendingCount
-                                case .auto: return autoCatalogCount
-                                }
-                            }()
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                                    selectedHabitFilter = mode
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if mode == .auto {
-                                        Image(systemName: "bolt.fill")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                    }
-                                    Text(mode.rawValue)
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.bold)
-                                    Text("\(count)")
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .monospacedDigit()
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(active ? Color.white.opacity(0.22) : BevelColors.cardSubtle))
-                                }
-                                .foregroundColor(active ? .white : BevelColors.textSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7.5)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(active ? (mode == .auto ? BevelColors.skyBlue : BevelColors.indigoEnd) : BevelColors.card)
-                                )
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(active ? .clear : BevelColors.cardBorder, lineWidth: 0.7)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    // 7. 3-Mode Segmented Capsule Track (Todos | Pendientes | ⚡ AUTO)
+                    filterSegmentedTrack(
+                        allCount: activeItems.count + visibleCustomHabits.count,
+                        pendingCount: totalPendingCount,
+                        autoCount: autoCatalogCount
+                    )
 
                     if filteredBySection.isEmpty && filteredCustomHabits.isEmpty {
-                        BevelCard(cornerRadius: 18) {
-                            HStack(spacing: 10) {
+                        AiSurfaceCard(cornerRadius: 20) {
+                            HStack(spacing: 12) {
                                 Image(systemName: selectedHabitFilter == .pending ? "checkmark.seal.fill" : "bolt.slash.fill")
                                     .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(selectedHabitFilter == .pending ? BevelColors.greenPrimary : BevelColors.skyBlue)
+                                    .foregroundColor(selectedHabitFilter == .pending ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.bluePillFg)
+                                    .frame(width: 36, height: 36)
+                                    .background(Circle().fill(selectedHabitFilter == .pending ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.bluePillBg))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(selectedHabitFilter == .pending ? "¡Todo registrado por hoy!" : "Sin hábitos AUTO activos")
-                                        .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Text(selectedHabitFilter == .pending
                                          ? "No te queda ningún hábito pendiente en este día."
                                          : "Pulsa «Personalizar» → «Solo AUTO» para activar hábitos que se rellenan solos con tus sensores.")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -251,311 +241,81 @@ struct DiarioScreen: View {
                         }
                     }
 
-                    // Sectioned Active Diario Habits (grouped cleanly by category!)
+                    // 8. Grouped Section Cards (Suplementos, Alimentación, Hábitos de sueño, etc.)
                     ForEach(filteredBySection, id: \.section.id) { group in
-                        let sec = group.section
-                        let secKey = sec.rawValue
-                        let isCollapsed = collapsedSections.contains(secKey)
-                        let completedInSec = group.items.reduce(0) { acc, item in
-                            if item.isMoodSpecial { return acc + (moodOpt != nil ? 1 : 0) }
-                            if item.isHydrationSpecial { return acc + (waterMl > 0 ? 1 : 0) }
-                            return acc + ((habitStatesById[item.id]?.state ?? .unset) != .unset ? 1 : 0)
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    if isCollapsed {
-                                        collapsedSections.remove(secKey)
-                                    } else {
-                                        collapsedSections.insert(secKey)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: sec.systemIcon)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(BevelColors.periwinkleStart)
-                                        .frame(width: 24, height: 24)
-                                        .background(Circle().fill(BevelColors.periwinkleStart.opacity(0.14)))
-                                    Text(sec.rawValue)
-                                        .font(ImprovingFont.cardTitle(15))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    if sec == .sleepHabits {
-                                        Text("· \(nightRangeLabel)")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textMuted)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Text("\(completedInSec)/\(group.items.count)")
-                                        .font(ImprovingFont.caption(11))
-                                        .fontWeight(.bold)
-                                        .monospacedDigit()
-                                        .foregroundColor(completedInSec == group.items.count && completedInSec > 0 ? BevelColors.greenPrimary : BevelColors.textSecondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Capsule().fill(completedInSec == group.items.count && completedInSec > 0 ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
-                                    Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(BevelColors.textMuted)
-                                }
-                                .padding(.top, 8)
-                                .padding(.bottom, 2)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if !isCollapsed {
-                                ForEach(group.items) { item in
-                                    if item.isMoodSpecial {
-                                        Button { showMoodSheet = true } label: {
-                                            BevelCard(cornerRadius: 16) {
-                                                HStack(spacing: 12) {
-                                                    Text(item.emoji).font(.system(size: 18))
-                                                    Text(item.title)
-                                                        .font(ImprovingFont.cardTitle(14.5))
-                                                        .foregroundColor(BevelColors.textPrimary)
-                                                    Spacer()
-                                                    Text(moodText)
-                                                        .font(ImprovingFont.body(13.5))
-                                                        .foregroundColor(moodOpt != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                                    Image(systemName: "arrow.right")
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                        .foregroundColor(BevelColors.textSecondary)
-                                                        .frame(width: 34, height: 34)
-                                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                                                }
-                                                .padding(.horizontal, 14)
-                                                .padding(.vertical, 10)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else if item.isHydrationSpecial {
-                                        Button {
-                                            store.selectedNutrientKey = "Hidratación"
-                                            onNavigate(.nutrientDetail)
-                                        } label: {
-                                            BevelCard(cornerRadius: 16) {
-                                                HStack(spacing: 10) {
-                                                    Text(item.emoji).font(.system(size: 18))
-                                                    Text(item.title)
-                                                        .font(ImprovingFont.cardTitle(14.5))
-                                                        .foregroundColor(BevelColors.textPrimary)
-                                                    Spacer()
-                                                    Text(waterMl > 0 ? String(format: "%.0f ml", waterMl) : "Sin registrar")
-                                                        .font(ImprovingFont.cardTitle(13.5))
-                                                        .monospacedDigit()
-                                                        .foregroundColor(waterMl >= 2000 ? BevelColors.greenPrimary : BevelColors.textSecondary)
-                                                    Image(systemName: "arrow.right")
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                        .foregroundColor(BevelColors.textSecondary)
-                                                        .frame(width: 34, height: 34)
-                                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                                                }
-                                                .padding(.horizontal, 14)
-                                                .padding(.vertical, 9)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        let eff = habitStatesById[item.id] ?? (state: .unset, isAuto: false)
-                                        triStateRow(
-                                            habitId: item.id,
-                                            emoji: item.emoji,
-                                            title: item.title,
-                                            state: eff.state,
-                                            isAutoDetected: eff.isAuto,
-                                            eventTime: store.journalEventTime(habitId: item.id),
-                                            onSelect: { next in
-                                                dismissKeyboardIfActive()
-                                                var tx = Transaction()
-                                                tx.disablesAnimations = true
-                                                withTransaction(tx) {
-                                                    store.setJournalCheck(habitId: item.id, state: next)
-                                                }
-                                            },
-                                            onTapTime: {
-                                                editingTimeTarget = DiarioTimeEditTarget(id: item.id, emoji: item.emoji, title: item.title)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        sectionGroupCard(
+                            section: group.section,
+                            items: group.items,
+                            nightRangeLabel: nightRangeLabel,
+                            moodOpt: moodOpt,
+                            moodText: moodText,
+                            waterMl: waterMl,
+                            habitStatesById: habitStatesById
+                        )
                     }
 
-                    // Custom User Habits Section (if any)
+                    // 9. Custom User Habits Card
                     if !filteredCustomHabits.isEmpty {
-                        let isCustomCollapsed = collapsedSections.contains("custom_user")
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    if isCustomCollapsed { collapsedSections.remove("custom_user") } else { collapsedSections.insert("custom_user") }
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                        .frame(width: 24, height: 24)
-                                        .background(Circle().fill(BevelColors.greenSoftBg))
-                                    Text("Tus hábitos propios")
-                                        .font(ImprovingFont.cardTitle(15))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Spacer()
-                                    Image(systemName: isCustomCollapsed ? "chevron.down" : "chevron.up")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(BevelColors.textMuted)
-                                }
-                                .padding(.top, 8)
-                            }
-                            .buttonStyle(.plain)
-
-                            if !isCustomCollapsed {
-                                ForEach(filteredCustomHabits) { custom in
-                                    let eff = habitStatesById[custom.id] ?? (state: .unset, isAuto: false)
-                                    triStateRow(
-                                        habitId: custom.id,
-                                        emoji: custom.emoji,
-                                        title: custom.title,
-                                        state: eff.state,
-                                        isAutoDetected: false,
-                                        eventTime: store.journalEventTime(habitId: custom.id),
-                                        onSelect: { next in
-                                            dismissKeyboardIfActive()
-                                            var tx = Transaction()
-                                            tx.disablesAnimations = true
-                                            withTransaction(tx) {
-                                                store.setJournalCheck(habitId: custom.id, state: next)
-                                            }
-                                        },
-                                        onTapTime: {
-                                            editingTimeTarget = DiarioTimeEditTarget(id: custom.id, emoji: custom.emoji, title: custom.title)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        customHabitsCard(
+                            habits: filteredCustomHabits,
+                            habitStatesById: habitStatesById
+                        )
                     }
 
-                    // Automático Section (collapsible summary of Health / Watch auto-metrics)
-                    let autoCollapsed = collapsedSections.contains("auto_legacy")
-                    let autoRows: [AutoDiarioRow] = [
-                        AutoDiarioRow(id: "a_steps", emoji: "👟", title: "10.000+ pasos", state: store.automaticHabitState(id: "a_steps", day: curSummary)),
-                        AutoDiarioRow(id: "a_cardio", emoji: "🏃", title: "20+ minutos de cardio", state: store.automaticHabitState(id: "a_cardio", day: curSummary)),
-                        AutoDiarioRow(id: "a_strength", emoji: "🏋️", title: "20+ minutos de fuerza", state: store.automaticHabitState(id: "a_strength", day: curSummary)),
-                        AutoDiarioRow(id: "a_daylight", emoji: "☀️", title: "20+ minutos de luz natural", state: store.automaticHabitState(id: "a_daylight", day: curSummary)),
-                        AutoDiarioRow(id: "a_z2", emoji: "🟠", title: "30+ minutos en la zona 2", state: store.automaticHabitState(id: "a_z2", day: curSummary)),
-                        AutoDiarioRow(id: "a_stress", emoji: "💢", title: "50+ puntuación del Estrés", state: store.automaticHabitState(id: "a_stress", day: curSummary)),
-                        AutoDiarioRow(id: "a_strain", emoji: "😮‍💨", title: "Objetivo de Esfuerzo superado", state: store.automaticHabitState(id: "a_strain", day: curSummary)),
-                        AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir de 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary)),
-                    ]
-                    Button {
-                        AppHaptics.selection()
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                            if autoCollapsed { collapsedSections.remove("auto_legacy") } else { collapsedSections.insert("auto_legacy") }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "applewatch.radiowaves.left.and.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(BevelColors.skyBlue)
-                                .frame(width: 24, height: 24)
-                                .background(Circle().fill(BevelColors.skySoftBg))
-                            Text("Automáticos (Salud y Reloj)")
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            let yesAutoCount = autoRows.filter { $0.state == .yes }.count
-                            Text("\(yesAutoCount)/\(autoRows.count)")
-                                .font(ImprovingFont.caption(11))
-                                .fontWeight(.bold)
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.skyBlue)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(BevelColors.skySoftBg))
-                            Image(systemName: autoCollapsed ? "chevron.down" : "chevron.up")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(BevelColors.textMuted)
-                        }
-                        .padding(.top, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if !autoCollapsed {
-                        ForEach(autoRows) { row in
-                            BevelCard(cornerRadius: 16) {
-                                HStack(spacing: 12) {
-                                    Text(row.emoji).font(.system(size: 18))
-                                    Text(row.title)
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Spacer()
-                                    if row.state == .unset {
-                                        Image(systemName: "minus.circle")
-                                            .font(.system(size: 20))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    } else {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 14))
-                                                .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
-                                            Image(systemName: row.state == .yes ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                                .font(.system(size: 22))
-                                                .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 13)
-                            }
-                        }
-                    }
+                    // 10. Automáticos (Salud y Reloj) Grouped Card
+                    automaticHealthCard(rows: autoRows)
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 155)
             }
-            .background(BevelColors.canvas)
-            .scrollDismissesKeyboard(.interactively)
+            .padding(.bottom, 155)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayToken += 1
         }
         .sheet(isPresented: $showMoodSheet) {
             VStack(spacing: 16) {
-                Capsule().fill(BevelColors.trackGroove).frame(width: 40, height: 4).padding(.top, 10)
+                Capsule()
+                    .fill(AiRedesignPalette.divider)
+                    .frame(width: 40, height: 4)
+                    .padding(.top, 10)
                 Text("Estado de ánimo diario")
-                    .font(ImprovingFont.sectionTitle(18))
-                    .foregroundColor(BevelColors.textPrimary)
-                HStack(spacing: 10) {
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                HStack(spacing: 8) {
                     let emojis = ["😫", "😕", "😐", "🙂", "🤩"]
                     ForEach(1...5, id: \.self) { m in
+                        let isSel = moodOpt == m
                         Button {
+                            AppHaptics.selection()
                             store.setJournalMood(m)
                             showMoodSheet = false
                         } label: {
                             VStack(spacing: 6) {
-                                Text(emojis[m - 1]).font(.system(size: 28))
-                                Text(moodLabels[m - 1]).font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textSecondary)
+                                Text(emojis[m - 1]).font(.system(size: 26))
+                                Text(moodLabels[m - 1])
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(isSel ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(moodOpt == m ? BevelColors.greenSoftBg : BevelColors.card))
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(isSel ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(isSel ? AiRedesignPalette.emeraldPillFg.opacity(0.45) : AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                            )
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
             .padding(20)
-            .background(BevelColors.sheetHeaderBg.ignoresSafeArea())
-            .presentationDetents([.height(220)])
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
+            .presentationDetents([.height(225)])
         }
         .sheet(isPresented: $showCustomizeSheet) {
             JournalCustomizeSheet(store: store, onClose: { showCustomizeSheet = false })
@@ -574,7 +334,359 @@ struct DiarioScreen: View {
         }
     }
 
-    private func triStateRow(
+    @ViewBuilder
+    private func filterSegmentedTrack(allCount: Int, pendingCount: Int, autoCount: Int) -> some View {
+        HStack(spacing: 3) {
+            ForEach(DiarioHabitFilter.allCases) { mode in
+                let active = selectedHabitFilter == mode
+                let count: Int = {
+                    switch mode {
+                    case .all: return allCount
+                    case .pending: return pendingCount
+                    case .auto: return autoCount
+                    }
+                }()
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                        selectedHabitFilter = mode
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if mode == .auto {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        Text("\(mode.rawValue) \(count)")
+                            .font(.system(size: 12.5, weight: active ? .bold : .medium, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .foregroundColor(active ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        Capsule()
+                            .fill(active ? AiRedesignPalette.card : Color.clear)
+                            .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(AiRedesignPalette.trackFill))
+        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+    }
+
+    @ViewBuilder
+    private func sectionGroupCard(
+        section: JournalSectionKind,
+        items: [JournalCatalogItem],
+        nightRangeLabel: String,
+        moodOpt: Int?,
+        moodText: String,
+        waterMl: Double,
+        habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)]
+    ) -> some View {
+        let secKey = section.rawValue
+        let isCollapsed = collapsedSections.contains(secKey)
+        let completedInSec = items.reduce(0) { acc, item in
+            if item.isMoodSpecial { return acc + (moodOpt != nil ? 1 : 0) }
+            if item.isHydrationSpecial { return acc + (waterMl > 0 ? 1 : 0) }
+            return acc + ((habitStatesById[item.id]?.state ?? .unset) != .unset ? 1 : 0)
+        }
+        let ratioColor: Color = completedInSec > 0
+            ? (completedInSec == items.count ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.activeGreen)
+            : AiRedesignPalette.textMuted
+
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: isCollapsed ? 0 : 10) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        if isCollapsed {
+                            collapsedSections.remove(secKey)
+                        } else {
+                            collapsedSections.insert(secKey)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: section.systemIcon)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                            .frame(width: 22)
+                        Text(section.rawValue)
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        if section == .sleepHabits {
+                            Text("· \(nightRangeLabel)")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Text("\(completedInSec)/\(items.count)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(ratioColor)
+                        Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !isCollapsed {
+                    VStack(spacing: 8) {
+                        ForEach(items) { item in
+                            if item.isMoodSpecial {
+                                specialActionRow(
+                                    emoji: item.emoji,
+                                    title: item.title,
+                                    valueText: moodText,
+                                    valueColor: moodOpt != nil ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted,
+                                    action: { showMoodSheet = true }
+                                )
+                            } else if item.isHydrationSpecial {
+                                specialActionRow(
+                                    emoji: item.emoji,
+                                    title: item.title,
+                                    valueText: waterMl > 0 ? String(format: "%.0f ml", waterMl) : "Sin registrar",
+                                    valueColor: waterMl >= 2000 ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary,
+                                    action: {
+                                        store.selectedNutrientKey = "Hidratación"
+                                        onNavigate(.nutrientDetail)
+                                    }
+                                )
+                            } else {
+                                let eff = habitStatesById[item.id] ?? (state: .unset, isAuto: false)
+                                nestedTriStateRow(
+                                    habitId: item.id,
+                                    emoji: item.emoji,
+                                    title: item.title,
+                                    state: eff.state,
+                                    isAutoDetected: eff.isAuto,
+                                    eventTime: store.journalEventTime(habitId: item.id),
+                                    onSelect: { next in
+                                        dismissKeyboardIfActive()
+                                        var tx = Transaction()
+                                        tx.disablesAnimations = true
+                                        withTransaction(tx) {
+                                            store.setJournalCheck(habitId: item.id, state: next)
+                                        }
+                                    },
+                                    onTapTime: {
+                                        editingTimeTarget = DiarioTimeEditTarget(id: item.id, emoji: item.emoji, title: item.title)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func customHabitsCard(
+        habits: [CustomJournalHabit],
+        habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)]
+    ) -> some View {
+        let isCustomCollapsed = collapsedSections.contains("custom_user")
+        let doneCount = habits.filter { (habitStatesById[$0.id]?.state ?? .unset) != .unset }.count
+
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: isCustomCollapsed ? 0 : 10) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        if isCustomCollapsed { collapsedSections.remove("custom_user") } else { collapsedSections.insert("custom_user") }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.activeGreen)
+                            .frame(width: 22)
+                        Text("Tus hábitos propios")
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Spacer()
+                        Text("\(doneCount)/\(habits.count)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(doneCount > 0 ? AiRedesignPalette.activeGreen : AiRedesignPalette.textMuted)
+                        Image(systemName: isCustomCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !isCustomCollapsed {
+                    VStack(spacing: 8) {
+                        ForEach(habits) { custom in
+                            let eff = habitStatesById[custom.id] ?? (state: .unset, isAuto: false)
+                            nestedTriStateRow(
+                                habitId: custom.id,
+                                emoji: custom.emoji,
+                                title: custom.title,
+                                state: eff.state,
+                                isAutoDetected: false,
+                                eventTime: store.journalEventTime(habitId: custom.id),
+                                onSelect: { next in
+                                    dismissKeyboardIfActive()
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        store.setJournalCheck(habitId: custom.id, state: next)
+                                    }
+                                },
+                                onTapTime: {
+                                    editingTimeTarget = DiarioTimeEditTarget(id: custom.id, emoji: custom.emoji, title: custom.title)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func automaticHealthCard(rows: [AutoDiarioRow]) -> some View {
+        let autoCollapsed = collapsedSections.contains("auto_legacy")
+        let yesAutoCount = rows.filter { $0.state == .yes }.count
+
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: autoCollapsed ? 0 : 10) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        if autoCollapsed { collapsedSections.remove("auto_legacy") } else { collapsedSections.insert("auto_legacy") }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "applewatch")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                            .frame(width: 22)
+                        Text("Automáticos (Salud y Reloj)")
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Spacer()
+                        Text("\(yesAutoCount)/\(rows.count)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                        Image(systemName: autoCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !autoCollapsed {
+                    VStack(spacing: 8) {
+                        ForEach(rows) { row in
+                            HStack(spacing: 10) {
+                                Text(row.emoji).font(.system(size: 17))
+                                Text(row.title)
+                                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                autoStatusBadge(state: row.state)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(AiRedesignPalette.nestedTile)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75)
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func autoStatusBadge(state: JournalCheckState) -> some View {
+        switch state {
+        case .yes:
+            Image(systemName: "checkmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AiRedesignPalette.activeGreen))
+        case .no:
+            Image(systemName: "xmark")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(AiRedesignPalette.coralPillFg)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AiRedesignPalette.coralPillBg))
+        case .unset:
+            Image(systemName: "minus")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AiRedesignPalette.neutralPillBg))
+        }
+    }
+
+    private func specialActionRow(
+        emoji: String,
+        title: String,
+        valueText: String,
+        valueColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Text(emoji).font(.system(size: 17))
+                Text(title)
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(valueText)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(valueColor)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(AiRedesignPalette.textMuted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func nestedTriStateRow(
         habitId: String,
         emoji: String,
         title: String,
@@ -586,158 +698,208 @@ struct DiarioScreen: View {
     ) -> some View {
         let dosageSpec = JournalHabitDosageSpec.spec(for: habitId)
         let currentQuantity = store.journalQuantity(habitId: habitId) ?? dosageSpec?.defaultYesValue
-        return BevelCard(cornerRadius: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    Text(emoji).font(.system(size: 18))
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(title)
-                                .font(ImprovingFont.cardTitle(14.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .lineLimit(1)
-                            if isAutoDetected {
-                                Text("AUTO")
-                                    .font(ImprovingFont.microLabel(8.5))
-                                    .foregroundColor(BevelColors.skyBlue)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(BevelColors.skySoftBg))
-                            }
-                            if state == .yes, let spec = dosageSpec, let q = currentQuantity {
-                                Text(spec.formatValue(q))
-                                    .font(ImprovingFont.caption(10.5))
-                                    .fontWeight(.bold)
-                                    .monospacedDigit()
-                                    .foregroundColor(q >= spec.highThreshold ? BevelColors.amberStart : BevelColors.skyBlue)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                            }
-                        }
 
-                        if state == .yes {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onTapTime()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    if let t = eventTime {
-                                        Text(t)
-                                            .font(ImprovingFont.caption(11))
-                                            .fontWeight(.bold)
-                                            .monospacedDigit()
-                                    } else {
-                                        Text("+ Hora (opcional)")
-                                            .font(ImprovingFont.caption(10.5))
-                                            .fontWeight(.medium)
-                                    }
-                                }
-                                .foregroundColor(eventTime != nil ? BevelColors.bioTeal : BevelColors.textMuted)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule().fill(eventTime != nil ? BevelColors.bioTeal.opacity(0.14) : BevelColors.cardSubtle)
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(eventTime != nil ? BevelColors.bioTeal.opacity(0.35) : BevelColors.cardBorder, lineWidth: 0.7)
-                                )
-                            }
-                            .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 9) {
+                Text(emoji).font(.system(size: 17))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.88)
+                        if isAutoDetected {
+                            Text("AUTO")
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(AiRedesignPalette.bluePillBg))
+                        }
+                        if state == .yes, let spec = dosageSpec, let q = currentQuantity {
+                            Text(spec.formatValue(q))
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(q >= spec.highThreshold ? AiRedesignPalette.amberPillFg : AiRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(q >= spec.highThreshold ? AiRedesignPalette.amberPillBg : AiRedesignPalette.bluePillBg))
                         }
                     }
-                    Spacer()
-                    HStack(spacing: 2) {
-                        triBtn(icon: "xmark", active: state == .no, activeFill: Color(hex: 0x7A3229), activeBorder: BevelColors.coralHigh) {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            onSelect(state == .no ? .unset : .no)
+
+                    if state == .yes {
+                        Button {
+                            AppHaptics.selection()
+                            onTapTime()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                if let t = eventTime {
+                                    Text(t)
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                } else {
+                                    Text("+ Hora (opcional)")
+                                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                }
+                            }
+                            .foregroundColor(eventTime != nil ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textMuted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(eventTime != nil ? AiRedesignPalette.bluePillBg : AiRedesignPalette.card)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7)
+                            )
                         }
-                        triBtn(icon: "minus", active: state == .unset, activeFill: BevelColors.floatingDarkButton, activeBorder: Color.white.opacity(0.22)) {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                        .buttonStyle(.plain)
+                    }
+                }
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    triSquareBtn(
+                        icon: "xmark",
+                        active: state == .no,
+                        activeBg: AiRedesignPalette.coralPillBg,
+                        activeFg: AiRedesignPalette.coralPillFg
+                    ) {
+                        AppHaptics.selection()
+                        onSelect(state == .no ? .unset : .no)
+                    }
+
+                    if !(isAutoDetected && state != .unset) {
+                        triSquareBtn(
+                            icon: "minus",
+                            active: state == .unset,
+                            activeBg: AiRedesignPalette.neutralPillBg,
+                            activeFg: AiRedesignPalette.textPrimary
+                        ) {
+                            AppHaptics.selection()
                             onSelect(.unset)
                         }
-                        triBtn(icon: "checkmark", active: state == .yes, activeFill: Color(hex: 0x1E6B45), activeBorder: BevelColors.greenPrimary) {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            onSelect(state == .yes ? .unset : .yes)
-                        }
                     }
-                    .padding(2)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                }
 
-                // Quantified Dosage Selector when marked Yes (WHOOP / Bevel style!)
-                if state == .yes, let spec = dosageSpec {
-                    let activeVal = currentQuantity ?? spec.defaultYesValue
-                    HStack(spacing: 6) {
-                        Text("Dosis:")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
-                        ForEach(spec.presets, id: \.self) { preset in
-                            let sel = abs(activeVal - preset) < 0.05
-                            Button {
-                                AppHaptics.selection()
-                                store.setJournalQuantity(habitId: habitId, quantity: preset)
-                            } label: {
-                                Text(spec.formatValue(preset))
-                                    .font(ImprovingFont.caption(11))
-                                    .fontWeight(.semibold)
-                                    .monospacedDigit()
-                                    .foregroundColor(sel ? .white : BevelColors.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Capsule().fill(sel ? BevelColors.indigoEnd : BevelColors.cardSubtle))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Spacer()
-                        Button {
-                            store.setJournalQuantity(habitId: habitId, quantity: max(spec.minVal, activeVal - spec.step))
-                        } label: {
-                            Image(systemName: "minus.circle.fill").foregroundColor(BevelColors.textMuted)
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            store.setJournalQuantity(habitId: habitId, quantity: min(spec.maxVal, activeVal + spec.step))
-                        } label: {
-                            Image(systemName: "plus.circle.fill").foregroundColor(BevelColors.skyBlue)
-                        }
-                        .buttonStyle(.plain)
+                    triSquareBtn(
+                        icon: "checkmark",
+                        active: state == .yes,
+                        activeBg: AiRedesignPalette.activeGreen,
+                        activeFg: AiRedesignPalette.activeGreenOnSolid
+                    ) {
+                        AppHaptics.selection()
+                        onSelect(state == .yes ? .unset : .yes)
                     }
-                    .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+
+            if state == .yes, let spec = dosageSpec {
+                let activeVal = currentQuantity ?? spec.defaultYesValue
+                HStack(spacing: 6) {
+                    Text("Dosis:")
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                    ForEach(spec.presets, id: \.self) { preset in
+                        let sel = abs(activeVal - preset) < 0.05
+                        Button {
+                            AppHaptics.selection()
+                            store.setJournalQuantity(habitId: habitId, quantity: preset)
+                        } label: {
+                            Text(spec.formatValue(preset))
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(sel ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        store.setJournalQuantity(habitId: habitId, quantity: max(spec.minVal, activeVal - spec.step))
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        AppHaptics.selection()
+                        store.setJournalQuantity(habitId: habitId, quantity: min(spec.maxVal, activeVal + spec.step))
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9.5)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
     }
 
-    private func triBtn(icon: String, active: Bool, activeFill: Color, activeBorder: Color, action: @escaping () -> Void) -> some View {
+    private func triSquareBtn(
+        icon: String,
+        active: Bool,
+        activeBg: Color,
+        activeFg: Color,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(active ? .white : BevelColors.textMuted.opacity(0.6))
-                .frame(width: 34, height: 32)
-                .background(RoundedRectangle(cornerRadius: 9).fill(active ? activeFill : .clear))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(active ? activeBorder : .clear, lineWidth: 1.2))
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(active ? activeFg : AiRedesignPalette.textMuted)
+                .frame(width: 29, height: 29)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(active ? activeBg : AiRedesignPalette.card)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(active ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.75)
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
-// MARK: - Diario ✨ Información Screen (Literal Match to Screenshots 1 & 2: Puntuación del Sueño & Recuperación)
+// MARK: - 2. Diario ✨ Información Screen (v1.19.0 Light & OLED Dark Redesign)
 
 struct JournalInsightsScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onBack: () -> Void
 
     @State private var target: JournalImpactTarget = .sleep
     @State private var trendWindow: JournalTrendWindow = .days30
 
+    private var targetIcon: String {
+        switch target {
+        case .sleep: return "moon"
+        case .recovery: return "leaf"
+        case .hrv: return "waveform.path.ecg"
+        case .stress: return "flame"
+        }
+    }
+
+    private func shortTabLabel(_ tab: JournalImpactTarget) -> String {
+        switch tab {
+        case .recovery: return "Recup."
+        case .sleep: return "Sueño"
+        case .hrv: return "VFC"
+        case .stress: return "Estrés"
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let allItems = store.computeJournalImpacts(for: target, windowDays: trendWindow.rawValue)
         let highItems = allItems.filter { $0.reliability == .high }
         let lowItems = allItems.filter { $0.reliability == .low }
@@ -745,7 +907,7 @@ struct JournalInsightsScreen: View {
         let headerTitle: String = {
             switch target {
             case .sleep: return "Puntuación del Sueño"
-            case .recovery: return "Puntuación de Recuperación"
+            case .recovery: return "Recuperación"
             case .hrv: return "VFC Basal Nocturna"
             case .stress: return "Estrés Fisiológico"
             }
@@ -763,302 +925,291 @@ struct JournalInsightsScreen: View {
             }
         }()
 
+        let hasUserFilledForm = store.totalManualDiarioDaysLogged > 0
+        let manualSpan = store.manualDiarioSpanDays
+        let daysLogged = store.totalManualDiarioDaysLogged
+
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                // Atmospheric Header (Starry Night for Sueño, Misty Dusk Hills for Recuperación)
-                ZStack(alignment: .topLeading) {
-                    if target == .sleep {
-                        LinearGradient(
-                            colors: BevelColors.isDarkMode
-                                ? [Color(hex: 0x26386B), Color(hex: 0x1A2241), BevelColors.canvas]
-                                : [Color(hex: 0x26386B), Color(hex: 0x2E437D), Color(hex: 0x3D528E)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        // Subtle starry night sky + crescent moon (Screenshot 1)
-                        Canvas { ctx, sz in
-                            let stars: [(CGFloat, CGFloat, CGFloat)] = [
-                                (0.12, 0.16, 1.5), (0.28, 0.24, 1.2), (0.45, 0.14, 1.8),
-                                (0.62, 0.20, 1.4), (0.82, 0.18, 1.6), (0.91, 0.30, 1.2),
-                                (0.18, 0.36, 1.2), (0.54, 0.34, 1.5), (0.76, 0.40, 1.3)
-                            ]
-                            for (fx, fy, r) in stars {
-                                ctx.fill(Path(ellipseIn: CGRect(x: sz.width * fx, y: sz.height * fy, width: r * 2, height: r * 2)), with: .color(Color.white.opacity(0.45)))
-                            }
-                        }
-                        HStack {
-                            Spacer()
-                            Image(systemName: "moon.fill")
-                                .font(.system(size: 32))
-                                .foregroundColor(Color.white.opacity(0.82))
-                                .shadow(color: Color.white.opacity(0.45), radius: 10)
-                                .padding(.top, 52)
-                                .padding(.trailing, 76)
-                        }
-                    } else {
-                        // Misty dusk hills atmosphere (Screenshot 2)
-                        LinearGradient(
-                            colors: BevelColors.isDarkMode
-                                ? [Color(hex: 0x676B78), Color(hex: 0x3D4150), BevelColors.canvas]
-                                : [Color(hex: 0x4A5368), Color(hex: 0x384154), Color(hex: 0x2D3546)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+            LazyVStack(alignment: .leading, spacing: 14) {
+                // 1. Top Navigation Row (<  |  ✨ Información)
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "chevron.left",
+                        size: 38,
+                        iconSize: 14,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onBack
+                    )
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                        Text("Información")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                     }
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(
+                        Capsule()
+                            .fill(AiRedesignPalette.card)
+                            .shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2)
+                    )
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                }
+                .padding(.top, 6)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Button(action: onBack) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(Color.black.opacity(0.32)))
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                        }
-                        .padding(.top, 8)
-
-                        Spacer(minLength: 26)
-
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.92))
-                            Text("Información")
-                                .font(ImprovingFont.cardTitle(16))
-                                .foregroundColor(.white.opacity(0.92))
-                        }
-
+                // 2. Title + Right Icon Badge + Subtitle
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(headerTitle)
-                            .font(ImprovingFont.displayLarge(27))
-                            .foregroundColor(.white)
-
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                         Text(headerSubtitle)
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(.white.opacity(0.84))
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
-
-                        // 4-Metric Pill Selector: [ Recuperación ] [ Sueño ] [ VFC ] [ Estrés ]
-                        HStack(spacing: 6) {
-                            ForEach(JournalImpactTarget.allCases) { tab in
-                                let active = target == tab
-                                Button {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        target = tab
-                                    }
-                                } label: {
-                                    Text(tab.rawValue)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.bold)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.82)
-                                        .foregroundColor(active ? .white : Color.white.opacity(0.74))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(Capsule().fill(active ? Color.white.opacity(0.24) : Color.black.opacity(0.24)))
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
-
-                        // Long-Term Window Selector: [ 30 días ] [ 6 meses ] [ Todo ]
-                        HStack(spacing: 6) {
-                            ForEach(JournalTrendWindow.allCases) { win in
-                                let sel = trendWindow == win
-                                Button {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        trendWindow = win
-                                    }
-                                } label: {
-                                    Text(win.label)
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(sel ? .white : Color.white.opacity(0.70))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(sel ? BevelColors.indigoEnd.opacity(0.85) : Color.black.opacity(0.22)))
-                                }
-                            }
-                            Spacer()
-                        }
-                        .padding(.top, 2)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 18)
+                    Spacer(minLength: 4)
+                    AiSurfaceCard(cornerRadius: 15) {
+                        Image(systemName: targetIcon)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                            .frame(width: 46, height: 46)
+                    }
                 }
 
-                let hasUserFilledForm = store.totalManualDiarioDaysLogged > 0
-                let manualSpan = store.manualDiarioSpanDays
-                let daysLogged = store.totalManualDiarioDaysLogged
-
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if !hasUserFilledForm {
-                        // Strict zero-metric empty state when user hasn't filled out the Diario form yet!
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "checklist")
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .foregroundColor(BevelColors.skyBlue)
-                                        .frame(width: 40, height: 40)
-                                        .background(Circle().fill(BevelColors.skySoftBg))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Sin hábitos registrados todavía")
-                                            .font(ImprovingFont.cardTitle(15.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("0 / 30 días de seguimiento real")
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                }
-                                Text("No aparece ninguna métrica calculada porque todavía no has rellenado el formulario de tu Diario. Marca ✓ en verde o ✕ en rojo en tus hábitos cada día; al completar 30 días reales calcularemos el impacto exacto de cada hábito sobre tu \(target.rawValue.lowercased()).")
-                                    .font(ImprovingFont.body(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                // 3. 4-Metric Capsule Track (Recup. | Sueño | VFC | Estrés)
+                HStack(spacing: 3) {
+                    ForEach(JournalImpactTarget.allCases) { tab in
+                        let active = target == tab
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                target = tab
                             }
-                            .padding(16)
+                        } label: {
+                            Text(shortTabLabel(tab))
+                                .font(.system(size: 12.5, weight: active ? .bold : .medium, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                                .foregroundColor(active ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(
+                                    Capsule()
+                                        .fill(active ? AiRedesignPalette.card : Color.clear)
+                                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                                )
                         }
-                        .padding(.top, 6)
-                    } else if highItems.isEmpty && lowItems.isEmpty {
-                        // User has started logging but hasn't reached the 30-day threshold yet!
-                        let progressDays = min(max(manualSpan, daysLogged), ImprovingStore.diarioRequiredTrackingDays)
-                        let frac = Double(progressDays) / Double(ImprovingStore.diarioRequiredTrackingDays)
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("Recopilando tus datos reales")
-                                        .font(ImprovingFont.cardTitle(15.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Spacer()
-                                    Text("\(progressDays)/30 días")
-                                        .font(ImprovingFont.cardTitle(13.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.skyBlue)
-                                }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(BevelColors.chartTrackSubtle).frame(height: 8)
-                                        Capsule().fill(BevelColors.skyBlue).frame(width: max(8, geo.size.width * CGFloat(frac)), height: 8)
-                                    }
-                                }
-                                .frame(height: 8)
-                                Text("Llevas \(daysLogged) día(s) registrado(s). Para evitar correlaciones falsas, los porcentajes de impacto se desbloquean al cumplir 30 días de seguimiento real con positivos (✓) y negativos (✕).")
-                                    .font(ImprovingFont.body(13))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+                .background(Capsule().fill(AiRedesignPalette.trackFill))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+
+                // 4. Window Filter Pills (30 días | 6 meses | Todo)
+                HStack(spacing: 8) {
+                    ForEach(JournalTrendWindow.allCases) { win in
+                        let sel = trendWindow == win
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                trendWindow = win
                             }
-                            .padding(16)
+                        } label: {
+                            Text(win.label)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundColor(sel ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card)
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.85)
+                                )
                         }
-                        .padding(.top, 6)
+                        .buttonStyle(.plain)
                     }
+                    Spacer()
+                }
 
-                    // 1. High Reliability Section (when >=30d tracked AND >=5 ✓ and >=5 ✕)
-                    if !highItems.isEmpty {
-                        impactAxisHeader
-                        ForEach(highItems) { item in
-                            impactBarCard(item: item, isHighReliability: true)
-                        }
-                    }
-
-                    // 2. Fiabilidad baja Section (when >=30d tracked AND >=1 ✓ and >=1 ✕, but < 5 on either side)
-                    if !lowItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Fiabilidad baja")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("Sigue registrando datos para mejorar la puntuación de fiabilidad.")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-                        .padding(.top, highItems.isEmpty ? 6 : 16)
-
-                        impactAxisHeader
-                        ForEach(lowItems) { item in
-                            impactBarCard(item: item, isHighReliability: false)
-                        }
-                    }
-
-                    // 3. Etiquetas bloqueadas Section
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Etiquetas bloqueadas")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text("Completa al menos 30 días de seguimiento en tu Diario y registra positivos (✓) y negativos (✕) para desbloquear cada etiqueta con datos reales.")
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.top, 16)
-
-                    if lockedItems.isEmpty {
-                        BevelCard(cornerRadius: 16) {
+                // 5. Empty or Collecting Data State
+                if !hasUserFilledForm {
+                    AiSurfaceCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 10) {
-                                Image(systemName: "checkmark.seal.fill").foregroundColor(BevelColors.greenPrimary)
-                                Text("Todas tus etiquetas ya cuentan con suficiente historial para calcular su impacto.")
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                Image(systemName: "checklist")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.bluePillFg)
+                                    .frame(width: 38, height: 38)
+                                    .background(Circle().fill(AiRedesignPalette.bluePillBg))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Sin hábitos registrados todavía")
+                                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("0 / 30 días de seguimiento real")
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                }
                             }
-                            .padding(14)
+                            Text("Marca ✓ o ✕ en tus hábitos cada día; al completar 30 días reales calcularemos el impacto exacto de cada hábito sobre tu \(target.rawValue.lowercased()).")
+                                .font(ImprovingFont.body(13))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                    } else {
-                        ForEach(lockedItems) { item in
-                            BevelCard(cornerRadius: 16) {
-                                HStack(spacing: 12) {
-                                    Text(item.emoji).font(.system(size: 18))
+                        .padding(16)
+                    }
+                } else if highItems.isEmpty && lowItems.isEmpty {
+                    let progressDays = min(max(manualSpan, daysLogged), ImprovingStore.diarioRequiredTrackingDays)
+                    let frac = Double(progressDays) / Double(ImprovingStore.diarioRequiredTrackingDays)
+                    AiSurfaceCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Recopilando tus datos reales")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Spacer()
+                                Text("\(progressDays)/30 días")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(AiRedesignPalette.trackFill).frame(height: 7)
+                                    Capsule().fill(AiRedesignPalette.primaryAccent).frame(width: max(8, geo.size.width * CGFloat(frac)), height: 7)
+                                }
+                            }
+                            .frame(height: 7)
+                            Text("Llevas \(daysLogged) día(s) registrado(s). Los porcentajes de impacto se desbloquean al cumplir 30 días de seguimiento real con positivos (✓) y negativos (✕).")
+                                .font(ImprovingFont.body(12.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(16)
+                    }
+                }
+
+                // 6. High Reliability Impacts
+                if !highItems.isEmpty {
+                    impactAxisHeader
+                    ForEach(highItems) { item in
+                        impactBarCard(item: item, isHighReliability: true)
+                    }
+                }
+
+                // 7. Low Reliability Section
+                if !lowItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Fiabilidad baja")
+                            .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Sigue registrando datos para mejorar la puntuación de fiabilidad.")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    .padding(.top, highItems.isEmpty ? 4 : 10)
+
+                    if highItems.isEmpty {
+                        impactAxisHeader
+                    }
+                    ForEach(lowItems) { item in
+                        impactBarCard(item: item, isHighReliability: false)
+                    }
+                }
+
+                // 8. Locked Labels Section (Unified Card with Nested Rows)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Etiquetas bloqueadas")
+                        .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Text("Completa al menos 30 días y registra positivos y negativos para desbloquear cada etiqueta.")
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 10)
+
+                if lockedItems.isEmpty {
+                    AiSurfaceCard(cornerRadius: 20) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundColor(DetailSemanticColors.recoveryGreen)
+                            Text("Todas tus etiquetas ya cuentan con suficiente historial para calcular su impacto.")
+                                .font(ImprovingFont.caption(12.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        .padding(14)
+                    }
+                } else {
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(spacing: 8) {
+                            ForEach(lockedItems) { item in
+                                HStack(spacing: 11) {
+                                    Text(item.emoji).font(.system(size: 17))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title)
-                                            .font(ImprovingFont.cardTitle(14))
-                                            .foregroundColor(BevelColors.textPrimary)
+                                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                             .lineLimit(1)
                                         let progressText = item.daysRemainingFor30d > 0
-                                            ? "Faltan \(item.daysRemainingFor30d) d (regla 30 d)  ·  ✓ \(item.yesCount)  ·  ✕ \(item.noCount)"
-                                            : "✓ \(item.yesCount)/5 positivos  ·  ✕ \(item.noCount)/5 negativos"
+                                            ? "Faltan \(item.daysRemainingFor30d) d (regla 30 d) · ✓ \(item.yesCount) · ✕ \(item.noCount)"
+                                            : "\(item.yesCount)/5 positivos · \(item.noCount)/5 negativos"
                                         Text(progressText)
                                             .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textMuted)
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textMuted)
                                     }
                                     Spacer()
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(BevelColors.textMuted)
+                                    Image(systemName: "lock")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(AiRedesignPalette.textMuted)
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 11)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
                             }
                         }
+                        .padding(12)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 150)
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 150)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
     private var impactAxisHeader: some View {
         HStack {
             Text("Negativo")
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.semibold)
-                .foregroundColor(Color(hex: 0xE67E5A))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(hex: 0x3F261F)))
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.coralPillFg)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4.5)
+                .background(Capsule().fill(AiRedesignPalette.coralPillBg))
             Spacer()
             Text("Impacto (\(target.unitSuffix.trimmingCharacters(in: .whitespaces))) · \(trendWindow.label)")
-                .font(ImprovingFont.caption(12))
-                .foregroundColor(BevelColors.textSecondary)
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(AiRedesignPalette.textSecondary)
             Spacer()
             Text("Positivo")
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.semibold)
-                .foregroundColor(Color(hex: 0x6EA4FF))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(hex: 0x1F2D46)))
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.bluePillFg)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4.5)
+                .background(Capsule().fill(AiRedesignPalette.bluePillBg))
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     private func impactBarCard(item: JournalHabitImpactItem, isHighReliability: Bool) -> some View {
@@ -1066,98 +1217,96 @@ struct JournalInsightsScreen: View {
         let isPositive = item.isBeneficialImpact && pct != 0
         let signText = pct == 0 ? "0\(item.unitSuffix)" : item.formattedImpactText
         let barColor: Color = {
-            if !isHighReliability { return Color(hex: 0x6B7080) }
-            return isPositive ? Color(hex: 0x6095FF) : Color(hex: 0xE67E5A)
+            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.strainWarm
+        }()
+        let dotColor: Color = {
+            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.hrCoral
         }()
         let textColor: Color = {
-            if !isHighReliability { return BevelColors.textMuted }
-            return isPositive ? Color(hex: 0x6095FF) : Color(hex: 0xE67E5A)
+            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.hrCoral
         }()
-        // Scale: ±15 units fills full half-bar
-        let frac = min(max(Double(abs(pct)) / 15.0, pct == 0 ? 0.0 : 0.08), 1.0)
+        let frac = min(max(Double(abs(pct)) / 15.0, pct == 0 ? 0.0 : 0.10), 1.0)
 
-        return BevelCard(cornerRadius: 18) {
-            VStack(spacing: 11) {
-                HStack(spacing: 10) {
-                    Text(item.emoji).font(.system(size: 18))
-                    VStack(alignment: .leading, spacing: 1) {
+        return AiSurfaceCard(cornerRadius: 20) {
+            VStack(spacing: 12) {
+                HStack(spacing: 11) {
+                    Text(item.emoji)
+                        .font(.system(size: 17))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(AiRedesignPalette.nestedTile))
+
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .lineLimit(1)
-                        Text("✓ \(item.yesCount) días · ✕ \(item.noCount) días · \(item.statisticalBadge ?? (isHighReliability ? "Alta confianza (D → D+1)" : "Preliminar"))")
+                        Text("\(item.yesCount) días sí · \(item.noCount) días no · \(item.statisticalBadge ?? (isHighReliability ? "Alta confianza" : "Preliminar"))")
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(item.isStatisticallySignificant ? BevelColors.greenPrimary : BevelColors.textMuted)
+                            .foregroundColor(item.isStatisticallySignificant ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+
+                    Spacer(minLength: 4)
+
                     Text(signText)
-                        .font(ImprovingFont.metricTile(18))
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(textColor)
                 }
 
-                // Centered Bidirectional Impact Bar (Literal match to Screenshots 1 & 2!)
+                // Bidirectional Centered Bar
                 GeometryReader { geo in
-                    let midX = geo.size.width / 2
-                    let halfW = max(midX - 12, 10)
+                    let w = max(geo.size.width, 1)
+                    let midX = w * 0.5
+                    let halfW = max(midX - 6, 10)
                     let fillW = halfW * CGFloat(frac)
 
                     ZStack {
-                        // Left track
                         Capsule()
-                            .fill(Color.white.opacity(0.06))
-                            .frame(width: halfW, height: 6)
-                            .position(x: midX - 10 - halfW / 2, y: geo.size.height / 2)
+                            .fill(AiRedesignPalette.trackFill)
+                            .frame(height: 7)
 
-                        // Right track
-                        Capsule()
-                            .fill(Color.white.opacity(0.06))
-                            .frame(width: halfW, height: 6)
-                            .position(x: midX + 10 + halfW / 2, y: geo.size.height / 2)
-
-                        // Filled half-bar
                         if fillW > 2 {
                             if isPositive {
                                 Capsule()
                                     .fill(barColor)
-                                    .frame(width: fillW, height: 6)
-                                    .position(x: midX + 10 + fillW / 2, y: geo.size.height / 2)
+                                    .frame(width: fillW, height: 7)
+                                    .position(x: midX + fillW * 0.5, y: geo.size.height * 0.5)
                             } else {
                                 Capsule()
                                     .fill(barColor)
-                                    .frame(width: fillW, height: 6)
-                                    .position(x: midX - 10 - fillW / 2, y: geo.size.height / 2)
+                                    .frame(width: fillW, height: 7)
+                                    .position(x: midX - fillW * 0.5, y: geo.size.height * 0.5)
                             }
                         }
 
-                        // Glowing center dot
                         Circle()
-                            .fill(barColor.opacity(0.24))
-                            .frame(width: 18, height: 18)
-                            .position(x: midX, y: geo.size.height / 2)
-                        Circle()
-                            .fill(barColor)
-                            .frame(width: 9, height: 9)
-                            .position(x: midX, y: geo.size.height / 2)
+                            .fill(dotColor)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.card, lineWidth: 1.6))
+                            .position(x: midX, y: geo.size.height * 0.5)
                     }
                 }
-                .frame(height: 18)
+                .frame(height: 14)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(14)
         }
     }
 }
 
-// MARK: - Registro Diario Sectioned Catalog Picker (15 Sections, Search, AUTO Badges, Custom Habits & Reminder)
+// MARK: - 3. Registro Diario Sectioned Catalog Picker (v1.19.0 Light & OLED Dark Redesign)
 
 private struct JournalCustomizeSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var searchText: String = ""
     @State private var filterAutoOnly: Bool = false
-    @State private var expandedSections: Set<String> = ["selected", JournalSectionKind.howYouFeel.rawValue, JournalSectionKind.popular.rawValue]
+    @State private var expandedSections: Set<String> = ["selected"]
     @State private var showSettingsAndCustom: Bool = false
     @State private var newEmoji: String = "⚡"
     @State private var newTitle: String = ""
@@ -1208,54 +1357,56 @@ private struct JournalCustomizeSheet: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 6) {
                         Text(item.title)
-                            .font(ImprovingFont.body(15))
-                            .fontWeight(active ? .semibold : .regular)
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 14.5, weight: active ? .semibold : .regular, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .multilineTextAlignment(.leading)
                         if item.supportsAutoTrack {
                             Text("AUTO")
-                                .font(ImprovingFont.microLabel(8.5))
-                                .foregroundColor(BevelColors.skyBlue)
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
                                 .padding(.horizontal, 5.5)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill(BevelColors.skySoftBg))
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(AiRedesignPalette.bluePillBg))
                         }
                     }
                     if showSectionSub {
                         Text(item.autoTrackHint ?? item.section.rawValue)
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                             .lineLimit(1)
                     } else if let hint = item.autoTrackHint {
                         Text(hint)
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(active ? (BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary) : Color.clear)
+                        .fill(active ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card)
                         .frame(width: 24, height: 24)
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(active ? Color.clear : BevelColors.textMuted.opacity(0.45), lineWidth: 1.5)
+                        .strokeBorder(active ? Color.clear : AiRedesignPalette.textMuted.opacity(0.45), lineWidth: 1.4)
                         .frame(width: 24, height: 24)
                     if active {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundColor(BevelColors.isDarkMode ? Color.black : Color.white)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                     }
                 }
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
     var body: some View {
+        let _ = colorScheme
         let activeItems = store.activeJournalCatalogItems
         let totalSelected = activeItems.count + store.customJournalHabits.filter { !store.isHabitHidden($0.id) }.count
         let cleanQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1268,428 +1419,444 @@ private struct JournalCustomizeSheet: View {
         let autoTotalCount = JournalCatalog.autoTrackableItems.count
         let autoActiveCount = JournalCatalog.autoTrackableItems.filter { store.isJournalCatalogItemActive($0) }.count
 
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        // Header Title + Subtitle (faithful to Registro diario UX)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("¿Qué quieres registrar?")
-                                .font(ImprovingFont.displayLarge(25))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("Elige lo que haces algunos días y otros no. Los marcados con AUTO se registran solos salvo que lo cambies tú o la IA.")
-                                .font(ImprovingFont.body(13))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 13) {
+                    // 1. Custom Modal Header
+                    HStack {
+                        Color.clear.frame(width: 38, height: 38)
+                        Spacer()
+                        Text("Registro diario")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Spacer()
+                        AiCircleIconButton(
+                            systemName: "chevron.down",
+                            size: 38,
+                            iconSize: 13,
+                            foreground: AiRedesignPalette.textPrimary,
+                            action: onClose
+                        )
+                    }
+                    .padding(.top, 8)
 
-                        // Live Search Bar
-                        HStack(spacing: 9) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundColor(BevelColors.textMuted)
-                            TextField("Buscar entre \(JournalCatalog.allItems.count) opciones", text: $searchText)
-                                .font(ImprovingFont.body(14.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                            if !searchText.isEmpty {
-                                Button { searchText = "" } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 15))
-                                        .foregroundColor(BevelColors.textMuted)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
+                    // 2. Prompt Title + Subtitle
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("¿Qué quieres registrar?")
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Elige lo que haces algunos días y otros no. Los marcados con AUTO se registran solos salvo que lo cambies tú o la IA.")
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
-                        // Quick Filter Pills: [ Todos ] [ Solo AUTO (N) ] + 1-tap Activate All AUTO
-                        HStack(spacing: 8) {
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    filterAutoOnly = false
-                                }
-                            } label: {
-                                Text("Todos (\(JournalCatalog.allItems.count))")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(!filterAutoOnly ? (BevelColors.isDarkMode ? .black : .white) : BevelColors.textSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(Capsule().fill(!filterAutoOnly ? (BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary) : BevelColors.card))
-                                    .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                    // 3. Search Field
+                    HStack(spacing: 9) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                        TextField("Buscar entre \(JournalCatalog.allItems.count) opciones", text: $searchText)
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        if !searchText.isEmpty {
+                            Button { searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11.5)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.9))
 
+                    // 4. Filter Pills (Todos | ✨ Solo AUTO)
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                filterAutoOnly = false
+                            }
+                        } label: {
+                            let isDark = AiRedesignPalette.isDark
+                            Text("Todos (\(JournalCatalog.allItems.count))")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundColor(!filterAutoOnly ? (isDark ? Color(hex: 0x050607) : Color.white) : AiRedesignPalette.textSecondary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7.5)
+                                .background(Capsule().fill(!filterAutoOnly ? (isDark ? Color.white : AiRedesignPalette.textPrimary) : AiRedesignPalette.card))
+                                .overlay(Capsule().strokeBorder(!filterAutoOnly ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                filterAutoOnly = true
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Solo AUTO (\(autoTotalCount))")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundColor(filterAutoOnly ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.primaryAccent)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7.5)
+                            .background(Capsule().fill(filterAutoOnly ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(filterAutoOnly ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 4)
+
+                        if filterAutoOnly {
+                            let allAutoOn = autoActiveCount == autoTotalCount
                             Button {
                                 AppHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    filterAutoOnly = true
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    store.setAllAutoTrackableJournalHabitsActive(!allAutoOn)
                                 }
                             } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                    Text("Solo AUTO (\(autoTotalCount))")
+                                Text(allAutoOn ? "Quitar extras" : "Activar todos")
+                                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(allAutoOn ? AiRedesignPalette.textSecondary : AiRedesignPalette.emeraldPillFg)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(allAutoOn ? AiRedesignPalette.nestedTile : AiRedesignPalette.emeraldPillBg))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !cleanQuery.isEmpty {
+                        if searchMatches.isEmpty {
+                            AiSurfaceCard(cornerRadius: 20) {
+                                VStack(spacing: 6) {
+                                    Text("No hay coincidencias para «\(searchText)»")
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("Puedes añadirlo como hábito personalizado más abajo.")
                                         .font(ImprovingFont.caption(12))
-                                        .fontWeight(.semibold)
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                 }
-                                .foregroundColor(filterAutoOnly ? .white : BevelColors.skyBlue)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(filterAutoOnly ? BevelColors.skyBlue : BevelColors.skySoftBg))
-                            }
-                            .buttonStyle(.plain)
-
-                            Spacer(minLength: 4)
-
-                            if filterAutoOnly {
-                                let allAutoOn = autoActiveCount == autoTotalCount
-                                Button {
-                                    AppHaptics.selection()
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        store.setAllAutoTrackableJournalHabitsActive(!allAutoOn)
-                                    }
-                                } label: {
-                                    Text(allAutoOn ? "Quitar extras" : "Activar todos")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(allAutoOn ? BevelColors.textSecondary : BevelColors.greenPrimary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(allAutoOn ? BevelColors.cardSubtle : BevelColors.greenSoftBg))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        if !cleanQuery.isEmpty {
-                            // Live Filtered Results
-                            if searchMatches.isEmpty {
-                                BevelCard(cornerRadius: 18) {
-                                    VStack(spacing: 6) {
-                                        Text("No hay coincidencias para «\(searchText)»")
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("Puedes añadirlo como hábito personalizado más abajo.")
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(18)
-                                }
-                            } else {
-                                BevelCard(cornerRadius: 18) {
-                                    VStack(spacing: 0) {
-                                        ForEach(Array(searchMatches.enumerated()), id: \.element.id) { idx, item in
-                                            catalogCheckboxRow(item, showSectionSub: true)
-                                            if idx < searchMatches.count - 1 {
-                                                Divider().background(BevelColors.divider).padding(.horizontal, 15)
-                                            }
-                                        }
-                                    }
-                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(18)
                             }
                         } else {
-                            // 1. Seleccionados Collapsible Card
-                            let selExpanded = expandedSections.contains("selected")
-                            BevelCard(cornerRadius: 18) {
-                                VStack(spacing: 0) {
-                                    Button { toggleSection("selected") } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: "checkmark.circle")
-                                                .font(.system(size: 16, weight: .semibold))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                            Text("Seleccionados")
-                                                .font(ImprovingFont.cardTitle(15.5))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                            Spacer()
-                                            Text("\(activeItems.count)")
-                                                .font(ImprovingFont.caption(12))
-                                                .fontWeight(.bold)
-                                                .monospacedDigit()
-                                                .foregroundColor(BevelColors.isDarkMode ? .black : .white)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 3.5)
-                                                .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
-                                            Image(systemName: selExpanded ? "chevron.up" : "chevron.down")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundColor(BevelColors.textMuted)
-                                        }
-                                        .padding(.horizontal, 15)
-                                        .padding(.vertical, 14)
-                                        .contentShape(Rectangle())
+                            AiSurfaceCard(cornerRadius: 22) {
+                                VStack(spacing: 8) {
+                                    ForEach(searchMatches) { item in
+                                        catalogCheckboxRow(item, showSectionSub: true)
                                     }
-                                    .buttonStyle(.plain)
+                                }
+                                .padding(12)
+                            }
+                        }
+                    } else {
+                        // 5. Seleccionados Collapsible Card
+                        let selExpanded = expandedSections.contains("selected")
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(spacing: selExpanded ? 10 : 0) {
+                                Button { toggleSection("selected") } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "checkmark.circle")
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                        Text("Seleccionados")
+                                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                        Spacer()
+                                        Text("\(activeItems.count)")
+                                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3.5)
+                                            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                        Image(systemName: selExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(AiRedesignPalette.textMuted)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
 
-                                    if selExpanded {
-                                        if activeItems.isEmpty {
-                                            Divider().background(BevelColors.divider).padding(.horizontal, 15)
-                                            Text("Ningún hábito seleccionado todavía.")
-                                                .font(ImprovingFont.caption(12.5))
-                                                .foregroundColor(BevelColors.textMuted)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(15)
-                                        } else {
+                                if selExpanded {
+                                    if activeItems.isEmpty {
+                                        Text("Ningún hábito seleccionado todavía.")
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(AiRedesignPalette.textMuted)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.top, 4)
+                                    } else {
+                                        VStack(spacing: 8) {
                                             ForEach(activeItems) { item in
-                                                Divider().background(BevelColors.divider).padding(.horizontal, 15)
                                                 catalogCheckboxRow(item)
                                             }
                                         }
                                     }
                                 }
                             }
+                            .padding(14)
+                        }
 
-                            // 2. All 15 Collapsible Catalog Sections (Cómo te sientes, Populares, Suplementos, Alimentación, Bebidas, ...)
-                            ForEach(JournalSectionKind.allCases) { sec in
-                                let rawSecItems = JournalCatalog.items(in: sec)
-                                let secItems = filterAutoOnly ? rawSecItems.filter(\.supportsAutoTrack) : rawSecItems
-                                if !secItems.isEmpty {
-                                    let isOpen = filterAutoOnly || expandedSections.contains(sec.rawValue)
-                                    let selectedInSec = secItems.filter { store.isJournalCatalogItemActive($0) }.count
+                        // 6. All 15 Collapsible Catalog Sections
+                        ForEach(JournalSectionKind.allCases) { sec in
+                            let rawSecItems = JournalCatalog.items(in: sec)
+                            let secItems = filterAutoOnly ? rawSecItems.filter(\.supportsAutoTrack) : rawSecItems
+                            if !secItems.isEmpty {
+                                let isOpen = filterAutoOnly || expandedSections.contains(sec.rawValue)
+                                let selectedInSec = secItems.filter { store.isJournalCatalogItemActive($0) }.count
 
-                                    BevelCard(cornerRadius: 18) {
-                                        VStack(spacing: 0) {
-                                            Button { toggleSection(sec.rawValue) } label: {
-                                                HStack(spacing: 10) {
-                                                    Image(systemName: sec.systemIcon)
-                                                        .font(.system(size: 15.5, weight: .semibold))
-                                                        .foregroundColor(BevelColors.textSecondary)
-                                                        .frame(width: 22)
-                                                    Text(sec.rawValue)
-                                                        .font(ImprovingFont.cardTitle(15.5))
-                                                        .foregroundColor(BevelColors.textPrimary)
-                                                    Spacer()
-                                                    if selectedInSec > 0 {
-                                                        Text("\(selectedInSec)")
-                                                            .font(ImprovingFont.caption(12))
-                                                            .fontWeight(.bold)
-                                                            .monospacedDigit()
-                                                            .foregroundColor(BevelColors.isDarkMode ? .black : .white)
-                                                            .padding(.horizontal, 10)
-                                                            .padding(.vertical, 3.5)
-                                                            .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
-                                                    } else {
-                                                        Text("\(secItems.count)")
-                                                            .font(ImprovingFont.caption(11.5))
-                                                            .monospacedDigit()
-                                                            .foregroundColor(BevelColors.textMuted)
-                                                    }
-                                                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
-                                                        .font(.system(size: 12, weight: .semibold))
-                                                        .foregroundColor(BevelColors.textMuted)
-                                                }
-                                                .padding(.horizontal, 15)
-                                                .padding(.vertical, 14)
-                                                .contentShape(Rectangle())
+                                AiSurfaceCard(cornerRadius: 20) {
+                                    VStack(spacing: isOpen ? 10 : 0) {
+                                        Button { toggleSection(sec.rawValue) } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: sec.systemIcon)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                                    .frame(width: 22)
+                                                Text(sec.rawValue)
+                                                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                                Spacer()
+                                                Text("\(selectedInSec > 0 ? selectedInSec : secItems.count)")
+                                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                                    .monospacedDigit()
+                                                    .foregroundColor(selectedInSec > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                                                    .padding(.horizontal, 9)
+                                                    .padding(.vertical, 3.5)
+                                                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundColor(AiRedesignPalette.textMuted)
                                             }
-                                            .buttonStyle(.plain)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
 
-                                            if isOpen {
+                                        if isOpen {
+                                            VStack(spacing: 8) {
                                                 ForEach(secItems) { item in
-                                                    Divider().background(BevelColors.divider).padding(.horizontal, 15)
                                                     catalogCheckboxRow(item)
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-
-                        // 3. Nightly Reminder + Custom Habits Creator (Collapsible footer section)
-                        BevelCard(cornerRadius: 18) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Button {
-                                    AppHaptics.selection()
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                        showSettingsAndCustom.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "plus.circle")
-                                            .font(.system(size: 15.5, weight: .semibold))
-                                            .foregroundColor(BevelColors.greenPrimary)
-                                            .frame(width: 22)
-                                        Text("Hábitos propios y recordatorio")
-                                            .font(ImprovingFont.cardTitle(15))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Spacer()
-                                        Image(systemName: showSettingsAndCustom ? "chevron.up" : "chevron.down")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                    .padding(.horizontal, 15)
-                                    .padding(.vertical, 14)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                if showSettingsAndCustom {
-                                    Divider().background(BevelColors.divider).padding(.horizontal, 15)
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        Toggle(isOn: Binding(
-                                            get: { store.notificationSettings.journalReminderEnabled },
-                                            set: { val in
-                                                var cfg = store.notificationSettings
-                                                cfg.journalReminderEnabled = val
-                                                store.updateNotificationSettings(cfg, promptPermission: val)
-                                            }
-                                        )) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text("Recordatorio nocturno del Diario")
-                                                    .font(ImprovingFont.cardTitle(14))
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                                Text("Solo te avisa si aún no has rellenado el día")
-                                                    .font(ImprovingFont.caption(11.5))
-                                                    .foregroundColor(BevelColors.textSecondary)
-                                            }
-                                        }
-
-                                        if store.notificationSettings.journalReminderEnabled {
-                                            HStack {
-                                                Text("Hora del aviso")
-                                                    .font(ImprovingFont.body(13))
-                                                    .foregroundColor(BevelColors.textSecondary)
-                                                Spacer()
-                                                DatePicker("", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
-                                                    .labelsHidden()
-                                            }
-                                        }
-
-                                        Divider().background(BevelColors.divider)
-
-                                        Text("CREAR HÁBITO PERSONALIZADO")
-                                            .font(ImprovingFont.microLabel(10.5))
-                                            .foregroundColor(BevelColors.greenPrimary)
-
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 8) {
-                                                ForEach(suggestedEmojis, id: \.self) { em in
-                                                    Button { newEmoji = em } label: {
-                                                        Text(em)
-                                                            .font(.system(size: 17))
-                                                            .frame(width: 34, height: 34)
-                                                            .background(Circle().fill(newEmoji == em ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
-                                                            .overlay(Circle().strokeBorder(newEmoji == em ? BevelColors.greenPrimary : .clear, lineWidth: 1.3))
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        HStack(spacing: 8) {
-                                            TextField("✨", text: $newEmoji)
-                                                .font(.system(size: 17))
-                                                .multilineTextAlignment(.center)
-                                                .frame(width: 42)
-                                                .padding(.vertical, 8)
-                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                            TextField("Nombre del hábito propio…", text: $newTitle)
-                                                .font(ImprovingFont.body(14))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                                .padding(9)
-                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                        }
-
-                                        HStack {
-                                            Spacer()
-                                            Button {
-                                                let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                guard !trimmed.isEmpty else { return }
-                                                store.addCustomJournalHabit(emoji: newEmoji, title: trimmed, isNightHabit: isNightSection)
-                                                newTitle = ""
-                                            } label: {
-                                                Text("Añadir al Diario")
-                                                    .font(ImprovingFont.caption(12.5))
-                                                    .fontWeight(.bold)
-                                                    .foregroundColor(.white)
-                                                    .padding(.horizontal, 14)
-                                                    .padding(.vertical, 9)
-                                                    .background(Capsule().fill(BevelColors.emeraldEnd))
-                                            }
-                                        }
-
-                                        if !store.customJournalHabits.isEmpty {
-                                            Divider().background(BevelColors.divider)
-                                            ForEach(store.customJournalHabits) { custom in
-                                                HStack(spacing: 10) {
-                                                    Text(custom.emoji).font(.system(size: 17))
-                                                    Text(custom.title)
-                                                        .font(ImprovingFont.body(14))
-                                                        .foregroundColor(BevelColors.textPrimary)
-                                                    Spacer()
-                                                    Button {
-                                                        pendingDeleteCustomHabit = custom
-                                                    } label: {
-                                                        Image(systemName: "trash")
-                                                            .font(.system(size: 13, weight: .semibold))
-                                                            .foregroundColor(BevelColors.coralHigh)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .padding(15)
+                                    .padding(14)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 100)
-                }
-                .scrollDismissesKeyboard(.interactively)
 
-                // Sticky bottom confirmation pill matching the screenshot
-                Button {
-                    AppHaptics.success()
-                    onClose()
-                } label: {
+                    // 7. Custom Habits & Nightly Reminder Card
+                    customAndReminderCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 104)
+            }
+            .scrollDismissesKeyboard(.interactively)
+
+            // Sticky Primary Accent Bottom CTA ("Continuar con 39 →")
+            Button {
+                AppHaptics.success()
+                onClose()
+            } label: {
+                HStack(spacing: 8) {
                     Text("Continuar con \(totalSelected)")
-                        .font(ImprovingFont.cardTitle(16))
-                        .fontWeight(.bold)
-                        .foregroundColor(BevelColors.isDarkMode ? .black : .white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
-                        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15.5)
+                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                .shadow(color: AiRedesignPalette.primaryAccent.opacity(0.28), radius: 12, y: 4)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 14)
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .confirmationDialog(
+            "¿Eliminar hábito personalizado?",
+            isPresented: Binding(
+                get: { pendingDeleteCustomHabit != nil },
+                set: { if !$0 { pendingDeleteCustomHabit = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar hábito", role: .destructive) {
+                if let h = pendingDeleteCustomHabit {
+                    store.deleteCustomJournalHabit(id: h.id)
+                }
+                pendingDeleteCustomHabit = nil
+            }
+            Button("Cancelar", role: .cancel) { pendingDeleteCustomHabit = nil }
+        } message: {
+            Text("Se eliminará «\(pendingDeleteCustomHabit?.title ?? "")» de tu Diario.")
+        }
+    }
+
+    private var customAndReminderCard: some View {
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: showSettingsAndCustom ? 12 : 0) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        showSettingsAndCustom.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                            .frame(width: 22)
+                        Text("Hábitos propios y recordatorio")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Spacer()
+                        Image(systemName: showSettingsAndCustom ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 12)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle("Registro diario")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { onClose() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(BevelColors.textSecondary)
+
+                if showSettingsAndCustom {
+                    Divider().background(AiRedesignPalette.divider)
+
+                    Toggle(isOn: Binding(
+                        get: { store.notificationSettings.journalReminderEnabled },
+                        set: { val in
+                            var cfg = store.notificationSettings
+                            cfg.journalReminderEnabled = val
+                            store.updateNotificationSettings(cfg, promptPermission: val)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Recordatorio nocturno del Diario")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("Solo te avisa si aún no has rellenado el día")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+                    .tint(AiRedesignPalette.activeGreen)
+
+                    if store.notificationSettings.journalReminderEnabled {
+                        HStack {
+                            Text("Hora del aviso")
+                                .font(ImprovingFont.body(13))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Spacer()
+                            DatePicker("", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
+                                .labelsHidden()
+                        }
+                    }
+
+                    Divider().background(AiRedesignPalette.divider)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(suggestedEmojis, id: \.self) { em in
+                                Button {
+                                    AppHaptics.selection()
+                                    newEmoji = em
+                                } label: {
+                                    Text(em)
+                                        .font(.system(size: 17))
+                                        .frame(width: 34, height: 34)
+                                        .background(RoundedRectangle(cornerRadius: 10).fill(newEmoji == em ? AiRedesignPalette.bluePillBg : AiRedesignPalette.nestedTile))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(quickIdeas, id: \.self) { idea in
+                                Button {
+                                    AppHaptics.selection()
+                                    newTitle = idea
+                                } label: {
+                                    Text("+ \(idea)")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("✨", text: $newEmoji)
+                            .font(.system(size: 17))
+                            .multilineTextAlignment(.center)
+                            .frame(width: 42)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(AiRedesignPalette.nestedTile))
+                        TextField("Nombre del hábito propio…", text: $newTitle)
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(9)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(AiRedesignPalette.nestedTile))
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button {
+                            let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            AppHaptics.success()
+                            store.addCustomJournalHabit(emoji: newEmoji, title: trimmed, isNightHabit: isNightSection)
+                            newTitle = ""
+                        } label: {
+                            Text("Añadir al Diario")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8.5)
+                                .background(Capsule().fill(AiRedesignPalette.activeGreen))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !store.customJournalHabits.isEmpty {
+                        Divider().background(AiRedesignPalette.divider)
+                        ForEach(store.customJournalHabits) { custom in
+                            HStack(spacing: 10) {
+                                Text(custom.emoji).font(.system(size: 17))
+                                Text(custom.title)
+                                    .font(ImprovingFont.body(14))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Spacer()
+                                Button {
+                                    pendingDeleteCustomHabit = custom
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(DetailSemanticColors.hrCoral)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
             }
-            .confirmationDialog(
-                "¿Eliminar hábito personalizado?",
-                isPresented: Binding(
-                    get: { pendingDeleteCustomHabit != nil },
-                    set: { if !$0 { pendingDeleteCustomHabit = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Eliminar hábito", role: .destructive) {
-                    if let h = pendingDeleteCustomHabit {
-                        store.deleteCustomJournalHabit(id: h.id)
-                    }
-                    pendingDeleteCustomHabit = nil
-                }
-                Button("Cancelar", role: .cancel) { pendingDeleteCustomHabit = nil }
-            } message: {
-                Text("Se eliminará «\(pendingDeleteCustomHabit?.title ?? "")» de tu Diario.")
-            }
+            .padding(14)
         }
     }
 }
@@ -1697,6 +1864,7 @@ private struct JournalCustomizeSheet: View {
 // MARK: - Optional Event Time Picker Sheet for Diario Habits
 
 private struct JournalHabitTimePickerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     let emoji: String
     let title: String
     let initialTimeLabel: String?
@@ -1739,9 +1907,10 @@ private struct JournalHabitTimePickerSheet: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         VStack(spacing: 14) {
             Capsule()
-                .fill(BevelColors.trackGroove)
+                .fill(AiRedesignPalette.divider)
                 .frame(width: 40, height: 4)
                 .padding(.top, 10)
 
@@ -1749,30 +1918,25 @@ private struct JournalHabitTimePickerSheet: View {
                 Text(emoji).font(.system(size: 22))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(ImprovingFont.sectionTitle(16.5))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                         .lineLimit(1)
                     Text("Hora del evento (opcional)")
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
                 Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(BevelColors.textSecondary)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(BevelColors.card))
-                }
+                AiCircleIconButton(systemName: "xmark", size: 32, iconSize: 12, action: onClose)
             }
 
             Toggle("Registrar hora del evento", isOn: $includeTime)
-                .font(ImprovingFont.cardTitle(14))
-                .foregroundColor(BevelColors.textPrimary)
-                .tint(BevelColors.bioTeal)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .tint(AiRedesignPalette.activeGreen)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.card))
+                .background(RoundedRectangle(cornerRadius: 14).fill(AiRedesignPalette.card))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
 
             if includeTime {
                 HStack(spacing: 8) {
@@ -1790,7 +1954,7 @@ private struct JournalHabitTimePickerSheet: View {
             } else {
                 Text("El hábito quedará marcado en tu Diario sin hora concreta.")
                     .font(ImprovingFont.caption(12.5))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
             }
@@ -1798,79 +1962,81 @@ private struct JournalHabitTimePickerSheet: View {
             HStack(spacing: 10) {
                 if initialTimeLabel != nil {
                     Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        AppHaptics.selection()
                         onSave(nil)
                     } label: {
                         Text("Quitar hora")
-                            .font(ImprovingFont.cardTitle(13.5))
-                            .foregroundColor(BevelColors.coralHigh)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.coralPillFg)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.coralHigh.opacity(0.14)))
+                            .background(Capsule().fill(AiRedesignPalette.coralPillBg))
                     }
+                    .buttonStyle(.plain)
                 }
 
                 Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    AppHaptics.lightImpact()
                     onSave(includeTime ? formattedHHmm(pickedDate) : nil)
                 } label: {
                     Text(includeTime ? "Guardar \(formattedHHmm(pickedDate))" : "Guardar sin hora")
-                        .font(ImprovingFont.cardTitle(14))
-                        .foregroundColor(.white)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.indigoEnd))
+                        .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 18)
-        .background(BevelColors.sheetHeaderBg.ignoresSafeArea())
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .presentationDetents([.height(includeTime ? 385 : 240)])
     }
 
     private func quickTimeChip(_ label: String, action: @escaping () -> Void) -> some View {
         Button {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             action()
         } label: {
             Text(label)
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.semibold)
-                .foregroundColor(BevelColors.textPrimary)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.textPrimary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(BevelColors.card))
-                .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                .background(Capsule().fill(AiRedesignPalette.card))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
         }
+        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Caffeine 5h Half-Life Curve, Meal-to-Bedtime Window & Auto-Sync Card (Apartado 1.2)
+// MARK: - Caffeine 5h Half-Life Curve, Meal-to-Bedtime Window & Auto-Sync Card (Preserved Helper)
 
 struct CaffeineHalfLifeAndAutoSyncCard: View {
     var store: ImprovingStore
 
     var body: some View {
         let timing = store.caffeineAndMealTimingToday
-        let caffColor: Color = timing.caffeineClearForSleep ? BevelColors.greenPrimary : BevelColors.amberStart
+        let caffColor: Color = timing.caffeineClearForSleep ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.strainWarm
 
-        BevelCard(cornerRadius: 18) {
+        AiSurfaceCard(cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Image(systemName: "cup.and.saucer.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(caffColor)
                         .frame(width: 30, height: 30)
-                        .background(Circle().fill(caffColor.opacity(0.14)))
+                        .background(Circle().fill(caffColor.opacity(0.15)))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("CURVA DE CAFEÍNA (T½ 5H) Y VENTANA CENA → SUEÑO")
                             .font(ImprovingFont.microLabel(9.5))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                         Text(timing.statusSummary)
                             .font(ImprovingFont.caption(12))
                             .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 4)
@@ -1887,11 +2053,12 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
                             }
-                            .foregroundColor(BevelColors.skyBlue)
+                            .foregroundColor(AiRedesignPalette.bluePillFg)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(BevelColors.skySoftBg))
+                            .background(Capsule().fill(AiRedesignPalette.bluePillBg))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -1901,12 +2068,12 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
                         .foregroundColor(caffColor)
                     if let gap = timing.hoursFromLastMealToBedtime {
                         Label("Digestión: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), gap)) h", systemImage: "fork.knife")
-                            .foregroundColor(gap >= 2.8 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                            .foregroundColor(gap >= 2.8 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
                     }
                 }
                 .font(ImprovingFont.caption(11.5))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textSecondary)
+                .foregroundColor(AiRedesignPalette.textSecondary)
             }
             .padding(13)
         }
@@ -1914,8 +2081,8 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
 }
 
 /// Isolated header + scrollable day carousel for `DiarioScreen`.
-/// Owning `@State carouselVisibleOffset` here ensures swiping across days NEVER re-evaluates the habit list!
 private struct DiarioDayHeaderStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let earliestPastDays: Int
     let requiredCompletionCount: Int
@@ -1926,6 +2093,7 @@ private struct DiarioDayHeaderStrip: View {
     @State private var scrollToTodayTrigger: Int = 0
 
     var body: some View {
+        let _ = colorScheme
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         let headerMonthLabel: String = {
@@ -1939,54 +2107,67 @@ private struct DiarioDayHeaderStrip: View {
         let wdFmt = AppFormatters.weekdayShortEs
 
         VStack(alignment: .leading, spacing: 10) {
+            // Top Utility Row (Calendar | ✨ Información + Sliders)
             HStack {
                 CalendarAnchorButton(store: store) {
                     Image(systemName: "calendar")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                         .frame(width: 38, height: 38)
-                        .background(Circle().fill(BevelColors.glassChromeFill))
-                        .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                        .background(
+                            Circle()
+                                .fill(AiRedesignPalette.card)
+                                .shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2)
+                        )
+                        .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                 }
 
                 Spacer()
 
                 HStack(spacing: 8) {
-                    Button(action: onOpenInsights) {
+                    Button {
+                        AppHaptics.selection()
+                        onOpenInsights()
+                    } label: {
                         HStack(spacing: 6) {
                             Image(systemName: store.isAIEnabled ? "sparkles" : "chart.xyaxis.line")
-                                .font(.system(size: 13))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
                             Text("Información")
-                                .font(ImprovingFont.cardTitle(13.5))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                         }
                         .padding(.horizontal, 14)
                         .frame(height: 38)
-                        .background(Capsule().fill(BevelColors.glassChromeFill))
-                        .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                        .background(
+                            Capsule()
+                                .fill(AiRedesignPalette.card)
+                                .shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2)
+                        )
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                     }
+                    .buttonStyle(.plain)
 
-                    Button(action: onShowCustomize) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 38, height: 38)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
+                    AiCircleIconButton(
+                        systemName: "slider.horizontal.3",
+                        size: 38,
+                        iconSize: 13.5,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onShowCustomize
+                    )
                 }
             }
             .padding(.horizontal, 16)
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+            // Title + Month + Day Shift Controls
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("Diario")
-                        .font(ImprovingFont.displayLarge(28))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text(headerMonthLabel)
-                        .font(ImprovingFont.body(14))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .font(ImprovingFont.caption(13.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
                 Spacer()
                 HStack(spacing: 8) {
@@ -1998,45 +2179,42 @@ private struct DiarioDayHeaderStrip: View {
                             scrollToTodayTrigger += 1
                         } label: {
                             Text("Hoy")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.bold)
-                                .foregroundColor(BevelColors.skyBlue)
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
                                 .padding(.horizontal, 11)
                                 .frame(height: 34)
-                                .background(Capsule().fill(BevelColors.skySoftBg))
-                                .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
+                                .background(Capsule().fill(AiRedesignPalette.bluePillBg))
                         }
                         .buttonStyle(.plain)
                     }
-                    Button {
-                        AppHaptics.selection()
-                        store.shiftDay(1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.card))
-                            .contentShape(Circle())
-                    }
-                    Button {
-                        if store.dayOffset > 0 {
+                    AiCircleIconButton(
+                        systemName: "chevron.left",
+                        size: 34,
+                        iconSize: 11.5,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: {
                             AppHaptics.selection()
-                            store.shiftDay(-1)
+                            store.shiftDay(1)
                         }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.card.opacity(store.dayOffset > 0 ? 1 : 0.45)))
-                            .contentShape(Circle())
-                    }
+                    )
+                    AiCircleIconButton(
+                        systemName: "chevron.right",
+                        size: 34,
+                        iconSize: 11.5,
+                        foreground: store.dayOffset > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35),
+                        action: {
+                            if store.dayOffset > 0 {
+                                AppHaptics.selection()
+                                store.shiftDay(-1)
+                            }
+                        }
+                    )
                     .disabled(store.dayOffset == 0)
                 }
             }
             .padding(.horizontal, 16)
 
+            // 7-Day Interactive Strip
             ScrollableDayCarousel(
                 selectedDayOffset: store.dayOffset,
                 futureDaysCount: 1,
@@ -2059,7 +2237,6 @@ private struct DiarioDayHeaderStrip: View {
                 let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
                 let manualDone = store.manualCompletedCount(for: iso)
                 let isCompleted = manualDone >= requiredCompletionCount
-                let progressFrac = min(Double(manualDone) / Double(max(requiredCompletionCount, 1)), 1.0)
 
                 Button {
                     if !isFuture {
@@ -2067,44 +2244,40 @@ private struct DiarioDayHeaderStrip: View {
                         store.selectDayOffset(pastOffset)
                     }
                 } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 5) {
                         Text(dayName)
-                            .font(ImprovingFont.caption(monthTag != nil ? 10.5 : 11.5))
-                            .fontWeight(monthTag != nil ? .bold : .medium)
-                            .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
+                            .font(.system(size: monthTag != nil ? 10 : 11, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .foregroundColor(isSelected ? AiRedesignPalette.primaryAccent : (monthTag != nil ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textMuted))
                             .lineLimit(1)
+
                         Text("\(dayNum)")
-                            .font(ImprovingFont.cardTitle(14))
-                            .foregroundColor(isSelected ? BevelColors.textPrimary : (offset == 0 ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary)))
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(isSelected ? AiRedesignPalette.textPrimary : (isFuture ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary))
 
                         ZStack {
                             if isFuture {
                                 Circle()
-                                    .strokeBorder(BevelColors.trackGroove, lineWidth: 1.2)
+                                    .strokeBorder(AiRedesignPalette.divider, lineWidth: 1.2)
                                     .frame(width: 24, height: 24)
                             } else if isCompleted {
                                 Circle()
-                                    .fill(isSelected ? BevelColors.greenPrimary : Color(hex: 0xBA923A))
+                                    .fill(isSelected ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.amberPillBg)
                                     .frame(width: 24, height: 24)
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(isSelected ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.amberPillFg)
                             } else if manualDone > 0 {
                                 Circle()
-                                    .stroke(BevelColors.trackGroove, lineWidth: 2.0)
-                                    .frame(width: 24, height: 24)
-                                Circle()
-                                    .trim(from: 0, to: CGFloat(progressFrac))
-                                    .stroke(isSelected ? BevelColors.greenPrimary : BevelColors.amberStart, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
+                                    .fill(AiRedesignPalette.emeraldPillBg)
                                     .frame(width: 24, height: 24)
                                 Text("\(manualDone)")
-                                    .font(.system(size: 8.5, weight: .bold))
+                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .foregroundColor(AiRedesignPalette.emeraldPillFg)
                             } else {
                                 Circle()
-                                    .strokeBorder(isSelected ? BevelColors.greenPrimary : BevelColors.trackGroove, lineWidth: 1.5)
+                                    .strokeBorder(isSelected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.divider, lineWidth: 1.4)
                                     .frame(width: 24, height: 24)
                             }
                         }
@@ -2112,8 +2285,13 @@ private struct DiarioDayHeaderStrip: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 7)
                     .background(
-                        Capsule(style: .continuous)
-                            .fill(isSelected ? BevelColors.card : .clear)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(isSelected ? AiRedesignPalette.card : Color.clear)
+                            .shadow(color: isSelected ? AiRedesignPalette.cardShadow : .clear, radius: 5, y: 2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(isSelected ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.9)
                     )
                     .opacity(isFuture ? 0.42 : 1.0)
                 }
@@ -2122,14 +2300,12 @@ private struct DiarioDayHeaderStrip: View {
             }
         }
         .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(BevelColors.sheetHeaderBg)
     }
 }
 
 /// Isolated daily note editor card for `DiarioScreen`.
-/// Owning `@State noteDraft` & `@FocusState isNoteFocused` here keeps typing locked at 120 FPS (zero full-screen re-renders per keystroke!).
 private struct DiarioDailyNoteCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
 
     @State private var noteDraft: String = ""
@@ -2137,36 +2313,37 @@ private struct DiarioDailyNoteCard: View {
     @FocusState private var isNoteFocused: Bool
 
     var body: some View {
-        BevelCard(cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 7) {
-                    Text("📝").font(.system(size: 15))
+        let _ = colorScheme
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
                     Text("Nota del día")
-                        .font(ImprovingFont.cardTitle(14.5))
-                        .foregroundColor(BevelColors.textPrimary)
-                    if store.isAIEnabled {
-                        Text("Coach IA")
-                            .font(ImprovingFont.caption(10.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.greenPrimary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(BevelColors.greenSoftBg))
-                    }
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Spacer()
                     if noteSavedFeedback {
                         Text("✓ Guardada")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.greenPrimary)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
                     } else if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != store.journalNote() {
                         Button("Guardar") {
                             isNoteFocused = false
                             store.setJournalNote(noteDraft)
                             noteSavedFeedback = true
                         }
-                        .font(ImprovingFont.caption(12))
-                        .fontWeight(.bold)
-                        .foregroundColor(BevelColors.skyBlue)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                        .buttonStyle(.plain)
+                    } else if store.isAIEnabled {
+                        Text("Coach IA")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
                     }
                 }
 
@@ -2178,15 +2355,16 @@ private struct DiarioDailyNoteCard: View {
                 .focused($isNoteFocused)
                 .lineLimit(2...4)
                 .font(ImprovingFont.body(13.5))
-                .foregroundColor(BevelColors.textPrimary)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                 .onSubmit {
                     store.setJournalNote(noteDraft)
                     noteSavedFeedback = true
                 }
             }
-            .padding(13)
+            .padding(14)
         }
         .onAppear {
             noteDraft = store.journalNote()

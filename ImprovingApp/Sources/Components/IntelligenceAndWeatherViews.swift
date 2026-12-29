@@ -227,43 +227,55 @@ struct WeatherCitySetupSheet: View {
     }
 }
 
-// MARK: - Dynamic Strain-Based Carb Cycling Card (Nutrition)
+// MARK: - Dynamic Strain-Based Carb Cycling Card (Nutrition — v1.19.0 Light & OLED Dark Redesign)
 
 struct DynamicCarbCyclingCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
 
     var body: some View {
+        let _ = colorScheme
         let dyn = store.dynamicStrainNutritionSnapshot
-        let accent: Color = !dyn.isEnabled
-            ? BevelColors.textMuted
-            : (dyn.isHighLoad ? BevelColors.amberStart : (dyn.isRestDay ? BevelColors.greenPrimary : BevelColors.skyBlue))
+        let pillColors: (bg: Color, fg: Color) = {
+            guard dyn.isEnabled else {
+                return (AiRedesignPalette.neutralPillBg, AiRedesignPalette.textMuted)
+            }
+            if dyn.isHighLoad {
+                return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+            }
+            if dyn.isRestDay {
+                return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+            }
+            return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        }()
 
-        BevelCard(cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 9) {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .center, spacing: 11) {
                     Image(systemName: dyn.phaseIcon)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(accent)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(accent.opacity(0.14)))
+                        .foregroundColor(pillColors.fg)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(pillColors.bg))
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("CARB CYCLING POR STRAIN")
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textMuted)
+                            Text("CARB CYCLING")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(0.5)
+                                .foregroundColor(AiRedesignPalette.textMuted)
                             if dyn.isEnabled && (dyn.isHighLoad || dyn.isRestDay) {
                                 Text(dyn.phaseTitle)
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .foregroundColor(accent)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(accent.opacity(0.14)))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(pillColors.fg)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(pillColors.bg))
                             }
                         }
                         Text(dyn.summaryText)
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
@@ -274,33 +286,33 @@ struct DynamicCarbCyclingCard: View {
                         set: { store.setDynamicStrainNutrition(enabled: $0) }
                     ))
                     .labelsHidden()
-                    .tint(BevelColors.emeraldEnd)
+                    .tint(AiRedesignPalette.activeGreen)
                 }
 
                 if dyn.isEnabled && dyn.isManualOverrideBlocking {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle.fill")
                             .font(.system(size: 11))
-                            .foregroundColor(BevelColors.amberStart)
+                            .foregroundColor(AiRedesignPalette.amberPillFg)
                         Text("Tienes metas manuales activas.")
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.amberStart)
+                            .foregroundColor(AiRedesignPalette.amberPillFg)
                         Spacer()
                         Button("Usar automático") {
                             AppHaptics.selection()
                             store.clearCustomNutritionGoals()
                         }
-                        .font(ImprovingFont.caption(11))
-                        .fontWeight(.bold)
-                        .foregroundColor(BevelColors.skyBlue)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                        .buttonStyle(.plain)
                     }
                 } else if let elec = dyn.electrolyteNote, dyn.isEnabled {
                     Label(elec, systemImage: "drop.fill")
                         .font(ImprovingFont.caption(11.5))
-                        .foregroundColor(BevelColors.skyBlue)
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
                 }
             }
-            .padding(13)
+            .padding(14)
         }
     }
 }

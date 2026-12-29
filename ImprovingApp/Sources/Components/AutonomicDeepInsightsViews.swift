@@ -1447,18 +1447,40 @@ private struct MentalPhysicalTimelineChart: View {
     }
 }
 
-// MARK: - 3. HRV Stability (CV% 7d), False-Green Parasympathetic Saturation & Peak Window Card (Placed inside VFC)
+// MARK: - 3. HRV Stability (CV% 7d), False-Green Parasympathetic Saturation & Peak Window Card (v1.19.0 Redesign)
 
 struct HrvStabilityAndPeakCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
 
-    @State private var isExpanded: Bool = false
+    @State private var isExpanded: Bool = true
+
+    private func readinessBadgeColors(for report: HrvStabilityAndPeakReport) -> (bg: Color, fg: Color) {
+        if report.isPossibleParasympatheticSaturation {
+            return (AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+        }
+        if report.isPeakSupercompensationWindow {
+            return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        }
+        switch report.stabilityBand {
+        case .rockSolid, .normal:
+            return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+        case .elevatedVariance:
+            return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+        case .unstable:
+            return (AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+        case nil:
+            return (AiRedesignPalette.neutralPillBg, AiRedesignPalette.textSecondary)
+        }
+    }
 
     var body: some View {
+        let _ = colorScheme
         let report = store.hrvStabilityAndPeak(for: store.selectedDateIso)
-        let stateColor = Color(hex: report.readinessState.accentHex)
+        let badge = readinessBadgeColors(for: report)
+        let stateColor = badge.fg
 
-        BevelCard(cornerRadius: 20) {
+        AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: isExpanded ? 14 : 0) {
                 Button {
                     AppHaptics.selection()
@@ -1466,153 +1488,92 @@ struct HrvStabilityAndPeakCard: View {
                         isExpanded.toggle()
                     }
                 } label: {
-                    HStack(alignment: .center, spacing: 9) {
+                    HStack(alignment: .center, spacing: 10) {
                         Image(systemName: report.isPossibleParasympatheticSaturation
                               ? "exclamationmark.triangle.fill"
-                              : (report.isPeakSupercompensationWindow ? "bolt.circle.fill" : "waveform.path.ecg"))
-                            .font(.system(size: 14, weight: .bold))
+                              : (report.isPeakSupercompensationWindow ? "bolt.circle.fill" : "chart.bar.fill"))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundColor(stateColor)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(stateColor.opacity(0.16)))
+                            .frame(width: 28, height: 28)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Estabilidad de la VFC")
-                                .font(ImprovingFont.cardTitle(15.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                            if report.hasEnoughDataForCv, let cv = report.lnHrvCvPct7d, let band = report.stabilityBand {
-                                let m7 = report.rawMean7dMs.map { " · Media \(Int($0.rounded())) ms" } ?? ""
-                                Text(String(format: "CV %.1f%% · %@%@", locale: Locale(identifier: "es_ES"), cv, band.title, m7))
-                                    .font(ImprovingFont.caption(11.5))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text("\(report.validDays7d)/4 noches reales · Adaptación y falso verde")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(1)
-                            }
+                                .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text(report.hasEnoughDataForCv
+                                 ? "Variabilidad diaria últimos 7 días"
+                                 : "\(report.validDays7d)/4 noches reales · Adaptación y falso verde")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineLimit(1)
                         }
 
                         Spacer(minLength: 4)
 
                         Text(report.readinessState.title)
-                            .font(ImprovingFont.microLabel(9.5))
-                            .foregroundColor(stateColor)
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(stateColor.opacity(0.15)))
-
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(badge.fg)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(Capsule().fill(badge.bg))
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 if isExpanded {
-                    Divider().background(BevelColors.divider)
-
                     if report.hasEnoughDataForCv, let cv = report.lnHrvCvPct7d, let band = report.stabilityBand {
-                        // Prominent False-Green or Peak Window Callout
                         if report.isPossibleParasympatheticSaturation || report.isPeakSupercompensationWindow {
                             HStack(alignment: .top, spacing: 9) {
                                 Image(systemName: report.isPossibleParasympatheticSaturation ? "exclamationmark.shield.fill" : "sparkles")
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .font(.system(size: 14, weight: .semibold))
                                     .foregroundColor(stateColor)
                                     .padding(.top, 1)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(report.headline)
-                                        .font(ImprovingFont.cardTitle(13.5))
+                                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                         .foregroundColor(stateColor)
                                     Text(report.detailMessage)
                                         .font(ImprovingFont.caption(12))
-                                        .foregroundColor(BevelColors.textPrimary.opacity(0.92))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(stateColor.opacity(0.13)))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(stateColor.opacity(0.35), lineWidth: 0.9))
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(badge.bg))
                         }
 
-                        // 3 Key Real Metrics Row
-                        HStack(spacing: 10) {
+                        // 3 Nested Real Metrics Tiles (CV%, Z-Score, Media 7d/30d)
+                        HStack(spacing: 8) {
                             metricChip(
-                                label: "CV% 7d (ln)",
+                                label: "CV% (7d)",
                                 value: String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), cv),
-                                sub: band.title,
-                                color: Color(hex: band.accentHex)
+                                color: band == .unstable ? DetailSemanticColors.hrCoral : (band == .elevatedVariance ? DetailSemanticColors.strainWarm : DetailSemanticColors.recoveryGreen)
                             )
                             metricChip(
-                                label: "Z-Score 30d",
+                                label: "Z-Score (30d)",
                                 value: report.todayLnZScore.map { String(format: "%+.1f σ", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
-                                sub: report.todayHrvMs.map { "Hoy \(Int($0.rounded())) ms" } ?? "Sin hoy",
-                                color: BevelColors.textPrimary
+                                color: DetailSemanticColors.recoveryGreen
                             )
                             metricChip(
-                                label: "Media 7d / 30d",
+                                label: "Media 7d/30d",
                                 value: {
                                     let m7 = report.rawMean7dMs.map { "\(Int($0.rounded()))" } ?? "--"
                                     let m30 = report.rawMean30dMs.map { "\(Int($0.rounded()))" } ?? "--"
                                     return "\(m7) / \(m30)"
                                 }(),
-                                sub: "\(report.validDays7d) noches reales",
-                                color: BevelColors.skyBlue
+                                color: AiRedesignPalette.textPrimary
                             )
                         }
 
-                        // CV% Stability Spectrum Bar (0% ... 15%)
-                        VStack(alignment: .leading, spacing: 5) {
-                            GeometryReader { geo in
-                                let w = max(geo.size.width, 1)
-                                let clamped = min(max(cv / 15.0, 0.02), 0.98)
-                                ZStack(alignment: .leading) {
-                                    HStack(spacing: 2) {
-                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.greenPrimary).frame(width: w * (5.0 / 15.0))
-                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.skyBlue).frame(width: w * (3.0 / 15.0))
-                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.amberStart).frame(width: w * (3.5 / 15.0))
-                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.coralHigh).frame(maxWidth: .infinity)
-                                    }
-                                    .frame(height: 6)
-
-                                    Circle()
-                                        .fill(Color.white)
-                                        .frame(width: 12, height: 12)
-                                        .overlay(Circle().strokeBorder(Color(hex: band.accentHex), lineWidth: 2.5))
-                                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                                        .offset(x: max(0, min(w - 12, w * CGFloat(clamped) - 6)))
-                                }
-                            }
-                            .frame(height: 14)
-
-                            HStack {
-                                Text("0% Muy estable")
-                                Spacer()
-                                Text("5–8% Normal")
-                                Spacer()
-                                Text(">11% Inestable")
-                            }
-                            .font(ImprovingFont.microLabel(9))
-                            .foregroundColor(BevelColors.textMuted)
-                        }
-
-                        // Touch-interactive 7-day Real HRV Consistency Chart
+                        // Touch-interactive 7-day Real HRV Consistency Bar Chart
                         if report.points7d.count >= 4 {
                             HrvStabilitySevenDayChart(
                                 points: report.points7d,
                                 meanMs: report.rawMean7dMs ?? (report.points7d.map(\.hrvMs).reduce(0, +) / Double(report.points7d.count)),
-                                bandAccent: Color(hex: band.accentHex)
+                                bandAccent: DetailSemanticColors.recoveryGreen
                             )
-                        }
-
-                        if !report.isPossibleParasympatheticSaturation && !report.isPeakSupercompensationWindow {
-                            Text(report.detailMessage)
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         if !report.triggers.isEmpty {
@@ -1620,11 +1581,11 @@ struct HrvStabilityAndPeakCard: View {
                                 HStack(spacing: 6) {
                                     ForEach(report.triggers, id: \.self) { trig in
                                         Text(trig)
-                                            .font(ImprovingFont.microLabel(9.5))
-                                            .foregroundColor(stateColor)
+                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                            .foregroundColor(badge.fg)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
-                                            .background(Capsule().fill(stateColor.opacity(0.14)))
+                                            .background(Capsule().fill(badge.bg))
                                     }
                                 }
                             }
@@ -1633,14 +1594,14 @@ struct HrvStabilityAndPeakCard: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(report.detailMessage)
                                 .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
 
                             ProgressView(value: Double(report.validDays7d), total: 4.0)
-                                .tint(BevelColors.skyBlue)
+                                .tint(AiRedesignPalette.primaryAccent)
                         }
-                        .padding(11)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
                     }
                 }
             }
@@ -1648,31 +1609,29 @@ struct HrvStabilityAndPeakCard: View {
         }
     }
 
-    private func metricChip(label: String, value: String, sub: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2.5) {
+    private func metricChip(label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .center, spacing: 4) {
             Text(label)
-                .font(ImprovingFont.microLabel(8.5))
-                .foregroundColor(BevelColors.textMuted)
+                .font(ImprovingFont.caption(10.5))
+                .foregroundColor(AiRedesignPalette.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Text(value)
-                .font(ImprovingFont.cardTitle(15))
+                .font(.system(size: 16, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundColor(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Text(sub)
-                .font(ImprovingFont.caption(10))
-                .foregroundColor(BevelColors.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(9.5)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
     }
 }
 
-/// Touch-interactive 7-day HRV consistency bar chart with dashed mean reference line & tap/drag inspection.
+/// Touch-interactive 7-day HRV consistency bar chart with rounded emerald columns & tap/drag inspection.
 private struct HrvStabilitySevenDayChart: View {
     let points: [HrvDailyStabilityPoint]
     let meanMs: Double
@@ -1686,9 +1645,10 @@ private struct HrvStabilitySevenDayChart: View {
     }
 
     var body: some View {
-        let maxV = max(points.map(\.hrvMs).max() ?? 100, meanMs * 1.15, 20)
+        let maxV = max(points.map(\.hrvMs).max() ?? 100, meanMs * 1.12, 20)
         let activeIdx: Int? = selectedIdx.flatMap { points.indices.contains($0) ? $0 : nil }
-        let barAreaHeight: CGFloat = 68
+        let barAreaHeight: CGFloat = 58
+        let lastIdx = max(points.count - 1, 0)
 
         VStack(alignment: .leading, spacing: 8) {
             if let sel = activeIdx {
@@ -1696,93 +1656,60 @@ private struct HrvStabilitySevenDayChart: View {
                 let diff = pt.hrvMs - meanMs
                 let pctDiff = meanMs > 0 ? (diff / meanMs) * 100.0 : 0.0
                 let isOutlier = abs(pctDiff) > 22.0
-                let accent = isOutlier ? BevelColors.amberStart : bandAccent
+                let accent = isOutlier ? DetailSemanticColors.strainWarm : bandAccent
 
                 HStack(spacing: 6) {
                     Text("\(pt.dayShortLabel) · \(formattedShortDate(pt.dateIso))")
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), pt.hrvMs))
-                        .font(ImprovingFont.cardTitle(12.5))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(accent)
                     Text(String(format: "(%+.0f%%)", locale: Locale(identifier: "es_ES"), pctDiff))
-                        .font(ImprovingFont.microLabel(9.5))
+                        .font(ImprovingFont.caption(10.5))
                         .monospacedDigit()
-                        .foregroundColor(isOutlier ? BevelColors.amberStart : BevelColors.textSecondary)
+                        .foregroundColor(isOutlier ? DetailSemanticColors.strainWarm : AiRedesignPalette.textSecondary)
                     Spacer(minLength: 4)
                     Button {
                         selectedIdx = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                     .buttonStyle(.plain)
-                }
-            } else {
-                HStack {
-                    Text("Consistencia diaria (últimos 7 días)")
-                        .font(ImprovingFont.caption(11))
-                        .foregroundColor(BevelColors.textSecondary)
-                    Spacer()
-                    Text("Media \(Int(meanMs.rounded())) ms")
-                        .font(ImprovingFont.microLabel(9.5))
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textMuted)
                 }
             }
 
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
                 let count = max(points.count, 1)
-                let meanFrac = min(max(meanMs / maxV, 0.10), 0.95)
-                let meanY = barAreaHeight * CGFloat(1.0 - meanFrac)
 
-                ZStack(alignment: .topLeading) {
-                    // Dashed 7-day mean reference line behind the bars
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: meanY))
-                        p.addLine(to: CGPoint(x: w, y: meanY))
-                    }
-                    .stroke(
-                        BevelColors.textMuted.opacity(0.45),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
+                HStack(alignment: .bottom, spacing: 8) {
+                    ForEach(Array(points.enumerated()), id: \.element.id) { idx, pt in
+                        let frac = min(max(pt.hrvMs / maxV, 0.25), 1.0)
+                        let isHighlighted = (activeIdx != nil) ? (activeIdx == idx) : (idx == lastIdx)
+                        let isOutlier = abs(pt.hrvMs - meanMs) / max(meanMs, 1) > 0.22
+                        let baseCol: Color = isOutlier
+                            ? DetailSemanticColors.strainWarm
+                            : (isHighlighted ? AiRedesignPalette.activeGreen : DetailSemanticColors.recoveryGreen)
+                        let opacity: Double = isHighlighted ? 1.0 : (AiRedesignPalette.isDark ? 0.65 : 0.52)
 
-                    HStack(alignment: .bottom, spacing: 6) {
-                        ForEach(Array(points.enumerated()), id: \.element.id) { idx, pt in
-                            let frac = min(max(pt.hrvMs / maxV, 0.16), 1.0)
-                            let isOutlier = abs(pt.hrvMs - meanMs) / max(meanMs, 1) > 0.22
-                            let barColor = isOutlier ? BevelColors.amberStart : bandAccent
-                            let isSelected = activeIdx == idx
-                            let opacity: Double = (activeIdx == nil || isSelected) ? 0.92 : 0.34
-
-                            VStack(spacing: 4) {
-                                Spacer(minLength: 0)
-                                Text("\(Int(pt.hrvMs.rounded()))")
-                                    .font(ImprovingFont.microLabel(isSelected ? 9.5 : 8.5))
-                                    .fontWeight(isSelected ? .bold : .medium)
-                                    .monospacedDigit()
-                                    .foregroundColor(isSelected ? barColor : BevelColors.textMuted)
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(barColor.opacity(opacity))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(isSelected ? Color.white.opacity(0.85) : .clear, lineWidth: 1.4)
-                                    )
-                                    .frame(height: max(12, CGFloat(frac) * (barAreaHeight - 16)))
-                                Text(pt.dayShortLabel)
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .fontWeight(isSelected ? .bold : .regular)
-                                    .foregroundColor(isSelected ? BevelColors.textPrimary : BevelColors.textSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
+                        VStack(spacing: 6) {
+                            Spacer(minLength: 0)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(baseCol.opacity(opacity))
+                                .frame(height: max(18, CGFloat(frac) * barAreaHeight))
+                            Text(pt.dayShortLabel)
+                                .font(.system(size: 11, weight: isHighlighted ? .bold : .medium, design: .rounded))
+                                .foregroundColor(isHighlighted ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(height: barAreaHeight + 18)
                 }
+                .frame(height: barAreaHeight + 22)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -1793,27 +1720,25 @@ private struct HrvStabilitySevenDayChart: View {
                             let frac = min(max(value.location.x / w, 0.0), 0.999)
                             let idx = min(max(Int(frac * Double(count)), 0), count - 1)
                             if selectedIdx != idx {
-                                UISelectionFeedbackGenerator().selectionChanged()
+                                AppHaptics.selection()
                                 selectedIdx = idx
                             }
                         }
                 )
             }
-            .frame(height: barAreaHeight + 20)
+            .frame(height: barAreaHeight + 22)
 
-            if activeIdx == nil {
-                HStack(spacing: 4) {
-                    Image(systemName: "hand.tap")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(bandAccent)
-                    Text("Toca o desliza sobre las barras para comparar cada día con tu media")
-                        .font(ImprovingFont.microLabel(9))
-                        .foregroundColor(BevelColors.textMuted)
-                }
+            HStack {
+                Spacer()
+                Text("Media 7d: \(Int(meanMs.rounded())) ms")
+                    .font(ImprovingFont.caption(11))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textSecondary)
             }
         }
-        .padding(11)
-        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.cardSubtle))
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
         .onChange(of: points) { _, _ in
             selectedIdx = nil
         }

@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - Ventana de Cafeína (Compact Card + Full Pharmacokinetic Sheet — Improving Style)
 
 struct CaffeineWindowCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     var onAskCoach: (() -> Void)? = nil
 
@@ -13,20 +14,21 @@ struct CaffeineWindowCard: View {
     private func phasePillStyle(_ phase: CaffeineWindowPhase) -> (bg: Color, fg: Color) {
         switch phase {
         case .optimal:
-            return (BevelColors.greenSoftBg, BevelColors.greenPrimary)
+            return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
         case .postWakeDelay, .caution:
-            return (BevelColors.amberSoftBg, BevelColors.amberStart)
+            return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
         case .tooLate:
-            return (BevelColors.coralSoftBg, BevelColors.coralHigh)
+            return (AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
         }
     }
 
     var body: some View {
+        let _ = colorScheme
         let snap = store.caffeineWindowSnapshot
         let pill = phasePillStyle(snap.phase)
         let todayMg = Int(snap.totalTodayMg.rounded())
 
-        BevelCard(cornerRadius: 22) {
+        AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: isExpanded ? 14 : 0) {
                 Button {
                     AppHaptics.selection()
@@ -34,42 +36,44 @@ struct CaffeineWindowCard: View {
                         isExpanded.toggle()
                     }
                 } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "cup.and.saucer.fill")
+                    HStack(spacing: 11) {
+                        Image(systemName: "cup.and.saucer")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(BevelColors.periwinkleStart)
+                            .foregroundColor(AiRedesignPalette.bluePillFg)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(AiRedesignPalette.bluePillBg))
+
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Ventana de cafeína")
-                                .font(ImprovingFont.sectionTitle(16))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                             Text(
                                 todayMg > 0
                                     ? "Óptima \(snap.optimalStartLabel)–\(snap.cutoffLabel) · Hoy \(todayMg) mg"
-                                    : "Óptima \(snap.optimalStartLabel)–\(snap.cutoffLabel) · Toca para ver horas"
+                                    : "Óptima \(snap.optimalStartLabel)–\(snap.cutoffLabel) · Toca para ver"
                             )
                             .font(ImprovingFont.caption(11.5))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineLimit(1)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(2)
                         }
                         Spacer(minLength: 4)
                         Text(snap.phase.rawValue)
-                            .font(ImprovingFont.caption(11))
-                            .fontWeight(.bold)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .foregroundColor(pill.fg)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 9.5)
                             .padding(.vertical, 4.5)
                             .background(Capsule().fill(pill.bg))
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 if isExpanded {
-                    Divider().background(BevelColors.divider)
+                    Divider().background(AiRedesignPalette.divider)
 
                     Button {
                         AppHaptics.selection()
@@ -87,15 +91,15 @@ struct CaffeineWindowCard: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 13, weight: .bold))
+                                    .font(.system(size: 12.5, weight: .bold))
                                 Text("Registrar cafeína")
-                                    .font(ImprovingFont.cardTitle(13.5))
+                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                             }
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11.5)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.cardSubtle))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
 
@@ -105,20 +109,20 @@ struct CaffeineWindowCard: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text("Detalle")
-                                    .font(ImprovingFont.cardTitle(13.5))
+                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 10.5, weight: .bold))
                             }
-                            .foregroundColor(BevelColors.periwinkleStart)
+                            .foregroundColor(AiRedesignPalette.bluePillFg)
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 11.5)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.periwinkleStart.opacity(0.14)))
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.bluePillBg))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(16)
+            .padding(14)
         }
         .sheet(isPresented: $showDetailSheet) {
             CaffeineWindowDetailSheet(

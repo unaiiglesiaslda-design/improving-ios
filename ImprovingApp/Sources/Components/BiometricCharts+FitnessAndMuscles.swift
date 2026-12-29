@@ -29,46 +29,60 @@ struct FitnessRangeControlBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Button(action: onStepBackward) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(canStepBackward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(BevelColors.cardSubtle))
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(!canStepBackward)
 
             HStack(spacing: 2) {
                 ForEach(Self.options, id: \.self) { opt in
                     let active = selectedRange == opt
+                    let compactLabel = opt.replacingOccurrences(of: " ", with: "")
                     Button {
                         if selectedRange != opt {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                            AppHaptics.selection()
                             selectedRange = opt
                             onRangeChanged()
                         }
                     } label: {
-                        Text(opt)
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(active ? .white : BevelColors.textSecondary)
+                        Text(compactLabel)
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium, design: .rounded))
+                            .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6.5)
-                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(active ? AiRedesignPalette.card : .clear)
+                                    .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.8)
+                            )
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(Capsule().fill(BevelColors.cardSubtle))
+            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+            .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
 
             Button(action: onStepForward) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(canStepForward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(BevelColors.cardSubtle))
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(!canStepForward)
         }
     }
@@ -149,14 +163,19 @@ struct TrainingLoadOptimalBandChart: View {
                                     ctx.stroke(botEdge, with: .color(BevelColors.greenPrimary.opacity(0.45)), lineWidth: 1.1)
                                 }
 
-                                // Load polyline
+                                // Load polyline (slate-blue in Light, clean bright white in Dark)
+                                let loadLineColor = AiRedesignPalette.isDark ? Color(hex: 0xD8DFE7) : Color(hex: 0x3D5B7A)
+                                let nodeFillBg = AiRedesignPalette.card
+                                let activeDotFill = AiRedesignPalette.isDark ? AiRedesignPalette.card : AiRedesignPalette.textPrimary
+                                let activeDotStroke = AiRedesignPalette.isDark ? Color.white : AiRedesignPalette.textPrimary
+
                                 if points.count >= 2 {
                                     var line = Path()
                                     for (i, p) in points.enumerated() {
                                         let pt = CGPoint(x: xFor(i), y: yFor(p.load))
                                         if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
                                     }
-                                    ctx.stroke(line, with: .color(Color(hex: 0x9A9FA8)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+                                    ctx.stroke(line, with: .color(loadLineColor), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
                                 }
 
                                 // Scrub vertical guide
@@ -165,21 +184,21 @@ struct TrainingLoadOptimalBandChart: View {
                                     var v = Path()
                                     v.move(to: CGPoint(x: sx, y: 0))
                                     v.addLine(to: CGPoint(x: sx, y: sz.height))
-                                    ctx.stroke(v, with: .color(BevelColors.chartAxisStroke), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                                    ctx.stroke(v, with: .color(AiRedesignPalette.textMuted.opacity(0.5)), style: StrokeStyle(lineWidth: 1.1, dash: [4, 4]))
                                 }
 
-                                // Hollow circular nodes + glowing active/last circle
+                                // Hollow circular nodes + active/last circle
                                 let activeIdx = selectedIdx ?? (points.count - 1)
                                 for (i, p) in points.enumerated() {
                                     let pt = CGPoint(x: xFor(i), y: yFor(p.load))
                                     if i == activeIdx {
-                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 11, y: pt.y - 11, width: 22, height: 22)), with: .color(BevelColors.chartTrackSubtle))
-                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)), with: .color(BevelColors.sheetHeaderBg))
-                                        ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)), with: .color(BevelColors.chartPointerFill), lineWidth: 2.4)
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 9, y: pt.y - 9, width: 18, height: 18)), with: .color(loadLineColor.opacity(0.18)))
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(activeDotFill))
+                                        ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(activeDotStroke), lineWidth: 2.2)
                                     } else if showNodes {
-                                        let r = CGRect(x: pt.x - 3.3, y: pt.y - 3.3, width: 6.6, height: 6.6)
-                                        ctx.fill(Path(ellipseIn: r), with: .color(BevelColors.sheetHeaderBg))
-                                        ctx.stroke(Path(ellipseIn: r), with: .color(Color(hex: 0xA1A6B0)), lineWidth: 1.6)
+                                        let r = CGRect(x: pt.x - 3.1, y: pt.y - 3.1, width: 6.2, height: 6.2)
+                                        ctx.fill(Path(ellipseIn: r), with: .color(nodeFillBg))
+                                        ctx.stroke(Path(ellipseIn: r), with: .color(loadLineColor), lineWidth: 1.5)
                                     }
                                 }
                             }

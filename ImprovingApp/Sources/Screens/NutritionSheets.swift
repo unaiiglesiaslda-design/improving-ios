@@ -230,6 +230,7 @@ struct MisAlimentosSheet: View {
 }
 
 struct NutritionGoalsSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
@@ -242,35 +243,249 @@ struct NutritionGoalsSheet: View {
     @State private var initialCarbs: Int = 0
     @State private var initialProt: Int = 0
 
+    private func formatThousands(_ value: Int) -> String {
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        nf.locale = Locale(identifier: "es_ES")
+        return nf.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    private func adjustValue(_ binding: Binding<String>, delta: Int, minVal: Int, maxVal: Int) {
+        AppHaptics.selection()
+        let cur = Int(binding.wrappedValue) ?? minVal
+        let next = min(max(cur + delta, minVal), maxVal)
+        binding.wrappedValue = "\(next)"
+    }
+
     var body: some View {
+        let _ = colorScheme
         let autoNorms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
+        let currentK = max(0, Int(kcalText) ?? autoNorms.maintenanceCaloriesKcal)
+        let currentF = max(0, Int(fatText) ?? 0)
+        let currentC = max(0, Int(carbsText) ?? 0)
+        let currentP = max(0, Int(protText) ?? 0)
 
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("OBJETIVOS DIARIOS DE NUTRICIÓN")
-                                .font(ImprovingFont.microLabel(11))
-                                .foregroundColor(BevelColors.skyBlue)
+        let fatKcal = currentF * 9
+        let carbsKcal = currentC * 4
+        let protKcal = currentP * 4
+        let macroSumKcal = max(fatKcal + carbsKcal + protKcal, 1)
+        let fatPct = Int((Double(fatKcal) / Double(macroSumKcal) * 100.0).rounded())
+        let carbsPct = Int((Double(carbsKcal) / Double(macroSumKcal) * 100.0).rounded())
+        let protPct = max(0, 100 - fatPct - carbsPct)
 
-                            Text("Por defecto se calculan según tu perfil fisiológico (\(autoNorms.maintenanceCaloriesKcal) kcal). Puedes ajustarlos manualmente aquí.")
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textSecondary)
+        let effectiveGoals = store.effectiveNutritionGoals
+        let strainDelta = effectiveGoals.kcal - autoNorms.maintenanceCaloriesKcal
 
-                            goalField("Calorías objetivo (kcal)", text: $kcalText, color: NutritionPalette.scoreLavender)
-                            goalField("Grasas (g)", text: $fatText, color: NutritionPalette.fatBlue)
-                            goalField("Carbohidratos (g)", text: $carbsText, color: NutritionPalette.carbsAmber)
-                            goalField("Proteína (g)", text: $protText, color: NutritionPalette.proteinPink)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. Custom Top Modal Header
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "xmark",
+                        size: 38,
+                        iconSize: 13.5,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onClose
+                    )
+                    Spacer()
+                    VStack(spacing: 1) {
+                        Text("Objetivos diarios")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Nutrición personalizada")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Cerrar")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 13)
+                            .frame(height: 36)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 8)
 
-                            Divider().background(BevelColors.divider)
+                // 2. BASE FISIOLÓGICA Card with Live 3-Segment Macro Distribution Bar
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center) {
+                            Text("BASE FISIOLÓGICA")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Image(systemName: "checkmark.seal")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                Text("Perfil activo")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                        }
 
-                            Toggle(isOn: Binding(
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(formatThousands(autoNorms.maintenanceCaloriesKcal))
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("kcal / día")
+                                .font(ImprovingFont.body(14))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+
+                        Text("Calculado a partir de tu metabolismo basal, actividad reciente y objetivo de composición.")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        // Proportional 3-Segment Macro Bar
+                        GeometryReader { geo in
+                            let w = max(geo.size.width - 4, 1)
+                            let fW = w * CGFloat(Double(fatPct) / 100.0)
+                            let cW = w * CGFloat(Double(carbsPct) / 100.0)
+                            let pW = max(w - fW - cW, 0)
+                            HStack(spacing: 2) {
+                                Capsule().fill(DetailSemanticColors.strainWarm).frame(width: max(fW, 4), height: 9)
+                                Capsule().fill(DetailSemanticColors.sleepBlue).frame(width: max(cW, 4), height: 9)
+                                Capsule().fill(DetailSemanticColors.recoveryGreen).frame(width: max(pW, 4), height: 9)
+                            }
+                        }
+                        .frame(height: 9)
+
+                        HStack {
+                            macroLegendDot(color: DetailSemanticColors.strainWarm, text: "Grasas \(fatPct)%")
+                            Spacer()
+                            macroLegendDot(color: DetailSemanticColors.sleepBlue, text: "Carbos \(carbsPct)%")
+                            Spacer()
+                            macroLegendDot(color: DetailSemanticColors.recoveryGreen, text: "Proteína \(protPct)%")
+                        }
+                    }
+                    .padding(16)
+                }
+
+                // 3. Metas de consumo Card (Interactive Stepper + Editable Fields)
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack {
+                            Text("Metas de consumo")
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Spacer()
+                            if store.dynamicStrainNutritionEnabled && strainDelta != 0 {
+                                Text("\(strainDelta > 0 ? "+" : "")\(strainDelta) kcal por Strain")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                            }
+                        }
+
+                        // Calorías objetivo Row
+                        HStack(spacing: 10) {
+                            Image(systemName: "flame")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(AiRedesignPalette.bluePillBg))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Calorías objetivo")
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .lineLimit(2)
+                                Text("Total diario ajustado")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            stepperControl(
+                                text: $kcalText,
+                                unit: "kcal",
+                                step: 50,
+                                minVal: 800,
+                                maxVal: 12000
+                            )
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+
+                        // Grasas Row
+                        macroStepperRow(
+                            dotColor: DetailSemanticColors.strainWarm,
+                            title: "Grasas",
+                            subtitle: "\(fatPct)% · \(formatThousands(fatKcal)) kcal",
+                            text: $fatText,
+                            step: 5,
+                            minVal: 20,
+                            maxVal: 400
+                        )
+
+                        // Carbohidratos Row
+                        macroStepperRow(
+                            dotColor: DetailSemanticColors.sleepBlue,
+                            title: "Carbohidratos",
+                            subtitle: "\(carbsPct)% · \(formatThousands(carbsKcal)) kcal",
+                            text: $carbsText,
+                            step: 5,
+                            minVal: 20,
+                            maxVal: 1200
+                        )
+
+                        // Proteína Row
+                        macroStepperRow(
+                            dotColor: DetailSemanticColors.recoveryGreen,
+                            title: "Proteína",
+                            subtitle: "\(protPct)% · \(formatThousands(protKcal)) kcal",
+                            text: $protText,
+                            step: 5,
+                            minVal: 30,
+                            maxVal: 450
+                        )
+                    }
+                    .padding(16)
+                }
+
+                // 4. Carb Cycling por Strain Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 11) {
+                            Image(systemName: "bolt")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(AiRedesignPalette.emeraldPillBg))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Carb Cycling por Strain")
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text(store.dynamicStrainNutritionEnabled ? "Ajuste dinámico activo" : "Ajuste dinámico desactivado")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .foregroundColor(store.dynamicStrainNutritionEnabled ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textMuted)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Toggle("", isOn: Binding(
                                 get: { store.dynamicStrainNutritionEnabled },
                                 set: { enabled in
                                     store.setDynamicStrainNutrition(enabled: enabled)
                                     if enabled {
-                                        // Refresh displayed targets to reflect Carb Cycling immediately
                                         let g = store.effectiveNutritionGoals
                                         kcalText = "\(g.kcal)"
                                         fatText = "\(g.fatG)"
@@ -282,106 +497,180 @@ struct NutritionGoalsSheet: View {
                                         initialProt = g.proteinG
                                     }
                                 }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Carb Cycling dinámico por Strain")
-                                        .font(ImprovingFont.cardTitle(13.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text("Sube carbohidratos y electrolitos en días duros (Strain ≥ 14) y recorta suave en descanso (< 7) protegiendo la proteína.")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
-                            .tint(BevelColors.emeraldEnd)
+                            ))
+                            .labelsHidden()
+                            .tint(AiRedesignPalette.activeGreen)
                         }
-                        .padding(16)
-                    }
 
-                    Button {
-                        let parsedK = Int(kcalText)
-                        let parsedF = Int(fatText)
-                        let parsedC = Int(carbsText)
-                        let parsedP = Int(protText)
-                        let userEditedValues = (parsedK != initialKcal)
-                            || (parsedF != initialFat)
-                            || (parsedC != initialCarbs)
-                            || (parsedP != initialProt)
-                        if !userEditedValues && !store.hasCustomNutritionGoalOverrides {
-                            // Keep automatic / Dynamic Strain Carb Cycling targets active instead of writing manual overrides!
-                            store.updateNutritionGoals(CustomNutritionGoals())
-                        } else if userEditedValues {
-                            let clampedK = parsedK.map { max(800, min($0, 12000)) }
-                            let clampedF = parsedF.map { max(20, min($0, 400)) }
-                            let clampedC = parsedC.map { max(20, min($0, 1200)) }
-                            let clampedP = parsedP.map { max(30, min($0, 450)) }
-                            let g = CustomNutritionGoals(
-                                caloriesKcal: clampedK,
-                                fatG: clampedF,
-                                carbsG: clampedC,
-                                proteinG: clampedP
-                            )
-                            store.updateNutritionGoals(g)
-                        }
-                        onClose()
-                    } label: {
-                        Text("Guardar objetivos")
-                            .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                        Text("Adapta tus carbohidratos y calorías en tiempo real según el esfuerzo cardiovascular acumulado del día.")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-
-                    Button {
-                        store.updateNutritionGoals(CustomNutritionGoals())
-                        onClose()
-                    } label: {
-                        Text("Restaurar cálculo automático por perfil")
-                            .font(ImprovingFont.caption(13))
-                            .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.skyBlue)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
+                    .padding(15)
                 }
-                .padding(16)
+
+                // 5. Primary Save CTA + Restore Automatic Calculation
+                Button {
+                    AppHaptics.success()
+                    let parsedK = Int(kcalText)
+                    let parsedF = Int(fatText)
+                    let parsedC = Int(carbsText)
+                    let parsedP = Int(protText)
+                    let userEditedValues = (parsedK != initialKcal)
+                        || (parsedF != initialFat)
+                        || (parsedC != initialCarbs)
+                        || (parsedP != initialProt)
+                    if !userEditedValues && !store.hasCustomNutritionGoalOverrides {
+                        store.updateNutritionGoals(CustomNutritionGoals())
+                    } else if userEditedValues {
+                        let clampedK = parsedK.map { max(800, min($0, 12000)) }
+                        let clampedF = parsedF.map { max(20, min($0, 400)) }
+                        let clampedC = parsedC.map { max(20, min($0, 1200)) }
+                        let clampedP = parsedP.map { max(30, min($0, 450)) }
+                        let g = CustomNutritionGoals(
+                            caloriesKcal: clampedK,
+                            fatG: clampedF,
+                            carbsG: clampedC,
+                            proteinG: clampedP
+                        )
+                        store.updateNutritionGoals(g)
+                    }
+                    onClose()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("Guardar objetivos")
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AppHaptics.selection()
+                    store.updateNutritionGoals(CustomNutritionGoals())
+                    onClose()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Restaurar cálculo automático por perfil")
+                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                    }
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(AiRedesignPalette.card))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                }
+                .buttonStyle(.plain)
             }
-            .background(BevelColors.canvas)
-            .navigationTitle("Objetivos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Cerrar", action: onClose) }
-            }
-            .onAppear {
-                let g = store.effectiveNutritionGoals
-                kcalText = "\(g.kcal)"
-                fatText = "\(g.fatG)"
-                carbsText = "\(g.carbsG)"
-                protText = "\(g.proteinG)"
-                initialKcal = g.kcal
-                initialFat = g.fatG
-                initialCarbs = g.carbsG
-                initialProt = g.proteinG
-            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 30)
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear {
+            let g = store.effectiveNutritionGoals
+            kcalText = "\(g.kcal)"
+            fatText = "\(g.fatG)"
+            carbsText = "\(g.carbsG)"
+            protText = "\(g.proteinG)"
+            initialKcal = g.kcal
+            initialFat = g.fatG
+            initialCarbs = g.carbsG
+            initialProt = g.proteinG
         }
     }
 
-    private func goalField(_ title: String, text: Binding<String>, color: Color) -> some View {
-        HStack {
-            Text(title)
-                .font(ImprovingFont.body(14))
-                .foregroundColor(color)
-            Spacer()
-            TextField("0", text: text)
-                .keyboardType(.numberPad)
-                .keyboardDoneToolbar()
-                .multilineTextAlignment(.trailing)
-                .font(ImprovingFont.cardTitle(16))
+    private func macroLegendDot(color: Color, text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7.5, height: 7.5)
+            Text(text)
+                .font(ImprovingFont.caption(11.5))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textPrimary)
-                .frame(width: 96)
-                .padding(9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+        }
+    }
+
+    private func macroStepperRow(
+        dotColor: Color,
+        title: String,
+        subtitle: String,
+        text: Binding<String>,
+        step: Int,
+        minVal: Int,
+        maxVal: Int
+    ) -> some View {
+        HStack(spacing: 10) {
+            Circle().fill(dotColor).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                Text(subtitle)
+                    .font(ImprovingFont.caption(11))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+            }
+            Spacer(minLength: 4)
+            stepperControl(text: text, unit: "g", step: step, minVal: minVal, maxVal: maxVal)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+    }
+
+    private func stepperControl(
+        text: Binding<String>,
+        unit: String,
+        step: Int,
+        minVal: Int,
+        maxVal: Int
+    ) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                adjustValue(text, delta: -step, minVal: minVal, maxVal: maxVal)
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(AiRedesignPalette.card))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                TextField("0", text: text)
+                    .keyboardType(.numberPad)
+                    .keyboardDoneToolbar()
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(minWidth: 36, maxWidth: 52)
+                Text(unit)
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(AiRedesignPalette.textMuted)
+            }
+
+            Button {
+                adjustValue(text, delta: step, minVal: minVal, maxVal: maxVal)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(AiRedesignPalette.card))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
         }
     }
 }
@@ -598,6 +887,7 @@ struct NutritionInfoSheet: View {
 // MARK: - Multimodal AI & Barcode Meal Composer Sheet (Camera + Gallery + OpenFoodFacts Barcode + Natural Text!)
 
 struct MealComposerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let existingMeal: NutritionMealItem?
     var initialMode: NutritionComposerInitialMode = .standard
@@ -623,6 +913,7 @@ struct MealComposerSheet: View {
     @State private var dishwareContainerDraft: String = "plato_llano"
     @State private var removedExistingPhoto: Bool = false
     @State private var showDeleteMealConfirm: Bool = false
+    @State private var expandedIngredientId: String? = nil
 
     @State private var isAnalyzingAI: Bool = false
     @State private var aiFeedbackText: String? = nil
@@ -665,705 +956,922 @@ struct MealComposerSheet: View {
     @State private var vitaminDDraft: Double? = nil
     @State private var omega3Draft: Double? = nil
 
+    private var inferredMealSlotLabel: String {
+        let hour = Int(timeDraft.split(separator: ":").first ?? "") ?? Calendar.current.component(.hour, from: Date())
+        let slot: String
+        if hour < 12 { slot = "Desayuno" }
+        else if hour < 16 { slot = "Comida" }
+        else if hour < 20 { slot = "Merienda" }
+        else { slot = "Cena" }
+        return timeDraft.isEmpty ? slot : "\(slot) · \(timeDraft)"
+    }
+
+    private var qualitySemanticColor: Color {
+        if qualityDraft >= 75 { return DetailSemanticColors.recoveryGreen }
+        if qualityDraft >= 50 { return DetailSemanticColors.strainWarm }
+        return DetailSemanticColors.hrCoral
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1. Multimodal AI Analyzer Card (Multi-Photo + Vision Barcode/Label OCR + Text)
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 7) {
-                                Image(systemName: store.isAIEnabled ? "sparkles" : "fork.knife")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundColor(BevelColors.greenPrimary)
-                                Text(store.isAIEnabled ? "ESCÁNER NUTRICIONAL IA (FOTO, ETIQUETA O TEXTO)" : "REGISTRO RÁPIDO (CÓDIGO, ETIQUETA O BD LOCAL)")
-                                    .font(ImprovingFont.microLabel(10.5))
-                                    .foregroundColor(BevelColors.greenPrimary)
-                                Spacer()
-                                if store.isAIEnabled, let badge = aiModelBadge {
-                                    Text(badge)
-                                        .font(ImprovingFont.caption(10.5))
-                                        .foregroundColor(BevelColors.skyBlue)
-                                }
-                            }
-
-                            HStack(spacing: 8) {
-                                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                    Button {
-                                        addingSecondaryPhoto = !capturedImages.isEmpty && capturedImages.count < 2
-                                        showCameraSheet = true
-                                    } label: {
-                                        Label(capturedImages.isEmpty ? "Cámara" : (capturedImages.count < 2 ? "+ 2ª foto" : "Cámara"), systemImage: "camera.fill")
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 10)
-                                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
-                                    }
-                                }
-
-                                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                                    Label(capturedImages.isEmpty ? "Fototeca" : (capturedImages.count < 2 ? "+ Foto" : "Cambiar"), systemImage: "photo.on.rectangle")
-                                        .font(ImprovingFont.caption(12))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
-                                }
-
-                                Button { showBarcodeScannerSheet = true } label: {
-                                    Label("Código", systemImage: "barcode.viewfinder")
-                                        .font(ImprovingFont.caption(12))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.greenSoftBg))
-                                }
-                            }
-
-                            if !capturedImages.isEmpty {
-                                HStack(spacing: 8) {
-                                    ForEach(Array(capturedImages.enumerated()), id: \.offset) { idx, img in
-                                        ZStack(alignment: .topTrailing) {
-                                            Image(uiImage: img)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(maxWidth: .infinity)
-                                                .frame(height: capturedImages.count == 1 ? 166 : 132)
-                                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                                .overlay(alignment: .bottomLeading) {
-                                                    Text(idx == 0 ? "Foto 1 (cenital)" : "Foto 2 (45° / etiqueta)")
-                                                        .font(ImprovingFont.caption(10))
-                                                        .fontWeight(.semibold)
-                                                        .foregroundColor(.white)
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 3)
-                                                        .background(Capsule().fill(Color.black.opacity(0.62)))
-                                                        .padding(6)
-                                                }
-
-                                            Button {
-                                                removePhoto(at: idx)
-                                            } label: {
-                                                Image(systemName: "xmark.circle.fill")
-                                                    .font(.system(size: 21))
-                                                    .foregroundColor(.white)
-                                                    .shadow(radius: 4)
-                                                    .padding(6)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if isPreprocessingVision {
-                                    HStack(spacing: 6) {
-                                        ProgressView().scaleEffect(0.75)
-                                        Text("Analizando profundidad, etiqueta y vajilla en el iPhone…")
-                                            .font(ImprovingFont.caption(11))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                } else {
-                                    // Live LiDAR / Optical Depth + Vision + Personal Dishware Telemetry Chips
-                                    let bestDepth = resolvedBestDepthMetrics
-                                    if bestDepth != nil || visionPreprocess?.summaryBadge != nil || matchedDishware != nil {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 6) {
-                                                if let d = bestDepth {
-                                                    Label(d.summaryBadge, systemImage: d.hasTrueDepth ? "cube.transparent.fill" : "camera.metering.spot")
-                                                        .font(ImprovingFont.caption(10.5))
-                                                        .fontWeight(.semibold)
-                                                        .foregroundColor(d.hasTrueDepth ? BevelColors.skyBlue : BevelColors.textSecondary)
-                                                        .padding(.horizontal, 9)
-                                                        .padding(.vertical, 5)
-                                                        .background(Capsule().fill(d.hasTrueDepth ? BevelColors.skyBlue.opacity(0.14) : BevelColors.cardSubtle))
-                                                }
-                                                if let dw = matchedDishware {
-                                                    Label("Vajilla: \(dw.label) (\(Int(dw.diameterCm.rounded())) cm)", systemImage: "circle.dashed")
-                                                        .font(ImprovingFont.caption(10.5))
-                                                        .fontWeight(.semibold)
-                                                        .foregroundColor(BevelColors.greenPrimary)
-                                                        .padding(.horizontal, 9)
-                                                        .padding(.vertical, 5)
-                                                        .background(Capsule().fill(BevelColors.greenSoftBg))
-                                                } else if capturedImages.first != nil && visionPreprocess?.isNutritionLabel != true {
-                                                    Button {
-                                                        dishwareDiameterDraft = bestDepth?.plateDiameterCm ?? 25.0
-                                                        dishwareLabelDraft = ""
-                                                        showSaveDishwareSheet = true
-                                                    } label: {
-                                                        Label("Recordar plato", systemImage: "plus.circle")
-                                                            .font(ImprovingFont.caption(10.5))
-                                                            .fontWeight(.semibold)
-                                                            .foregroundColor(BevelColors.textSecondary)
-                                                            .padding(.horizontal, 9)
-                                                            .padding(.vertical, 5)
-                                                            .background(Capsule().fill(BevelColors.cardSubtle))
-                                                    }
-                                                }
-                                                if let vBadge = visionPreprocess?.summaryBadge {
-                                                    Label(vBadge, systemImage: visionPreprocess?.isNutritionLabel == true ? "doc.text.viewfinder" : "barcode.viewfinder")
-                                                        .font(ImprovingFont.caption(10.5))
-                                                        .fontWeight(.semibold)
-                                                        .foregroundColor(BevelColors.greenPrimary)
-                                                        .padding(.horizontal, 9)
-                                                        .padding(.vertical, 5)
-                                                        .background(Capsule().fill(BevelColors.greenSoftBg))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Photo-Only Precision Mode Selector (Rápido vs Pro Consenso 2-Pasadas)
-                                if store.isAIEnabled {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: maxPrecisionPro ? "scope" : "bolt.fill")
-                                            .font(.system(size: 11.5, weight: .bold))
-                                            .foregroundColor(maxPrecisionPro ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                        Text(maxPrecisionPro ? "Modo Solo Foto: Pro Consenso (área cm² + doble verificación)" : "Modo Rápido (1 pasada)")
-                                            .font(ImprovingFont.caption(11))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        Toggle("", isOn: $maxPrecisionPro)
-                                            .labelsHidden()
-                                            .tint(BevelColors.emeraldEnd)
-                                            .scaleEffect(0.8)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle.opacity(0.85)))
-                                }
-                            }
-
-                            TextField(
-                                "Ej: 180g pechuga de pollo, 120g arroz cocido y 1 cda de aceite de oliva",
-                                text: $naturalDescription,
-                                axis: .vertical
-                            )
-                            .lineLimit(2...4)
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .padding(11)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
-
-                            Button { runMultimodalAnalysis() } label: {
-                                HStack(spacing: 8) {
-                                    if isAnalyzingAI {
-                                        ProgressView().tint(.white)
-                                        Text(store.isAIEnabled ? "Desglosando ingredientes y validando en BD…" : "Buscando en tabla local y etiqueta…")
-                                    } else {
-                                        Image(systemName: store.isAIEnabled ? "wand.and.stars" : "magnifyingglass")
-                                        Text(store.isAIEnabled ? "Analizar plato con alta precisión IA" : "Calcular macros en local (BD / etiqueta)")
-                                    }
-                                }
-                                .font(ImprovingFont.cardTitle(14))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    Capsule().fill(
-                                        (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegs.isEmpty)
-                                            ? Color.gray.opacity(0.45)
-                                            : BevelColors.indigoEnd
-                                    )
-                                )
-                            }
-                            .disabled(isAnalyzingAI || (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegs.isEmpty))
-
-                            // Confidence + Grounding + Scale Reference Strip
-                            if let conf = confidenceDraft {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 6) {
-                                        let confColor: Color = conf == .high ? BevelColors.greenPrimary : (conf == .medium ? BevelColors.amberStart : BevelColors.coralHigh)
-                                        Label("Fiabilidad \(conf.label) (\(conf.marginText))", systemImage: conf == .high ? "checkmark.seal.fill" : "dial.medium")
-                                            .font(ImprovingFont.caption(11))
-                                            .fontWeight(.bold)
-                                            .foregroundColor(confColor)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(Capsule().fill(confColor.opacity(0.14)))
-
-                                        if !ingredientsDraft.isEmpty && groundedCountDraft > 0 {
-                                            Text("\(min(groundedCountDraft, ingredientsDraft.count))/\(ingredientsDraft.count) BD oficial")
-                                                .font(ImprovingFont.caption(10.5))
-                                                .fontWeight(.semibold)
-                                                .foregroundColor(BevelColors.skyBlue)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
-                                        }
-
-                                        if store.isAIEnabled, let agree = consensusAgreementDraft {
-                                            Text("Consenso \(agree)%")
-                                                .font(ImprovingFont.caption(10.5))
-                                                .fontWeight(.semibold)
-                                                .foregroundColor(BevelColors.greenPrimary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 4)
-                                                .background(Capsule().fill(BevelColors.greenSoftBg))
-                                        }
-
-                                        if atwaterAdjustedDraft {
-                                            Text("✓ Atwater")
-                                                .font(ImprovingFont.caption(10.5))
-                                                .fontWeight(.semibold)
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                    }
-                                    if let scale = scaleReferenceDraft, !scale.isEmpty {
-                                        Text("Referencia visual: \(scale)")
-                                            .font(ImprovingFont.caption(11))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                }
-                            }
-
-                            if let note = aiFeedbackText, !note.isEmpty {
-                                Text(note)
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(15)
+        let _ = colorScheme
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. Clean Top Modal Header (X | Editar comida + Cena · 21:26 | Cerrar)
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "xmark",
+                        size: 38,
+                        iconSize: 13.5,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onClose
+                    )
+                    Spacer()
+                    VStack(spacing: 1) {
+                        Text(existingMeal == nil ? "Registrar comida" : "Editar comida")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text(inferredMealSlotLabel)
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                     }
-
-                    // 1B. 1-Tap Clarification Chips (when AI spots hidden oil, milk type, sauce or portion ambiguity)
-                    if store.isAIEnabled && !clarificationsDraft.isEmpty {
-                        BevelCard(cornerRadius: 18) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "questionmark.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(BevelColors.amberStart)
-                                    Text("CONFIRMACIÓN RÁPIDA (1 TOQUE)")
-                                        .font(ImprovingFont.microLabel(10.5))
-                                        .foregroundColor(BevelColors.amberStart)
-                                }
-
-                                ForEach(clarificationsDraft) { prompt in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(prompt.question)
-                                            .font(ImprovingFont.caption(12.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.textPrimary)
-
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 8) {
-                                                ForEach(prompt.options) { opt in
-                                                    Button {
-                                                        applyClarification(prompt: prompt, option: opt)
-                                                    } label: {
-                                                        Text(opt.label)
-                                                            .font(ImprovingFont.caption(12))
-                                                            .fontWeight(.semibold)
-                                                            .foregroundColor(.white)
-                                                            .padding(.horizontal, 12)
-                                                            .padding(.vertical, 7)
-                                                            .background(Capsule().fill(BevelColors.indigoEnd))
-                                                    }
-                                                    .disabled(isAnalyzingAI)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(14)
-                        }
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Cerrar")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 13)
+                            .frame(height: 36)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                     }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 8)
 
-                    // 1C. Interactive Per-Ingredient Breakdown Card (Editable Grams + Portion Multiplier + AI Refine)
-                    if !ingredientsDraft.isEmpty {
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 11) {
-                                HStack {
-                                    Text("DESGLOSE POR INGREDIENTES (\(ingredientsDraft.count))")
-                                        .font(ImprovingFont.microLabel(10.5))
-                                        .foregroundColor(BevelColors.skyBlue)
-                                    Spacer()
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.18)) {
-                                            showQuickAddIngredient.toggle()
-                                        }
-                                    } label: {
-                                        Label("Añadir", systemImage: showQuickAddIngredient ? "minus.circle" : "plus.circle.fill")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.greenPrimary)
-                                    }
-                                }
+                // 2. Escáner Nutricional IA Card
+                aiScannerCard
 
-                                // Whole-plate quick portion scale pills
-                                HStack(spacing: 6) {
-                                    Text("Ración:")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textMuted)
-                                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5], id: \.self) { mult in
-                                        let isSelected = abs(activePortionScale - mult) < 0.02
-                                        Button {
-                                            applyPortionMultiplier(mult)
-                                        } label: {
-                                            Text(mult == 1.0 ? "1×" : String(format: "%.2g×", mult).replacingOccurrences(of: ".", with: ","))
-                                                .font(ImprovingFont.caption(11))
-                                                .fontWeight(.bold)
-                                                .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 5)
-                                                .background(Capsule().fill(isSelected ? BevelColors.indigoEnd : BevelColors.cardSubtle))
-                                        }
-                                    }
-                                }
+                // 3. 1-Tap Clarification Chips (when AI spots hidden oil, milk type, sauce or portion ambiguity)
+                if store.isAIEnabled && !clarificationsDraft.isEmpty {
+                    clarificationsCard
+                }
 
-                                ForEach(ingredientsDraft) { item in
-                                    ingredientRowView(item)
-                                }
+                // 4. Desglose por ingredientes Card
+                if !ingredientsDraft.isEmpty {
+                    ingredientsBreakdownCard
+                }
 
-                                if showQuickAddIngredient {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(spacing: 8) {
-                                            TextField("Ej: 10g aceite de oliva, 1 huevo…", text: $quickAddIngredientText)
-                                                .font(ImprovingFont.caption(13))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                                .padding(9)
-                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                // 5. Detalles y macros editables Card
+                editableMacrosCard
 
-                                            Button {
-                                                addQuickIngredientFromSpanishDB()
-                                            } label: {
-                                                Text("Sumar")
-                                                    .font(ImprovingFont.caption(12))
-                                                    .fontWeight(.bold)
-                                                    .foregroundColor(.white)
-                                                    .padding(.horizontal, 12)
-                                                    .padding(.vertical, 9)
-                                                    .background(Capsule().fill(BevelColors.emeraldEnd))
-                                            }
-                                            .disabled(quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                        }
-                                        if let fb = quickAddFeedback {
-                                            Text(fb)
-                                                .font(ImprovingFont.caption(11))
-                                                .foregroundColor(BevelColors.amberStart)
-                                        }
-                                    }
-                                }
+                // 6. Save & Delete Buttons
+                if let errMsg = saveValidationError {
+                    Text(errMsg)
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .foregroundColor(DetailSemanticColors.hrCoral)
+                }
 
-                                if store.isAIEnabled {
-                                    Divider().background(BevelColors.divider)
-
-                                    // 1-turn Conversational AI Correction Bar
-                                    HStack(spacing: 8) {
-                                        TextField("Corregir con IA: ej. era pavo y me dejé un tercio", text: $refinementText)
-                                            .font(ImprovingFont.caption(12.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .padding(9)
-                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                        Button {
-                                            let corr = refinementText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                            guard !corr.isEmpty else { return }
-                                            refinementText = ""
-                                            runRefinement(instruction: corr)
-                                        } label: {
-                                            if isAnalyzingAI {
-                                                ProgressView().scaleEffect(0.75).tint(.white)
-                                                    .frame(width: 68, height: 34)
-                                                    .background(Capsule().fill(BevelColors.indigoEnd))
-                                            } else {
-                                                Text("Refinar")
-                                                    .font(ImprovingFont.caption(12))
-                                                    .fontWeight(.bold)
-                                                    .foregroundColor(.white)
-                                                    .frame(width: 68, height: 34)
-                                                    .background(Capsule().fill(BevelColors.indigoEnd))
-                                            }
-                                        }
-                                        .disabled(isAnalyzingAI || refinementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                    }
-                                }
-                            }
-                            .padding(14)
-                        }
-                    }
-
-                    // 2. Editable Macros & Micronutrients Card
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("DETALLES Y MACROS EDITABLES")
-                                    .font(ImprovingFont.microLabel(11))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Spacer()
-                                Button {
-                                    isFavoriteDraft.toggle()
-                                } label: {
-                                    Label(isFavoriteDraft ? "Favorito" : "Guardar fav.", systemImage: isFavoriteDraft ? "star.fill" : "star")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(isFavoriteDraft ? BevelColors.amberStart : BevelColors.textSecondary)
-                                }
-                            }
-
-                            HStack(spacing: 8) {
-                                TextField("🍽️", text: $emojiDraft)
-                                    .font(.system(size: 20))
-                                    .multilineTextAlignment(.center)
-                                    .frame(width: 44)
-                                    .padding(.vertical, 9)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                TextField("Nombre del plato", text: $titleDraft)
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                TextField("14:30", text: $timeDraft)
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 68)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                            }
-
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                numericField("Calorías (kcal)", text: $kcalDraft, accent: BevelColors.emeraldEnd)
-                                numericField("Grasas (g)", text: $fatDraft, accent: NutritionPalette.fatBlue)
-                                numericField("Carbohidratos (g)", text: $carbsDraft, accent: NutritionPalette.carbsAmber)
-                                numericField("Proteína (g)", text: $proteinDraft, accent: NutritionPalette.proteinPink)
-                                numericField("Cafeína (mg)", text: $caffeineDraft, accent: BevelColors.limeStart)
-                                numericField("Alcohol (bebidas)", text: $alcoholDraft, accent: BevelColors.coralHigh, decimal: true)
-                                numericField("Calcio (mg)", text: $calciumDraft, accent: BevelColors.periwinkleStart)
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text("Puntuación de calidad nutricional")
-                                        .font(ImprovingFont.caption(12))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                    Spacer()
-                                    Text("\(Int(qualityDraft.rounded())) / 100")
-                                        .font(ImprovingFont.cardTitle(13.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(qualityDraft >= 80 ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                }
-                                Slider(value: $qualityDraft, in: 10...100, step: 1)
-                                    .tint(NutritionPalette.scoreLavender)
-                            }
-                        }
-                        .padding(15)
-                    }
-
-                    // 3. Save & Delete Buttons
-                    if let errMsg = saveValidationError {
-                        Text(errMsg)
-                            .font(ImprovingFont.caption(12))
-                            .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.coralHigh)
-                    }
-                    Button { saveCurrentMeal() } label: {
+                Button {
+                    AppHaptics.success()
+                    saveCurrentMeal()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 15, weight: .semibold))
                         Text(existingMeal == nil ? "Guardar comida" : "Guardar cambios")
-                            .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
                     }
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                }
+                .buttonStyle(.plain)
 
-                    if existingMeal != nil {
-                        Button {
-                            showDeleteMealConfirm = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "trash")
-                                Text("Eliminar esta comida")
-                            }
-                            .font(ImprovingFont.cardTitle(14))
-                            .foregroundColor(BevelColors.coralHigh)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Capsule().fill(BevelColors.coralHigh.opacity(0.12)))
+                if existingMeal != nil {
+                    Button {
+                        AppHaptics.selection()
+                        showDeleteMealConfirm = true
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Eliminar esta comida")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
                         }
+                        .foregroundColor(AiRedesignPalette.coralPillFg)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Capsule().fill(AiRedesignPalette.card))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 30)
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .confirmationDialog(
+            "¿Eliminar esta comida?",
+            isPresented: $showDeleteMealConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar comida permanentemente", role: .destructive) {
+                if let existing = existingMeal {
+                    store.deleteMeal(id: existing.id)
+                }
+                onClose()
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Se borrarán «\(existingMeal?.title ?? "esta comida")» y su foto asociada.")
+        }
+        .onAppear {
+            populateInitialFields()
+            if !didApplyInitialMode && existingMeal == nil {
+                didApplyInitialMode = true
+                if initialMode == .barcode {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showBarcodeScannerSheet = true
+                    }
+                } else if initialMode == .camera && UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        showCameraSheet = true
                     }
                 }
-                .padding(16)
             }
-            .background(BevelColors.canvas)
-            .navigationTitle(existingMeal == nil ? "Registrar comida" : "Editar comida")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cerrar", action: onClose) } }
-            .confirmationDialog(
-                "¿Eliminar esta comida?",
-                isPresented: $showDeleteMealConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Eliminar comida permanentemente", role: .destructive) {
-                    if let existing = existingMeal {
-                        store.deleteMeal(id: existing.id)
+        }
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let rawData = try? await newItem.loadTransferable(type: Data.self),
+                   let uiImg = UIImage(data: rawData) {
+                    let extractedDepth = MealDepthExtractor.extractFromPhotoData(rawData)
+                    await MainActor.run {
+                        selectedPhotoItem = nil
+                        attachCapturedImage(uiImg, depth: extractedDepth, asSecondary: !capturedImages.isEmpty && capturedImages.count < 2)
                     }
-                    onClose()
                 }
-                Button("Cancelar", role: .cancel) {}
-            } message: {
-                Text("Se borrarán «\(existingMeal?.title ?? "esta comida")» y su foto asociada.")
             }
-            .onAppear {
-                populateInitialFields()
-                if !didApplyInitialMode && existingMeal == nil {
-                    didApplyInitialMode = true
-                    if initialMode == .barcode {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            showBarcodeScannerSheet = true
-                        }
-                    } else if initialMode == .camera && UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+        }
+        .fullScreenCover(isPresented: $showCameraSheet) {
+            MealDepthCameraSheet(
+                startInDualAngleMode: false,
+                onFinish: { shots in
+                    if shots.count >= 2 {
+                        capturedImages = shots.prefix(2).map(\.image)
+                        capturedDepths = shots.prefix(2).map(\.depth)
+                        capturedJpegs = shots.prefix(2).compactMap { MealPhotoStorage.prepareJpegData(from: $0.image, maxDimension: 1280, quality: 0.82) }
+                        removedExistingPhoto = false
+                        runVisionPreprocess()
+                    } else if let first = shots.first {
+                        attachCapturedImage(first.image, depth: first.depth, asSecondary: addingSecondaryPhoto)
+                    }
+                    addingSecondaryPhoto = false
+                    showCameraSheet = false
+                },
+                onCancel: {
+                    addingSecondaryPhoto = false
+                    showCameraSheet = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showSaveDishwareSheet) {
+            saveDishwareCalibrationSheet
+        }
+        .sheet(isPresented: $showBarcodeScannerSheet) {
+            BarcodeScannerSheet(
+                onApplyEstimate: { est in
+                    applyAnalyzedEstimate(est)
+                    showBarcodeScannerSheet = false
+                },
+                onSwitchToLabelCamera: {
+                    showBarcodeScannerSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        addingSecondaryPhoto = false
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             showCameraSheet = true
                         }
                     }
-                }
-            }
-            .onChange(of: selectedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    if let rawData = try? await newItem.loadTransferable(type: Data.self),
-                       let uiImg = UIImage(data: rawData) {
-                        let extractedDepth = MealDepthExtractor.extractFromPhotoData(rawData)
-                        await MainActor.run {
-                            selectedPhotoItem = nil
-                            attachCapturedImage(uiImg, depth: extractedDepth, asSecondary: !capturedImages.isEmpty && capturedImages.count < 2)
-                        }
-                    }
-                }
-            }
-            .fullScreenCover(isPresented: $showCameraSheet) {
-                MealDepthCameraSheet(
-                    startInDualAngleMode: false,
-                    onFinish: { shots in
-                        if shots.count >= 2 {
-                            capturedImages = shots.prefix(2).map(\.image)
-                            capturedDepths = shots.prefix(2).map(\.depth)
-                            capturedJpegs = shots.prefix(2).compactMap { MealPhotoStorage.prepareJpegData(from: $0.image, maxDimension: 1280, quality: 0.82) }
-                            removedExistingPhoto = false
-                            runVisionPreprocess()
-                        } else if let first = shots.first {
-                            attachCapturedImage(first.image, depth: first.depth, asSecondary: addingSecondaryPhoto)
-                        }
-                        addingSecondaryPhoto = false
-                        showCameraSheet = false
-                    },
-                    onCancel: {
-                        addingSecondaryPhoto = false
-                        showCameraSheet = false
-                    }
-                )
-                .ignoresSafeArea()
-            }
-            .sheet(isPresented: $showSaveDishwareSheet) {
-                NavigationStack {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Guarda este plato o bol una sola vez para que Apple Vision lo reconozca automáticamente en futuras fotos y conozca su tamaño real.")
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textSecondary)
+                },
+                onClose: { showBarcodeScannerSheet = false }
+            )
+        }
+    }
 
-                        TextField("Ej: Plato blanco grande, Bol azul desayuno…", text: $dishwareLabelDraft)
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .padding(11)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+    // MARK: - Modular Redesigned Cards for MealComposerSheet
 
-                        Picker("Tipo", selection: $dishwareContainerDraft) {
-                            Text("Plato llano").tag("plato_llano")
-                            Text("Plato hondo").tag("plato_hondo")
-                            Text("Bol / Cuenco").tag("bol")
-                            Text("Taza").tag("taza")
-                        }
-                        .pickerStyle(.segmented)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Diámetro real")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Spacer()
-                                Text("\(Int(dishwareDiameterDraft.rounded())) cm")
-                                    .font(ImprovingFont.cardTitle(16))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.greenPrimary)
-                            }
-                            Slider(value: $dishwareDiameterDraft, in: 8...34, step: 1)
-                                .tint(BevelColors.emeraldEnd)
-                        }
-
+    private var aiScannerCard: some View {
+        let canAnalyze = !naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !capturedJpegs.isEmpty
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: store.isAIEnabled ? "sparkles" : "fork.knife")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    Text(store.isAIEnabled ? "Escáner Nutricional IA" : "Registro rápido")
+                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    if store.isAIEnabled {
                         Button {
-                            guard let img = capturedImages.first else {
-                                showSaveDishwareSheet = false
-                                return
+                            AppHaptics.selection()
+                            maxPrecisionPro.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: maxPrecisionPro ? "checkmark.seal" : "bolt")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(maxPrecisionPro ? "Pro Consenso" : "Rápido")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                             }
-                            let lbl = dishwareLabelDraft
-                            let diam = dishwareDiameterDraft
-                            let kind = dishwareContainerDraft
-                            Task {
-                                let saved = await DishwareCalibrationStore.registerDishware(
-                                    from: img,
-                                    label: lbl,
-                                    diameterCm: diam,
-                                    volumeMl: kind == "bol" ? (diam * diam * 2.0) : nil,
-                                    containerType: kind
-                                )
-                                await MainActor.run {
-                                    if let saved {
-                                        matchedDishware = saved
-                                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            .foregroundColor(maxPrecisionPro ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(maxPrecisionPro ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.nestedTile))
+                            .overlay(Capsule().strokeBorder(maxPrecisionPro ? AiRedesignPalette.emeraldPillFg.opacity(0.28) : AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // 3 Action Buttons: Cámara / 2ª foto | Galería | Código
+                HStack(spacing: 8) {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button {
+                            AppHaptics.selection()
+                            addingSecondaryPhoto = !capturedImages.isEmpty && capturedImages.count < 2
+                            showCameraSheet = true
+                        } label: {
+                            Label(capturedImages.isEmpty ? "Cámara" : (capturedImages.count < 2 ? "2ª foto" : "Cámara"), systemImage: "camera")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                        Label("Galería", systemImage: "photo.on.rectangle")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                    }
+
+                    Button {
+                        AppHaptics.selection()
+                        showBarcodeScannerSheet = true
+                    } label: {
+                        Label("Código", systemImage: "barcode.viewfinder")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Photo Frame Preview (1 or 2 angles)
+                if !capturedImages.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(Array(capturedImages.enumerated()), id: \.offset) { idx, img in
+                            ZStack(alignment: .topLeading) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: capturedImages.count == 1 ? 174 : 136)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                                HStack {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "camera")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(idx == 0 ? "Foto 1 · Cenital" : "Foto 2 · 45°")
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                                     }
-                                    showSaveDishwareSheet = false
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(AiRedesignPalette.card.opacity(0.90)))
+
+                                    Spacer()
+
+                                    Button {
+                                        AppHaptics.selection()
+                                        removePhoto(at: idx)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .frame(width: 28, height: 28)
+                                            .background(Circle().fill(AiRedesignPalette.card.opacity(0.90)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(10)
+                            }
+                        }
+                    }
+
+                    if isPreprocessingVision {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.75)
+                            Text("Analizando profundidad, etiqueta y vajilla en el iPhone…")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    } else {
+                        let bestDepth = resolvedBestDepthMetrics
+                        if bestDepth != nil || visionPreprocess?.summaryBadge != nil || matchedDishware != nil {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    if let d = bestDepth {
+                                        Label(d.summaryBadge, systemImage: d.hasTrueDepth ? "cube.transparent" : "camera.metering.spot")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(d.hasTrueDepth ? AiRedesignPalette.bluePillFg : AiRedesignPalette.textSecondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(d.hasTrueDepth ? AiRedesignPalette.bluePillBg : AiRedesignPalette.nestedTile))
+                                    }
+                                    if let dw = matchedDishware {
+                                        Label("Vajilla: \(dw.label) (\(Int(dw.diameterCm.rounded())) cm)", systemImage: "circle.dashed")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+                                    } else if capturedImages.first != nil && visionPreprocess?.isNutritionLabel != true {
+                                        Button {
+                                            dishwareDiameterDraft = bestDepth?.plateDiameterCm ?? 25.0
+                                            dishwareLabelDraft = ""
+                                            showSaveDishwareSheet = true
+                                        } label: {
+                                            Label("Recordar plato", systemImage: "plus.circle")
+                                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    if let vBadge = visionPreprocess?.summaryBadge {
+                                        Label(vBadge, systemImage: visionPreprocess?.isNutritionLabel == true ? "doc.text.viewfinder" : "barcode.viewfinder")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+                                    }
                                 }
                             }
-                        } label: {
-                            Text("Guardar en Mi vajilla")
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(Capsule().fill(BevelColors.emeraldEnd))
-                        }
-                        Spacer()
-                    }
-                    .padding(18)
-                    .background(BevelColors.canvas)
-                    .navigationTitle("Calibrar vajilla")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Cerrar") { showSaveDishwareSheet = false }
                         }
                     }
                 }
-                .presentationDetents([.medium])
-            }
-            .sheet(isPresented: $showBarcodeScannerSheet) {
-                BarcodeScannerSheet(
-                    onApplyEstimate: { est in
-                        applyAnalyzedEstimate(est)
-                        showBarcodeScannerSheet = false
-                    },
-                    onSwitchToLabelCamera: {
-                        showBarcodeScannerSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            addingSecondaryPhoto = false
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                showCameraSheet = true
+
+                // Extra Details Input Field
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "text.badge.plus")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                        .padding(.top, 3)
+                    TextField(
+                        "Añade detalles (ej. aceite, cocción, marca)…",
+                        text: $naturalDescription,
+                        axis: .vertical
+                    )
+                    .lineLimit(1...4)
+                    .font(ImprovingFont.body(13.5))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+
+                // Primary Analyze CTA
+                Button {
+                    AppHaptics.selection()
+                    runMultimodalAnalysis()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isAnalyzingAI {
+                            ProgressView().tint(AiRedesignPalette.primaryAccentOnSolid)
+                            Text(store.isAIEnabled ? "Analizando ingredientes…" : "Calculando en BD local…")
+                        } else {
+                            Image(systemName: store.isAIEnabled ? "sparkles" : "magnifyingglass")
+                            Text(store.isAIEnabled ? "Analizar plato con alta precisión IA" : "Calcular macros en local")
+                        }
+                    }
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Capsule().fill(canAnalyze ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textMuted.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .disabled(isAnalyzingAI || !canAnalyze)
+
+                // Confidence + Grounding Badges
+                if let conf = confidenceDraft {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                let confBg = conf == .high ? AiRedesignPalette.emeraldPillBg : (conf == .medium ? AiRedesignPalette.amberPillBg : AiRedesignPalette.coralPillBg)
+                                let confFg = conf == .high ? AiRedesignPalette.emeraldPillFg : (conf == .medium ? AiRedesignPalette.amberPillFg : AiRedesignPalette.coralPillFg)
+                                Label("Fiabilidad \(conf.label) (\(conf.marginText))", systemImage: conf == .high ? "checkmark.seal.fill" : "dial.medium")
+                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(confFg)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(confBg))
+
+                                if !ingredientsDraft.isEmpty && groundedCountDraft > 0 {
+                                    Text("\(min(groundedCountDraft, ingredientsDraft.count))/\(ingredientsDraft.count) BD oficial")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.bluePillFg)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                                }
+
+                                if store.isAIEnabled, let agree = consensusAgreementDraft {
+                                    Text("Consenso \(agree)%")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+                                }
+
+                                if atwaterAdjustedDraft {
+                                    Text("✓ Atwater")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                }
                             }
                         }
-                    },
-                    onClose: { showBarcodeScannerSheet = false }
-                )
+                        if let scale = scaleReferenceDraft, !scale.isEmpty {
+                            Text("Referencia visual: \(scale)")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                        }
+                    }
+                }
+
+                if let note = aiFeedbackText, !note.isEmpty {
+                    Text(note)
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(15)
+        }
+    }
+
+    private var clarificationsCard: some View {
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                    Text("CONFIRMACIÓN RÁPIDA (1 TOQUE)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .tracking(0.5)
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                }
+
+                ForEach(clarificationsDraft) { prompt in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(prompt.question)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(prompt.options) { opt in
+                                    Button {
+                                        applyClarification(prompt: prompt, option: opt)
+                                    } label: {
+                                        Text(opt.label)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isAnalyzingAI)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private var ingredientsBreakdownCard: some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Desglose por ingredientes")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Text("\(ingredientsDraft.count)")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+
+                    Button {
+                        AppHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showQuickAddIngredient.toggle()
+                        }
+                    } label: {
+                        Image(systemName: showQuickAddIngredient ? "minus.circle.fill" : "plus.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Portion Multiplier Segmented Track (0,5x | 0,75x | 1x | 1,25x | 1,5x)
+                HStack(spacing: 3) {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5], id: \.self) { mult in
+                        let isSelected = abs(activePortionScale - mult) < 0.02
+                        Button {
+                            applyPortionMultiplier(mult)
+                        } label: {
+                            Text(mult == 1.0 ? "1x" : String(format: "%.2gx", mult).replacingOccurrences(of: ".", with: ","))
+                                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundColor(isSelected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule()
+                                        .fill(isSelected ? AiRedesignPalette.card : Color.clear)
+                                        .shadow(color: isSelected ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(isSelected ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.75)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3.5)
+                .background(Capsule().fill(AiRedesignPalette.trackFill))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+
+                VStack(spacing: 8) {
+                    ForEach(ingredientsDraft) { item in
+                        ingredientRowView(item)
+                    }
+                }
+
+                if showQuickAddIngredient {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            TextField("Ej: 10g aceite de oliva, 1 huevo…", text: $quickAddIngredientText)
+                                .font(ImprovingFont.caption(13))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+
+                            Button {
+                                addQuickIngredientFromSpanishDB()
+                            } label: {
+                                Text("Sumar")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(AiRedesignPalette.activeGreen))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if let fb = quickAddFeedback {
+                            Text(fb)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.amberPillFg)
+                        }
+                    }
+                }
+
+                // Conversational AI Refinement Bar
+                if store.isAIEnabled {
+                    HStack(spacing: 8) {
+                        TextField("Corrige o añade un ingrediente…", text: $refinementText)
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+
+                        Button {
+                            let corr = refinementText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !corr.isEmpty else { return }
+                            refinementText = ""
+                            runRefinement(instruction: corr)
+                        } label: {
+                            if isAnalyzingAI {
+                                ProgressView().scaleEffect(0.75)
+                                    .frame(width: 82, height: 36)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.bluePillBg))
+                            } else {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Refinar")
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                }
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.bluePillBg))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isAnalyzingAI || refinementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .padding(15)
+        }
+    }
+
+    private var editableMacrosCard: some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack {
+                    Text("Detalles y macros editables")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        isFavoriteDraft.toggle()
+                    } label: {
+                        Label(isFavoriteDraft ? "Favorito" : "Fav.", systemImage: isFavoriteDraft ? "star.fill" : "star")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(isFavoriteDraft ? AiRedesignPalette.amberPillFg : AiRedesignPalette.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(isFavoriteDraft ? AiRedesignPalette.amberPillBg : AiRedesignPalette.nestedTile))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Nombre del plato + Hora
+                HStack(spacing: 9) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Nombre del plato")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        HStack(spacing: 6) {
+                            TextField("🍽️", text: $emojiDraft)
+                                .font(.system(size: 16))
+                                .frame(width: 24)
+                            TextField("Nombre del plato", text: $titleDraft)
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                        }
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Hora")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        TextField("21:26", text: $timeDraft)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                    }
+                    .padding(11)
+                    .frame(width: 84, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+                }
+
+                // 2x2 Primary Macros Grid
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
+                    editableMetricTile(label: "Calorías", unit: "kcal", text: $kcalDraft, dotColor: nil, trailingIcon: "flame")
+                    editableMetricTile(label: "Grasas", unit: "g", text: $fatDraft, dotColor: DetailSemanticColors.strainWarm, trailingIcon: nil)
+                    editableMetricTile(label: "Carbos", unit: "g", text: $carbsDraft, dotColor: DetailSemanticColors.sleepBlue, trailingIcon: nil)
+                    editableMetricTile(label: "Proteína", unit: "g", text: $proteinDraft, dotColor: DetailSemanticColors.recoveryGreen, trailingIcon: nil)
+                }
+
+                // 3-Column Secondary Micros Row (Cafeína | Alcohol | Calcio)
+                HStack(spacing: 9) {
+                    compactMicroTile(label: "Cafeína", unit: "mg", text: $caffeineDraft, decimal: false)
+                    compactMicroTile(label: "Alcohol", unit: "beb.", text: $alcoholDraft, decimal: true)
+                    compactMicroTile(label: "Calcio", unit: "mg", text: $calciumDraft, decimal: false)
+                }
+
+                // Calidad nutricional Bar & Slider
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Calidad nutricional")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Spacer()
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text("\(Int(qualityDraft.rounded()))")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(qualitySemanticColor)
+                            Text("/ 100")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+                    Slider(value: $qualityDraft, in: 10...100, step: 1)
+                        .tint(qualitySemanticColor)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+            }
+            .padding(15)
+        }
+    }
+
+    private func editableMetricTile(
+        label: String,
+        unit: String,
+        text: Binding<String>,
+        dotColor: Color?,
+        trailingIcon: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                if let col = dotColor {
+                    Circle().fill(col).frame(width: 7, height: 7)
+                }
+                Text(label)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                Spacer()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                TextField("0", text: text)
+                    .keyboardType(.numberPad)
+                    .keyboardDoneToolbar()
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                Text(unit)
+                    .font(ImprovingFont.caption(12))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                Spacer(minLength: 2)
+                if let icon = trailingIcon {
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                }
             }
         }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+    }
+
+    private func compactMicroTile(label: String, unit: String, text: Binding<String>, decimal: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(ImprovingFont.caption(11))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                TextField("0", text: text)
+                    .keyboardType(decimal ? .decimalPad : .numberPad)
+                    .keyboardDoneToolbar()
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(minWidth: 20)
+                Text(unit)
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(AiRedesignPalette.textMuted)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
+    }
+
+    private var saveDishwareCalibrationSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Guarda este plato o bol una sola vez para que Apple Vision lo reconozca automáticamente en futuras fotos y conozca su tamaño real.")
+                    .font(ImprovingFont.body(13.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+
+                TextField("Ej: Plato blanco grande, Bol azul desayuno…", text: $dishwareLabelDraft)
+                    .font(ImprovingFont.body(14))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+
+                Picker("Tipo", selection: $dishwareContainerDraft) {
+                    Text("Plato llano").tag("plato_llano")
+                    Text("Plato hondo").tag("plato_hondo")
+                    Text("Bol / Cuenco").tag("bol")
+                    Text("Taza").tag("taza")
+                }
+                .pickerStyle(.segmented)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Diámetro real")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        Spacer()
+                        Text("\(Int(dishwareDiameterDraft.rounded())) cm")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                    }
+                    Slider(value: $dishwareDiameterDraft, in: 8...34, step: 1)
+                        .tint(DetailSemanticColors.recoveryGreen)
+                }
+
+                Button {
+                    guard let img = capturedImages.first else {
+                        showSaveDishwareSheet = false
+                        return
+                    }
+                    let lbl = dishwareLabelDraft
+                    let diam = dishwareDiameterDraft
+                    let kind = dishwareContainerDraft
+                    Task {
+                        let saved = await DishwareCalibrationStore.registerDishware(
+                            from: img,
+                            label: lbl,
+                            diameterCm: diam,
+                            volumeMl: kind == "bol" ? (diam * diam * 2.0) : nil,
+                            containerType: kind
+                        )
+                        await MainActor.run {
+                            if let saved {
+                                matchedDishware = saved
+                                AppHaptics.success()
+                            }
+                            showSaveDishwareSheet = false
+                        }
+                    }
+                } label: {
+                    Text("Guardar en Mi vajilla")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(18)
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Calibrar vajilla")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") { showSaveDishwareSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private var resolvedBestDepthMetrics: MealDepthMetrics? {
@@ -1437,80 +1945,113 @@ struct MealComposerSheet: View {
 
     private func ingredientRowView(_ item: MealIngredientItem) -> some View {
         let step: Double = item.grams < 40 ? 5 : (item.grams < 150 ? 15 : 25)
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(item.name)
-                        .font(ImprovingFont.cardTitle(13))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .lineLimit(1)
-                    if item.isHiddenCalorie {
-                        Text("Oculto")
-                            .font(ImprovingFont.caption(9.5))
-                            .fontWeight(.bold)
-                            .foregroundColor(BevelColors.amberStart)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(BevelColors.amberStart.opacity(0.16)))
-                    } else if let src = item.dbSource, !src.isEmpty {
+        let isExpanded = expandedIngredientId == item.id
+
+        return VStack(spacing: isExpanded ? 10 : 0) {
+            Button {
+                AppHaptics.selection()
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    expandedIngredientId = isExpanded ? nil : item.id
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(item.name)
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                            Text("\(Int(item.grams.rounded())) g")
+                                .font(ImprovingFont.caption(12))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            if item.isHiddenCalorie {
+                                Text("Oculto")
+                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.amberPillFg)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(AiRedesignPalette.amberPillBg))
+                            }
+                        }
+                        Text("Carbos \(Int(item.carbsG.rounded())) g · Proteína \(Int(item.proteinG.rounded())) g · Grasas \(Int(item.fatG.rounded())) g")
+                            .font(ImprovingFont.caption(11))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(item.kcal) kcal")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                HStack(spacing: 8) {
+                    if let src = item.dbSource, !src.isEmpty {
                         let shownSrc = (!store.isAIEnabled && src == "IA") ? "Local" : src
                         Text(shownSrc)
-                            .font(ImprovingFont.caption(9.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(src == "IA" ? BevelColors.textMuted : BevelColors.greenPrimary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(src == "IA" ? BevelColors.cardSubtle : BevelColors.greenSoftBg))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundColor(src == "IA" ? AiRedesignPalette.textMuted : AiRedesignPalette.emeraldPillFg)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(src == "IA" ? AiRedesignPalette.card : AiRedesignPalette.emeraldPillBg))
                     }
-                }
-                Text("\(item.kcal) kcal · P \(Int(item.proteinG.rounded()))g · C \(Int(item.carbsG.rounded()))g · G \(Int(item.fatG.rounded()))g")
-                    .font(ImprovingFont.caption(11))
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textSecondary)
-            }
-            Spacer(minLength: 4)
+                    Spacer()
+                    Button {
+                        adjustIngredientGrams(id: item.id, delta: -step)
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(AiRedesignPalette.card))
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
 
-            HStack(spacing: 4) {
-                Button {
-                    adjustIngredientGrams(id: item.id, delta: -step)
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(BevelColors.cardSubtle))
-                }
+                    Text("\(Int(item.grams.rounded())) g")
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .frame(minWidth: 44)
 
-                Text("\(Int(item.grams.rounded()))g")
-                    .font(ImprovingFont.caption(12))
-                    .fontWeight(.bold)
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textPrimary)
-                    .frame(minWidth: 40)
+                    Button {
+                        adjustIngredientGrams(id: item.id, delta: step)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(AiRedesignPalette.card))
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    adjustIngredientGrams(id: item.id, delta: step)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(BevelColors.cardSubtle))
-                }
-
-                Button {
-                    removeIngredient(id: item.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(BevelColors.textMuted)
-                        .frame(width: 24, height: 26)
+                    Button {
+                        removeIngredient(id: item.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.coralPillFg)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(AiRedesignPalette.coralPillBg))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle.opacity(0.65)))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.75))
     }
 
     private func adjustIngredientGrams(id: String, delta: Double) {

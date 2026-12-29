@@ -314,9 +314,10 @@ struct EstresScreen: View {
     }
 }
 
-// MARK: - 5. Reservas de Energía Detail Screen (5-Minute High-Res + Real Charge/Drain)
+// MARK: - 5. Reservas de Energía Detail Screen (v1.19.0 Light & OLED Dark Redesign — 5-Min High-Res + Real Charge/Drain)
 
 struct EnergiaScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onBack: () -> Void
     let onOpenSleepSession: () -> Void
@@ -325,20 +326,32 @@ struct EnergiaScreen: View {
     @State private var showShareSheet: Bool = false
     @State private var showInfoSheet: Bool = false
 
+    private func batterySemanticColor(pct: Int, hasData: Bool) -> Color {
+        guard hasData else { return AiRedesignPalette.textMuted }
+        if pct >= 60 { return DetailSemanticColors.recoveryGreen }
+        if pct >= 25 { return DetailSemanticColors.strainWarm }
+        return DetailSemanticColors.hrCoral
+    }
+
+    private func coverageDurationLabel(sampleCount: Int) -> String {
+        let totalMinutes = min(sampleCount * 5, 24 * 60)
+        let hours = totalMinutes / 60
+        let mins = totalMinutes % 60
+        return String(format: "%02d:%02d:00", hours, mins)
+    }
+
     var body: some View {
+        let _ = colorScheme
         let avail = store.dataAvailability
         let energySamples = store.energySamplesToday
         let stressSamples = store.stressSamplesToday
         let workoutOverlays = store.workoutTimelineOverlaysToday
-        let batteryFillColor: Color = !avail.hasEnergyData ? BevelColors.textMuted : (store.energyPercent >= 55 ? BevelColors.greenPrimary : BevelColors.amberStart)
+        let batteryFillColor = batterySemanticColor(pct: store.energyPercent, hasData: avail.hasEnergyData)
 
-        // Latest point achieving the daily peak (accurately marks wake-up peak when plateaued at ceiling)
         let peakSample: TimedBiometricPoint? = energySamples.reduce(nil) { best, pt in
             guard let b = best else { return pt }
             return pt.value >= b.value ? pt : b
         }
-        // Conservation-of-energy totals across the 24h timeline:
-        // captures full overnight sleep recharge (+ naps) even if energy dipped slightly before bedtime!
         let chargedPct: Int? = {
             guard energySamples.count >= 2 else { return nil }
             let gain = zip(energySamples, energySamples.dropFirst()).reduce(0.0) { acc, pair in
@@ -356,6 +369,7 @@ struct EnergiaScreen: View {
         let peakTimeLabel: String? = peakSample.map {
             String(format: "%02d:%02d", ($0.minuteOfDay / 60) % 24, $0.minuteOfDay % 60)
         }
+        let startPctLabel: String? = energySamples.first.map { "\(Int($0.value.rounded()))%" }
         let confirmedNaps = store.confirmedNapSessionsToday
         let liveDrainForecast: (ratePerHour: Double, projectedBedtimePct: Int)? = {
             guard store.dayOffset == 0,
@@ -371,289 +385,141 @@ struct EnergiaScreen: View {
             let projected = max(min(Int((latest.value - rate * remH).rounded()), 100), 5)
             return (rate, projected)
         }()
+        let activeSensorLabel: String? = {
+            if let hrSrc = store.intradayHeartRateSummary(for: store.selectedDateIso).sourceLabel, !hrSrc.isEmpty {
+                return hrSrc
+            }
+            if store.whoopConnected { return store.whoopDeviceName }
+            if store.helioConnected { return "Helio Strap" }
+            return nil
+        }()
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                AtmosphericHeroHeader(
-                    title: "Reservas de energía",
-                    subtitle: store.fullDateLabel,
-                    style: .energy,
+            LazyVStack(alignment: .leading, spacing: 14) {
+                // 1. Clean Floating Top Bar
+                DetailPillarTopBar(
+                    dateLabel: store.fullDateLabel,
+                    canGoNextDay: store.dayOffset > 0,
                     onBack: onBack,
                     onPrevDay: { store.shiftDay(1) },
                     onNextDay: { if store.dayOffset > 0 { store.shiftDay(-1) } },
-                    canGoNextDay: store.dayOffset > 0,
                     rightPrimaryIcon: "square.and.arrow.up",
                     onRightPrimary: { showShareSheet = true },
                     rightSecondaryIcon: "info.circle",
                     onRightSecondary: { showInfoSheet = true }
-                ) {
-                    VStack(spacing: 14) {
-                        HStack(spacing: 4) {
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(batteryFillColor.opacity(0.22))
-                                    .frame(width: 196, height: 88)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                            .strokeBorder(batteryFillColor.opacity(0.45), lineWidth: 1.8)
-                                    )
-                                    .shadow(color: batteryFillColor.opacity(0.28), radius: 18)
+                )
+                .padding(.top, 6)
 
-                                if avail.hasEnergyData {
-                                    RoundedRectangle(cornerRadius: 17, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [batteryFillColor, batteryFillColor.opacity(0.85)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .frame(width: max(22, 188 * CGFloat(store.energyPercent) / 100.0), height: 80)
-                                        .padding(.leading, 4)
-                                }
-
-                                VStack(spacing: 2) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                        Text(avail.hasEnergyData ? "\(store.energyPercent)" : "--")
-                                            .font(ImprovingFont.displayLarge(34))
-                                            .monospacedDigit()
-                                            .foregroundColor(avail.hasEnergyData ? .white : BevelColors.textPrimary)
-                                        if avail.hasEnergyData {
-                                            Text("%")
-                                                .font(ImprovingFont.sectionTitle(18))
-                                                .foregroundColor(.white.opacity(0.9))
-                                        }
-                                    }
-                                    Image(systemName: "bolt.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(avail.hasEnergyData ? .white.opacity(0.9) : BevelColors.textSecondary)
-                                }
-                                .frame(width: 196)
-                            }
-
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(batteryFillColor.opacity(0.45))
-                                .frame(width: 7, height: 30)
-                        }
-
-                        if let pk = peakSample, let tStr = peakTimeLabel {
-                            HStack(spacing: 4) {
-                                Text("Pico de carga hasta")
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Text("\(Int(pk.value.rounded())) % a las \(tStr)")
-                                    .font(ImprovingFont.caption(13))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                        } else {
-                            Text("Sin mediciones de energía registradas hoy")
-                                .font(ImprovingFont.caption(13))
-                                .foregroundColor(BevelColors.textMuted)
-                        }
+                // 2. Title + Daily Peak Caption Row
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Reservas de energía")
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    if let pk = peakSample, let tStr = peakTimeLabel {
+                        Text("Pico \(Int(pk.value.rounded()))% · \(tStr)")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.medium)
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("Sin mediciones")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                 }
+                .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        BevelCard(cornerRadius: 18) {
-                            VStack(spacing: 4) {
-                                Text(chargedPct.map { "+\($0)%" } ?? "--")
-                                    .font(ImprovingFont.metricHero(22))
-                                    .foregroundColor(chargedPct != nil ? BevelColors.greenPrimary : BevelColors.textMuted)
-                                Text("Total cargado")
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                        }
+                // 3. Hero Asymmetric Grid: Left Battery Card + Right Stacked Cargado / Gastado
+                energyHeroGrid(
+                    hasData: avail.hasEnergyData,
+                    energyPercent: store.energyPercent,
+                    batteryFillColor: batteryFillColor,
+                    chargedPct: chargedPct,
+                    drainedPct: drainedPct
+                )
 
-                        BevelCard(cornerRadius: 18) {
-                            VStack(spacing: 4) {
-                                Text(drainedPct.map { "-\($0)%" } ?? "--")
-                                    .font(ImprovingFont.metricHero(22))
-                                    .foregroundColor(drainedPct != nil ? BevelColors.coralHigh : BevelColors.textMuted)
-                                Text("Total gastado")
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                        }
-                    }
-
-                    if let fc = liveDrainForecast {
+                // 4. Optional Live Drain Forecast Strip (Today only)
+                if let fc = liveDrainForecast {
+                    AiSurfaceCard(cornerRadius: 16) {
                         HStack(spacing: 8) {
                             Image(systemName: "chart.line.downtrend.xyaxis")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(BevelColors.skyBlue)
-                            Text(String(format: "Ritmo actual −%.1f %%/h · Estimación 23:30: ~%d %%", locale: Locale(identifier: "es_ES"), fc.ratePerHour, fc.projectedBedtimePct))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                            Text(String(format: "Ritmo actual −%.1f %%/h · Estimación 23:30: ~%d%%", locale: Locale(identifier: "es_ES"), fc.ratePerHour, fc.projectedBedtimePct))
                                 .font(ImprovingFont.caption(12))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
-                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
-                    }
-
-                    LiveAiCoachingCard(section: .energia, store: store)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(store.fullDateLabel)
-                            .font(ImprovingFont.cardTitle(16))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text("NIVEL DE ENERGÍA (DETALLE CADA 5 MIN)")
-                            .font(ImprovingFont.microLabel(11))
-                            .foregroundColor(BevelColors.textMuted)
-                    }
-
-                    Timeline24hChart(
-                        samples: energySamples,
-                        isEnergy: true,
-                        sleepWindowMinutes: store.sleepWindowMinutes,
-                        workoutWindows: workoutOverlays,
-                        fillArea: true
-                    )
-
-                    if store.sleepWindowMinutes != nil || !workoutOverlays.isEmpty {
-                        HStack(spacing: 14) {
-                            if store.sleepWindowMinutes != nil {
-                                HStack(spacing: 5) {
-                                    Circle().fill(Color(hex: 0x7A90EE)).frame(width: 7, height: 7)
-                                    Text("Sueño (+recarga)").font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
-                            if !workoutOverlays.isEmpty {
-                                HStack(spacing: 5) {
-                                    Circle().fill(Color(hex: 0xF97316)).frame(width: 7, height: 7)
-                                    Text("Entrenos (−gasto)").font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
-                            Spacer()
-                        }
-                    }
-
-                    if !stressSamples.isEmpty {
-                        Text("ESTRÉS SINCRONIZADO")
-                            .font(ImprovingFont.microLabel(11))
-                            .foregroundColor(BevelColors.textMuted)
-                            .padding(.top, 4)
-
-                        Timeline24hChart(
-                            samples: stressSamples,
-                            isEnergy: false,
-                            sleepWindowMinutes: store.sleepWindowMinutes,
-                            workoutWindows: workoutOverlays
-                        )
-                    }
-
-                    // Uso de energía: Sueño (+recarga) + Siestas (+recarga) + Entrenamientos (−gasto real)
-                    if avail.hasSleepData || !confirmedNaps.isEmpty || !workoutOverlays.isEmpty {
-                        let totalWorkoutDrain = workoutOverlays.reduce(0) { acc, ov in
-                            acc + abs(min(ov.energyDeltaPct ?? 0, 0))
-                        }
-                        HStack {
-                            Text("Uso de energía")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            if totalWorkoutDrain > 0, let totDrain = drainedPct, totDrain >= totalWorkoutDrain {
-                                let baseDrain = max(totDrain - totalWorkoutDrain, 0)
-                                Text("Entrenos −\(totalWorkoutDrain)% · Día −\(baseDrain)%")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
-                        }
-                        .padding(.top, 4)
-
-                        if avail.hasSleepData {
-                            let sleepChargePct: Int? = {
-                                guard let sw = store.sleepWindowMinutes, energySamples.count >= 2 else { return chargedPct }
-                                let inSleep = energySamples.filter { $0.minuteOfDay >= max(sw.lowerBound - 15, 0) && $0.minuteOfDay <= min(sw.upperBound + 15, 1439) }
-                                guard inSleep.count >= 2 else { return chargedPct }
-                                let gain = zip(inSleep, inSleep.dropFirst()).reduce(0.0) { acc, pair in
-                                    acc + max(pair.1.value - pair.0.value, 0.0)
-                                }
-                                let rounded = Int(gain.rounded())
-                                return rounded > 0 ? rounded : chargedPct
-                            }()
-                            Button(action: onOpenSleepSession) {
-                                BevelCard(cornerRadius: 20) {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "moon.stars.fill")
-                                            .font(.system(size: 17))
-                                            .foregroundColor(BevelColors.periwinkleStart)
-                                            .frame(width: 42, height: 42)
-                                            .background(Circle().fill(BevelColors.indigoSoftBg))
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            if let s = store.currentDaySummary?.sleepSession?.startTimeLabel,
-                                               let e = store.currentDaySummary?.sleepSession?.endTimeLabel {
-                                                Text("\(s) - \(e)").font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textMuted)
-                                            }
-                                            Text("Sueño principal").font(ImprovingFont.cardTitle(15)).foregroundColor(BevelColors.textPrimary)
-                                            Text("○ \(store.displaySleepPercent)%   🛏 \(store.sleepDurationText)")
-                                                .font(ImprovingFont.caption(12.5))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                        Spacer()
-                                        if let c = sleepChargePct {
-                                            Text("+\(c)%")
-                                                .font(ImprovingFont.cardTitle(16))
-                                                .monospacedDigit()
-                                                .foregroundColor(BevelColors.greenPrimary)
-                                        }
-                                    }
-                                    .padding(16)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        ForEach(confirmedNaps) { nap in
-                            BevelCard(cornerRadius: 20) {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "powersleep")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                        .frame(width: 42, height: 42)
-                                        .background(Circle().fill(BevelColors.greenSoftBg))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(nap.timeRangeLabel())
-                                            .font(ImprovingFont.caption(12))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textMuted)
-                                        Text("Siesta · \(nap.durationMinutes) min")
-                                            .font(ImprovingFont.cardTitle(15))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("\(nap.source.displayBadge) · −\(nap.sleepCreditMinutes) min deuda")
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                    Spacer()
-                                    Text("+\(nap.estimatedEnergyRechargePct)%")
-                                        .font(ImprovingFont.cardTitle(16))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                }
-                                .padding(16)
-                            }
-                        }
-
-                        ForEach(workoutOverlays) { ov in
-                            workoutEnergyCard(ov)
-                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                     }
                 }
-                .padding(.horizontal, 16)
+
+                // 5. Redesigned Inline AI Coaching Card
+                DetailInlineAiCoachingCard(
+                    section: .energia,
+                    store: store,
+                    accentTint: AiRedesignPalette.primaryAccent,
+                    accentSoftBg: AiRedesignPalette.bluePillBg
+                )
+
+                // 6. Main 24h Energy Curve Card
+                energyTimelineCard(
+                    samples: energySamples,
+                    workoutOverlays: workoutOverlays,
+                    sensorLabel: activeSensorLabel,
+                    startPctLabel: startPctLabel
+                )
+
+                // 7. Synchronized Stress Card (when stress curve exists)
+                if !stressSamples.isEmpty {
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Estrés sincronizado")
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("Detalle cada 5 min · \(stressSamples.count) mediciones")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                }
+                                Spacer()
+                            }
+
+                            Timeline24hChart(
+                                samples: stressSamples,
+                                isEnergy: false,
+                                sleepWindowMinutes: store.sleepWindowMinutes,
+                                workoutWindows: workoutOverlays
+                            )
+                        }
+                        .padding(16)
+                    }
+                }
+
+                // 8. Uso de energía: Sueño (+recarga) + Siestas (+recarga) + Entrenamientos (−gasto real)
+                if avail.hasSleepData || !confirmedNaps.isEmpty || !workoutOverlays.isEmpty {
+                    energyUsageSection(
+                        hasSleepData: avail.hasSleepData,
+                        energySamples: energySamples,
+                        chargedPct: chargedPct,
+                        drainedPct: drainedPct,
+                        confirmedNaps: confirmedNaps,
+                        workoutOverlays: workoutOverlays
+                    )
+                }
             }
+            .padding(.horizontal, 16)
             .padding(.bottom, 150)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .sheet(isPresented: $showShareSheet) {
             ShareSummaryCardSheet(store: store, kind: .energy, onClose: { showShareSheet = false })
         }
@@ -662,32 +528,350 @@ struct EnergiaScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func energyHeroGrid(
+        hasData: Bool,
+        energyPercent: Int,
+        batteryFillColor: Color,
+        chargedPct: Int?,
+        drainedPct: Int?
+    ) -> some View {
+        let clampedFrac = hasData ? min(max(Double(energyPercent) / 100.0, 0.04), 1.0) : 0.0
+
+        HStack(alignment: .top, spacing: 12) {
+            // Left: Batería actual Card
+            AiSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center) {
+                        Text("Batería actual")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.medium)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        Spacer()
+                        Image(systemName: "bolt")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(batteryFillColor)
+                    }
+
+                    Spacer(minLength: 14)
+
+                    Text(hasData ? "\(energyPercent)%" : "--")
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(hasData ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
+                    Spacer(minLength: 18)
+
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(AiRedesignPalette.trackFill)
+                                .frame(height: 10)
+                            if hasData {
+                                Capsule()
+                                    .fill(batteryFillColor)
+                                    .frame(width: max(12, w * CGFloat(clampedFrac)), height: 10)
+                            }
+                        }
+                    }
+                    .frame(height: 10)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 144, alignment: .leading)
+            }
+
+            // Right: Cargado + Gastado Stacked Cards
+            VStack(spacing: 12) {
+                AiSurfaceCard(cornerRadius: 20) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Cargado")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text(chargedPct.map { "+\($0)%" } ?? "--")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(chargedPct != nil ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(AiRedesignPalette.emeraldPillBg))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .frame(maxWidth: .infinity, minHeight: 66)
+                }
+
+                AiSurfaceCard(cornerRadius: 20) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Gastado")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text(drainedPct.map { "-\($0)%" } ?? "--")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(drainedPct != nil ? DetailSemanticColors.hrCoral : AiRedesignPalette.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.coralPillFg)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(AiRedesignPalette.coralPillBg))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .frame(maxWidth: .infinity, minHeight: 66)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func energyTimelineCard(
+        samples: [TimedBiometricPoint],
+        workoutOverlays: [TimelineWorkoutOverlay],
+        sensorLabel: String?,
+        startPctLabel: String?
+    ) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Nivel de energía")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text(samples.isEmpty
+                             ? "Detalle cada 5 min · Sin muestras"
+                             : "Detalle cada 5 min · \(samples.count) mediciones")
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    if let src = sensorLabel {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(src)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+                    }
+                }
+
+                Timeline24hChart(
+                    samples: samples,
+                    isEnergy: true,
+                    sleepWindowMinutes: store.sleepWindowMinutes,
+                    workoutWindows: workoutOverlays,
+                    fillArea: false
+                )
+
+                // Footer row: Sleep / Start + Workouts + Coverage
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(DetailSemanticColors.sleepBlue)
+                            .frame(width: 7.5, height: 7.5)
+                        if let startStr = startPctLabel {
+                            Text("Sueño · Inicio \(startStr)")
+                                .font(ImprovingFont.caption(11.5))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        } else {
+                            Text("Sueño (+recarga)")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+
+                    if !workoutOverlays.isEmpty {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(DetailSemanticColors.strainWarm)
+                                .frame(width: 7, height: 7)
+                            Text("Entrenos")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !samples.isEmpty {
+                        HStack(spacing: 3) {
+                            Text("Cobertura:")
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text(coverageDurationLabel(sampleCount: samples.count))
+                                .fontWeight(.semibold)
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                        }
+                        .font(ImprovingFont.caption(11.5))
+                        .monospacedDigit()
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func energyUsageSection(
+        hasSleepData: Bool,
+        energySamples: [TimedBiometricPoint],
+        chargedPct: Int?,
+        drainedPct: Int?,
+        confirmedNaps: [NapSessionRecord],
+        workoutOverlays: [TimelineWorkoutOverlay]
+    ) -> some View {
+        let totalWorkoutDrain = workoutOverlays.reduce(0) { acc, ov in
+            acc + abs(min(ov.energyDeltaPct ?? 0, 0))
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Uso de energía")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                Spacer()
+                if totalWorkoutDrain > 0, let totDrain = drainedPct, totDrain >= totalWorkoutDrain {
+                    let baseDrain = max(totDrain - totalWorkoutDrain, 0)
+                    Text("Entrenos −\(totalWorkoutDrain)% · Día −\(baseDrain)%")
+                        .font(ImprovingFont.caption(11.5))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                }
+            }
+            .padding(.top, 4)
+
+            if hasSleepData {
+                let sleepChargePct: Int? = {
+                    guard let sw = store.sleepWindowMinutes, energySamples.count >= 2 else { return chargedPct }
+                    let inSleep = energySamples.filter { $0.minuteOfDay >= max(sw.lowerBound - 15, 0) && $0.minuteOfDay <= min(sw.upperBound + 15, 1439) }
+                    guard inSleep.count >= 2 else { return chargedPct }
+                    let gain = zip(inSleep, inSleep.dropFirst()).reduce(0.0) { acc, pair in
+                        acc + max(pair.1.value - pair.0.value, 0.0)
+                    }
+                    let rounded = Int(gain.rounded())
+                    return rounded > 0 ? rounded : chargedPct
+                }()
+                Button(action: onOpenSleepSession) {
+                    AiSurfaceCard(cornerRadius: 20) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "moon.stars.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(AiRedesignPalette.bluePillBg))
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let s = store.currentDaySummary?.sleepSession?.startTimeLabel,
+                                   let e = store.currentDaySummary?.sleepSession?.endTimeLabel {
+                                    Text("\(s) – \(e)")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                }
+                                Text("Sueño principal")
+                                    .font(ImprovingFont.cardTitle(15))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text("\(store.displaySleepPercent)% · \(store.sleepDurationText)")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+                            Spacer()
+                            if let c = sleepChargePct {
+                                Text("+\(c)%")
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(DetailSemanticColors.recoveryGreen)
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            ForEach(confirmedNaps) { nap in
+                AiSurfaceCard(cornerRadius: 20) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "powersleep")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(AiRedesignPalette.emeraldPillBg))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(nap.timeRangeLabel())
+                                .font(ImprovingFont.caption(11.5))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                            Text("Siesta · \(nap.durationMinutes) min")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("\(nap.source.displayBadge) · −\(nap.sleepCreditMinutes) min deuda")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        Spacer()
+                        Text("+\(nap.estimatedEnergyRechargePct)%")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                    }
+                    .padding(14)
+                }
+            }
+
+            ForEach(workoutOverlays) { ov in
+                workoutEnergyCard(ov)
+            }
+        }
+    }
+
     private func workoutEnergyCard(_ ov: TimelineWorkoutOverlay) -> some View {
         Button {
             onOpenWorkout?(ov.workout)
         } label: {
-            BevelCard(cornerRadius: 20) {
+            AiSurfaceCard(cornerRadius: 20) {
                 HStack(spacing: 12) {
                     Image(systemName: ov.sfSymbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(Color(hex: 0xFB923C))
-                        .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color(hex: 0xF97316).opacity(0.16)))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(AiRedesignPalette.amberPillBg))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ov.timeRange)
-                            .font(ImprovingFont.caption(12))
+                            .font(ImprovingFont.caption(11.5))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                         Text(ov.title)
                             .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .lineLimit(1)
                         let hrPart = ov.workout.avgHrBpm > 0 ? " · \(ov.workout.avgHrBpm) ppm" : ""
                         let kcalPart = ov.workout.kcal > 0 ? " · \(ov.workout.kcal) kcal" : ""
                         Text("\(ov.durationMin) min · Esfuerzo \(ov.strainPct)%\(hrPart)\(kcalPart)")
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                             .lineLimit(1)
                     }
 
@@ -696,12 +880,12 @@ struct EnergiaScreen: View {
                     if let delta = ov.energyDeltaPct {
                         let absD = abs(min(delta, 0))
                         Text(absD > 0 ? "−\(absD)%" : "0%")
-                            .font(ImprovingFont.cardTitle(16))
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(absD > 0 ? BevelColors.coralHigh : BevelColors.textMuted)
+                            .foregroundColor(absD > 0 ? DetailSemanticColors.hrCoral : AiRedesignPalette.textMuted)
                     }
                 }
-                .padding(16)
+                .padding(14)
             }
         }
         .buttonStyle(.plain)

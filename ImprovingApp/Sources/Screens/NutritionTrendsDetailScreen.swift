@@ -1,9 +1,10 @@
 import SwiftUI
 
-// MARK: - Nutrition Trends Detail Screen (Exact Match to Screenshots 8–14!)
+// MARK: - Nutrition Trends Detail Screen (v1.19.0 Light & OLED Dark Redesign)
 // Supports all 3 tabs: Puntuación de nutrición | Equilibrio macro | Energía neta
 
 struct NutritionTrendsDetailScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let initialTab: NutritionTrendTab
     let onBack: () -> Void
@@ -19,12 +20,12 @@ struct NutritionTrendsDetailScreen: View {
     private struct NutritionResourceGuide: Identifiable {
         let id: String
         let icon: String
+        let shortTitle: String
         let heroTitle: String
         let heroSubtitle: String
         let cardTitle: String
         let cardDescription: String
-        let gradientA: Color
-        let gradientB: Color
+        let usesGreenAccent: Bool
         let bodyText: String
     }
 
@@ -32,23 +33,23 @@ struct NutritionTrendsDetailScreen: View {
         NutritionResourceGuide(
             id: "nut_basics",
             icon: "fork.knife",
+            shortTitle: "Puntuación",
             heroTitle: "Puntuación\nnutricional",
             heroSubtitle: "Fundamentos",
             cardTitle: "Fundamentos: Puntuación nutricional",
-            cardDescription: "Una forma sencilla y científica de entender cómo impactan tus comidas diarias.",
-            gradientA: Color(hex: 0x2A3D3F),
-            gradientB: Color(hex: 0x574834),
+            cardDescription: "Cómo impactan tus comidas en tu salud diaria.",
+            usesGreenAccent: false,
             bodyText: "La Puntuación de nutrición evalúa del 1 al 100 la calidad global de tus comidas del día ponderada por su aporte calórico. Combina la densidad de alimentos enteros (verduras, fruta, cereales integrales, legumbres, grasas saludables y omega-3) y penaliza excesos de azúcar añadido, sodio, carnes procesadas y alcohol por encima del umbral seguro."
         ),
         NutritionResourceGuide(
             id: "nut_factors",
-            icon: "leaf.fill",
-            heroTitle: "Factores de\ncalidad",
-            heroSubtitle: "11 Factores",
+            icon: "leaf",
+            shortTitle: "Calidad alimentaria",
+            heroTitle: "Calidad\nalimentaria",
+            heroSubtitle: "11 factores",
             cardTitle: "Factores de calidad alimentaria",
-            cardDescription: "Entiende los pilares que suben o bajan tu puntuación diaria de nutrición.",
-            gradientA: Color(hex: 0x2A472F),
-            gradientB: Color(hex: 0x4E2B2A),
+            cardDescription: "Pilares que construyen tu puntuación nutricional.",
+            usesGreenAccent: true,
             bodyText: "Cada comida registrada aporta puntos positivos en 6 factores protectores (cereales integrales, verdura, grasas saludables, fruta, frutos secos/legumbres y omega-3) y evalúa 5 factores límite (azúcar añadido, sodio, carne roja, carne procesada y alcohol). Mantener los factores negativos por debajo del umbral seguro maximiza tu VFC y recuperación nocturna."
         )
     ]
@@ -124,7 +125,22 @@ struct NutritionTrendsDetailScreen: View {
         AppFormatters.dMMMyyyy.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
     }
 
+    private func scoreBadgePalette(score: Int?) -> (label: String, bg: Color, fg: Color) {
+        let st = store.nutritionScoreStatus(for: score)
+        guard let s = score else {
+            return (st.label.capitalized, AiRedesignPalette.neutralPillBg, AiRedesignPalette.textSecondary)
+        }
+        if s >= 78 {
+            return (st.label.capitalized, AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+        } else if s >= 55 {
+            return (st.label.capitalized, AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+        } else {
+            return (st.label.capitalized, AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let points = buildWindowPoints()
         let todayTotals = store.nutritionDayTotals(for: store.selectedDateIso)
         let todayNet = store.netEnergyKcal(for: store.selectedDateIso)
@@ -132,89 +148,114 @@ struct NutritionTrendsDetailScreen: View {
 
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Top Modal Header (X + Title)
-                    DetailSheetHeader(title: activeTab.rawValue, onBack: onBack)
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Clean Top Modal Header
+                    HStack(spacing: 12) {
+                        AiCircleIconButton(
+                            systemName: "xmark",
+                            size: 38,
+                            iconSize: 13.5,
+                            foreground: AiRedesignPalette.textPrimary,
+                            action: onBack
+                        )
+                        Spacer()
+                        Text(activeTab.rawValue)
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        Color.clear.frame(width: 38, height: 38)
+                    }
+                    .padding(.top, 6)
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        // Hero Metric Block per Active Tab
-                        heroHeader(todayTotals: todayTotals, todayNet: todayNet, totalMacroG: totalMacroG)
+                    // 2. Hero Metric Row
+                    heroHeader(todayTotals: todayTotals, todayNet: todayNet, totalMacroG: totalMacroG)
 
-                        // 3-Tab Horizontal Switcher (Exact Screenshots 10 & 13!)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(NutritionTrendTab.allCases) { tab in
-                                    let isSelected = activeTab == tab
-                                    Button {
-                                        UISelectionFeedbackGenerator().selectionChanged()
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            activeTab = tab
-                                            if !rangeOptions.contains(selectedRange) {
-                                                selectedRange = tab == .netEnergy ? "7 d" : "30 d"
-                                            }
-                                            windowPageOffset = 0
+                    // 3. 3-Tab Horizontal Switcher Pills
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(NutritionTrendTab.allCases) { tab in
+                                let isSelected = activeTab == tab
+                                Button {
+                                    AppHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        activeTab = tab
+                                        if !rangeOptions.contains(selectedRange) {
+                                            selectedRange = tab == .netEnergy ? "7 d" : "30 d"
                                         }
-                                    } label: {
-                                        Text(tab.rawValue)
-                                            .font(ImprovingFont.cardTitle(13.5))
-                                            .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
-                                            .padding(.horizontal, 16)
-                                            .padding(.vertical, 9.5)
-                                            .background(Capsule().fill(isSelected ? Color(hex: 0x6A6E7A) : BevelColors.card))
+                                        windowPageOffset = 0
                                     }
+                                } label: {
+                                    Text(tab.rawValue)
+                                        .font(.system(size: 13, weight: isSelected ? .bold : .medium, design: .rounded))
+                                        .foregroundColor(isSelected ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                        .padding(.horizontal, 15)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            Capsule()
+                                                .fill(isSelected ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                                                .shadow(color: isSelected ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(isSelected ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.9)
+                                        )
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
-
-                        // Primary Chart per Tab
-                        switch activeTab {
-                        case .score:
-                            scoreLineChart(points: points)
-                        case .macroBalance:
-                            macroStackedBarChart(points: points)
-                        case .netEnergy:
-                            netEnergyDualBarChart(points: points)
-                        }
-
-                        // Range Pagination Bar (< [7 D | 30 d | 3 M | 6 M] 📅 >)
-                        rangeControlBar
-
-                        // Tab-Specific Lower Analytics & History Tables
-                        switch activeTab {
-                        case .score:
-                            scoreTrendAnalysisSection
-                            resourcesCarouselSection
-                            educationalCard(
-                                title: "Puntuación de nutrición",
-                                paragraphs: [
-                                    "La puntuación de nutrición evalúa la calidad de tus elecciones de alimentos y su impacto en el cuerpo, en una escala de 1–100. Una puntuación más alta refleja una mayor calidad y un efecto más saludable en tu bienestar general.",
-                                    "Esta puntuación combina tus métricas de calidad de alimentos e impacto metabólico (si están disponibles). Para optimizar tu puntuación de nutrición, céntrate en comer alimentos no procesados, alimentos enteros con mínimo sodio o azúcar añadidos y comidas equilibradas que incluyan una gran variedad de nutrientes."
-                                ]
-                            )
-
-                        case .macroBalance:
-                            macroWeeklyHistorySection
-                            educationalCard(
-                                title: "Equilibrio macro",
-                                paragraphs: [
-                                    "El equilibrio macro mide la proporción de macronutrientes (proteínas, grasas y carbohidratos) en tu dieta.",
-                                    "Hacer un seguimiento de tu equilibrio macro te asegura saber que estás consumiendo la combinación adecuada de nutrientes para alcanzar tus objetivos de salud y forma física, como desarrollar la musculatura, perder peso o mantener el bienestar. Una ingesta bien equilibrada ayuda a conservar la energía, optimizar el rendimiento y promover una buena salud en general."
-                                ]
-                            )
-
-                        case .netEnergy:
-                            netEnergyTrendAnalysisSection
-                            educationalCard(
-                                title: "Energía neta",
-                                paragraphs: [
-                                    "La energía neta es el equilibrio entre la energía que quemas y la energía que consumes, y muestra si tienes superávit, déficit o equilibrio de calorías.",
-                                    "Monitorizar la energía neta te ayuda a alinear tu ingesta y actividad con tus objetivos, ya sea gestionar el peso, desarrollar la musculatura o mantener una buena salud en general."
-                                ]
-                            )
-                        }
+                        .padding(.vertical, 2)
                     }
-                    .padding(.horizontal, 16)
+
+                    // 4. Unified Chart + Range Control Surface Card
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            switch activeTab {
+                            case .score:
+                                scoreLineChart(points: points)
+                            case .macroBalance:
+                                macroStackedBarChart(points: points)
+                            case .netEnergy:
+                                netEnergyDualBarChart(points: points)
+                            }
+
+                            rangeControlBar
+                        }
+                        .padding(16)
+                    }
+
+                    // 5. Tab-Specific Analytics, Resources & Info Card
+                    switch activeTab {
+                    case .score:
+                        scoreTrendAnalysisSection
+                        resourcesGridSection
+                        educationalCard(
+                            title: "Puntuación de nutrición",
+                            paragraphs: [
+                                "Evalúa la calidad de tus elecciones de alimentos y su impacto metabólico en una escala de 1 a 100. Priorizar alimentos frescos, fibra y bajo sodio optimiza tu puntuación."
+                            ]
+                        )
+
+                    case .macroBalance:
+                        macroWeeklyHistorySection
+                        educationalCard(
+                            title: "Equilibrio macro",
+                            paragraphs: [
+                                "El equilibrio macro mide la proporción de proteínas, grasas y carbohidratos en tu alimentación diaria para sostener tu energía, masa muscular y recuperación."
+                            ]
+                        )
+
+                    case .netEnergy:
+                        netEnergyTrendAnalysisSection
+                        educationalCard(
+                            title: "Energía neta",
+                            paragraphs: [
+                                "La energía neta compara las calorías consumidas frente a tu gasto diario total (metabolismo basal + actividad), mostrando déficit, equilibrio o superávit calórico."
+                            ]
+                        )
+                    }
                 }
+                .padding(.horizontal, 16)
                 .padding(.bottom, 185)
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
@@ -229,51 +270,65 @@ struct NutritionTrendsDetailScreen: View {
                 )
             }
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .onAppear {
             activeTab = initialTab
             selectedRange = initialTab == .netEnergy ? "7 d" : "30 d"
         }
         .sheet(item: $activeResourceGuide) { guide in
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ZStack(alignment: .bottomLeading) {
-                            LinearGradient(colors: [guide.gradientA, guide.gradientB], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                .frame(height: 180)
-                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            VStack(alignment: .leading, spacing: 6) {
-                                Image(systemName: guide.icon)
-                                    .font(.system(size: 24, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Text(guide.heroTitle)
-                                    .font(ImprovingFont.displayLarge(26))
-                                    .foregroundColor(.white)
-                                Text(guide.heroSubtitle)
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(.white.opacity(0.8))
-                            }
-                            .padding(20)
-                        }
+            resourceGuideSheet(guide)
+        }
+    }
 
-                        Text(guide.bodyText)
-                            .font(ImprovingFont.body(15))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func resourceGuideSheet(_ guide: NutritionResourceGuide) -> some View {
+        let iconBg = guide.usesGreenAccent ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.bluePillBg
+        let iconFg = guide.usesGreenAccent ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.bluePillFg
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                Image(systemName: guide.icon)
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundColor(iconFg)
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(iconBg))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(guide.shortTitle)
+                                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text(guide.heroSubtitle)
+                                        .font(ImprovingFont.caption(12.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(iconFg)
+                                }
+                                Spacer()
+                            }
+
+                            Text(guide.bodyText)
+                                .font(ImprovingFont.body(14.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(18)
                     }
-                    .padding(18)
                 }
-                .background(BevelColors.canvas)
-                .navigationTitle(guide.cardTitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Cerrar") { activeResourceGuide = nil }
-                    }
+                .padding(16)
+            }
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
+            .navigationTitle(guide.cardTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") { activeResourceGuide = nil }
                 }
             }
-            .presentationDetents([.medium, .large])
         }
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: - Hero Metric Header per Tab
@@ -284,14 +339,20 @@ struct NutritionTrendsDetailScreen: View {
         todayNet: (net: Int, consumed: Int, burned: Int),
         totalMacroG: Int
     ) -> some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
                 switch activeTab {
                 case .score:
-                    Text(todayTotals.score.map { "\($0)" } ?? "--")
-                        .font(ImprovingFont.displayLarge(34))
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textPrimary)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(todayTotals.score.map { "\($0)" } ?? "--")
+                            .font(.system(size: 36, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(todayTotals.score != nil ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                        Text("/ 100")
+                            .font(.system(size: 16, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
                 case .macroBalance:
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         if macroPercentMode {
@@ -304,71 +365,78 @@ struct NutritionTrendsDetailScreen: View {
                                 let cPct = Int((cK / totK * 100.0).rounded())
                                 let fPct = max(0, 100 - pPct - cPct)
                                 Text("\(pPct)P · \(cPct)C · \(fPct)G")
-                                    .font(ImprovingFont.sectionTitle(22))
+                                    .font(.system(size: 22, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             } else {
                                 Text("—")
-                                    .font(ImprovingFont.displayLarge(34))
-                                    .foregroundColor(BevelColors.textMuted)
+                                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
                         } else {
                             Text("\(totalMacroG)")
-                                .font(ImprovingFont.displayLarge(34))
+                                .font(.system(size: 36, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                             Text("g")
-                                .font(ImprovingFont.sectionTitle(21))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                     }
                 case .netEnergy:
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(todayNet.net > 0 ? "+\(todayNet.net)" : "\(todayNet.net)")
-                            .font(ImprovingFont.displayLarge(34))
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                         Text("kcal")
-                            .font(ImprovingFont.sectionTitle(21))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .font(.system(size: 18, weight: .medium, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                     }
                 }
                 Text(shortSelectedDateLabel)
-                    .font(ImprovingFont.body(14))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .font(ImprovingFont.caption(12.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             switch activeTab {
             case .score:
-                let st = store.nutritionScoreStatus(for: todayTotals.score)
-                Text(st.label.capitalized)
-                    .font(ImprovingFont.cardTitle(14.5))
-                    .foregroundColor(st.color)
+                let badge = scoreBadgePalette(score: todayTotals.score)
+                Text(badge.label)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(badge.fg)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(badge.bg))
             case .macroBalance:
                 Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     macroPercentMode.toggle()
                 } label: {
                     HStack(spacing: 5) {
                         Text(macroPercentMode ? "Porcentaje" : "Gramos")
-                            .font(ImprovingFont.cardTitle(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(AiRedesignPalette.card))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                 }
+                .buttonStyle(.plain)
             case .netEnergy:
                 let eq = netEnergyBalanceLabel(todayNet.net)
                 Text(eq.label)
-                    .font(ImprovingFont.cardTitle(15))
-                    .foregroundColor(eq.color)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(eq.pillFg)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(eq.pillBg))
             }
         }
     }
@@ -378,30 +446,31 @@ struct NutritionTrendsDetailScreen: View {
     private func scoreLineChart(points: [DayNutritionPoint]) -> some View {
         let scoreVals = points.map { $0.score.map { Double($0) } }
         let xTicks = xAxisLabels(from: points)
+        let lineAccent = AiRedesignPalette.primaryAccent
 
         return VStack(spacing: 8) {
             ZStack {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Canvas { ctx, sz in
                         let w = sz.width
                         let h = sz.height
-                        let gridYs: [CGFloat] = [0.1, 0.4, 0.7, 0.96]
+                        let gridYs: [CGFloat] = [0.08, 0.38, 0.68, 0.96]
                         for gy in gridYs {
                             var line = Path()
                             line.move(to: CGPoint(x: 0, y: h * gy))
                             line.addLine(to: CGPoint(x: w, y: h * gy))
-                            ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
+                            ctx.stroke(line, with: .color(AiRedesignPalette.divider), lineWidth: 0.9)
                         }
 
                         var path = Path()
                         var started = false
                         var lastPt: CGPoint? = nil
-                        let stepX = w / CGFloat(max(scoreVals.count - 1, 1))
+                        let stepX = (w - 10) / CGFloat(max(scoreVals.count - 1, 1))
                         for (i, optV) in scoreVals.enumerated() {
                             guard let v = optV else { continue }
-                            let x = CGFloat(i) * stepX
+                            let x = 5 + CGFloat(i) * stepX
                             let norm = min(max(v / 100.0, 0.0), 1.0)
-                            let y = h * 0.96 - CGFloat(norm) * (h * 0.86)
+                            let y = h * 0.96 - CGFloat(norm) * (h * 0.88)
                             let pt = CGPoint(x: x, y: y)
                             if !started {
                                 path.move(to: pt)
@@ -412,47 +481,50 @@ struct NutritionTrendsDetailScreen: View {
                             lastPt = pt
                         }
                         if started {
-                            ctx.stroke(path, with: .color(NutritionPalette.scoreLavender), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                            ctx.stroke(path, with: .color(lineAccent), style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
                         }
                         if let lp = lastPt {
-                            ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 9, y: lp.y - 9, width: 18, height: 18)), with: .color(NutritionPalette.scoreLavender.opacity(0.28)))
-                            ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 4.5, y: lp.y - 4.5, width: 9, height: 9)), with: .color(.white))
-                            ctx.stroke(Path(ellipseIn: CGRect(x: lp.x - 4.5, y: lp.y - 4.5, width: 9, height: 9)), with: .color(NutritionPalette.scoreLavender), lineWidth: 2.2)
+                            ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 8, y: lp.y - 8, width: 16, height: 16)), with: .color(lineAccent.opacity(0.22)))
+                            ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 4.5, y: lp.y - 4.5, width: 9, height: 9)), with: .color(lineAccent))
                         }
                     }
 
-                    VStack {
-                        Text("100").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
+                    VStack(alignment: .trailing) {
+                        Text("100")
                         Spacer()
-                        Text("67").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
+                        Text("67")
                         Spacer()
-                        Text("33").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
+                        Text("33")
                         Spacer()
-                        Text("0").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
+                        Text("0").opacity(0.001)
                     }
-                    .frame(width: 28)
+                    .font(ImprovingFont.caption(10.5))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textMuted)
+                    .frame(width: 26)
                 }
-                .frame(height: 195)
+                .frame(height: 174)
 
                 if scoreVals.compactMap({ $0 }).isEmpty {
                     Text("Registra comidas para ver tu curva de puntuación")
-                        .font(ImprovingFont.caption(13))
-                        .foregroundColor(BevelColors.textMuted)
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textMuted)
                 }
             }
 
             HStack {
                 ForEach(Array(xTicks.enumerated()), id: \.offset) { idx, lbl in
-                    Text(lbl).font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textMuted)
+                    Text(lbl)
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(idx == xTicks.count - 1 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                     if idx < xTicks.count - 1 { Spacer() }
                 }
             }
-            .padding(.trailing, 32)
+            .padding(.trailing, 30)
         }
-        .padding(.top, 6)
     }
 
-    // MARK: - Chart 2: Stacked Vertical Capsule Macro Bars (Exact Screenshot 10!)
+    // MARK: - Chart 2: Stacked Vertical Capsule Macro Bars
 
     private func macroStackedBarChart(points: [DayNutritionPoint]) -> some View {
         let maxG = max(450.0, ceil((points.map(\.totalMacroG).max() ?? 0) / 150.0) * 150.0)
@@ -463,7 +535,7 @@ struct NutritionTrendsDetailScreen: View {
         let xTicks = xAxisLabels(from: points)
 
         return VStack(spacing: 8) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Canvas { ctx, sz in
                     let w = sz.width
                     let h = sz.height
@@ -471,7 +543,7 @@ struct NutritionTrendsDetailScreen: View {
                         var line = Path()
                         line.move(to: CGPoint(x: 0, y: h * frac))
                         line.addLine(to: CGPoint(x: w, y: h * frac))
-                        ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
+                        ctx.stroke(line, with: .color(AiRedesignPalette.divider), lineWidth: 0.9)
                     }
 
                     let count = max(points.count, 1)
@@ -504,9 +576,9 @@ struct NutritionTrendsDetailScreen: View {
 
                         var curBottom = h * 0.98
                         let segments: [(CGFloat, Color)] = [
-                            (fH, NutritionPalette.fatBlue),
-                            (cH, NutritionPalette.carbsAmber),
-                            (pH, NutritionPalette.proteinPink)
+                            (fH, DetailSemanticColors.sleepBlue),
+                            (cH, DetailSemanticColors.strainWarm),
+                            (pH, DetailSemanticColors.hrCoral)
                         ]
                         for (segH, col) in segments where segH > 0.8 {
                             let rect = CGRect(x: cx - barW / 2, y: curBottom - segH, width: barW, height: max(segH - 1.0, 1.5))
@@ -516,28 +588,29 @@ struct NutritionTrendsDetailScreen: View {
                     }
                 }
 
-                VStack {
+                VStack(alignment: .trailing) {
                     ForEach(Array(yLabels.enumerated()), id: \.offset) { idx, lbl in
-                        Text(lbl).font(ImprovingFont.caption(11)).monospacedDigit().foregroundColor(BevelColors.textMuted)
+                        Text(lbl).font(ImprovingFont.caption(10.5)).monospacedDigit().foregroundColor(AiRedesignPalette.textMuted)
                         if idx < yLabels.count - 1 { Spacer() }
                     }
                 }
                 .frame(width: 34)
             }
-            .frame(height: 205)
+            .frame(height: 178)
 
             HStack {
                 ForEach(Array(xTicks.enumerated()), id: \.offset) { idx, lbl in
-                    Text(lbl).font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textMuted)
+                    Text(lbl)
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(idx == xTicks.count - 1 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                     if idx < xTicks.count - 1 { Spacer() }
                 }
             }
             .padding(.trailing, 38)
         }
-        .padding(.top, 6)
     }
 
-    // MARK: - Chart 3: Grouped Dual-Bar Net Energy Chart (Exact Screenshot 13!)
+    // MARK: - Chart 3: Grouped Dual-Bar Net Energy Chart
 
     private func netEnergyDualBarChart(points: [DayNutritionPoint]) -> some View {
         let maxK = max(2540.0, ceil(Double(points.map { max($0.consumedKcal, $0.burnedKcal) }.max() ?? 2000) / 300.0) * 300.0)
@@ -551,7 +624,7 @@ struct NutritionTrendsDetailScreen: View {
         let yLabels = [formatK(maxK), formatK(maxK * 2 / 3), formatK(maxK / 3), "0"]
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Canvas { ctx, sz in
                     let w = sz.width
                     let h = sz.height
@@ -559,7 +632,7 @@ struct NutritionTrendsDetailScreen: View {
                         var line = Path()
                         line.move(to: CGPoint(x: 0, y: h * frac))
                         line.addLine(to: CGPoint(x: w, y: h * frac))
-                        ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
+                        ctx.stroke(line, with: .color(AiRedesignPalette.divider), lineWidth: 0.9)
                     }
 
                     let count = max(points.count, 1)
@@ -574,32 +647,32 @@ struct NutritionTrendsDetailScreen: View {
                         if pt.consumedKcal > 0 {
                             let ch = min(chartH, CGFloat(Double(pt.consumedKcal) / maxK) * chartH)
                             let r = CGRect(x: cx - singleBarW - gap / 2, y: baseY - ch, width: singleBarW, height: max(ch, 3))
-                            ctx.fill(Path(roundedRect: r, cornerRadius: singleBarW / 2), with: .color(NutritionPalette.consumedBlue))
+                            ctx.fill(Path(roundedRect: r, cornerRadius: singleBarW / 2), with: .color(DetailSemanticColors.sleepBlue))
                         }
                         if pt.burnedKcal > 0 {
                             let bh = min(chartH, CGFloat(Double(pt.burnedKcal) / maxK) * chartH)
                             let r = CGRect(x: cx + gap / 2, y: baseY - bh, width: singleBarW, height: max(bh, 3))
-                            ctx.fill(Path(roundedRect: r, cornerRadius: singleBarW / 2), with: .color(NutritionPalette.burnedOrange))
+                            ctx.fill(Path(roundedRect: r, cornerRadius: singleBarW / 2), with: .color(DetailSemanticColors.strainWarm))
                         }
                     }
                 }
 
-                VStack {
+                VStack(alignment: .trailing) {
                     ForEach(Array(yLabels.enumerated()), id: \.offset) { idx, lbl in
-                        Text(lbl).font(ImprovingFont.caption(11)).monospacedDigit().foregroundColor(BevelColors.textMuted)
+                        Text(lbl).font(ImprovingFont.caption(10.5)).monospacedDigit().foregroundColor(AiRedesignPalette.textMuted)
                         if idx < yLabels.count - 1 { Spacer() }
                     }
                 }
                 .frame(width: 40)
             }
-            .frame(height: 205)
+            .frame(height: 178)
 
             if spanDays == 7 {
                 HStack {
                     ForEach(points) { pt in
                         Text(pt.weekdayInitial)
-                            .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -608,7 +681,9 @@ struct NutritionTrendsDetailScreen: View {
                 let xTicks = xAxisLabels(from: points)
                 HStack {
                     ForEach(Array(xTicks.enumerated()), id: \.offset) { idx, lbl in
-                        Text(lbl).font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textMuted)
+                        Text(lbl)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(idx == xTicks.count - 1 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                         if idx < xTicks.count - 1 { Spacer() }
                     }
                 }
@@ -617,54 +692,66 @@ struct NutritionTrendsDetailScreen: View {
 
             HStack(spacing: 16) {
                 HStack(spacing: 6) {
-                    Circle().fill(NutritionPalette.consumedBlue).frame(width: 8, height: 8)
-                    Text("Consumidas").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textSecondary)
+                    Circle().fill(DetailSemanticColors.sleepBlue).frame(width: 7.5, height: 7.5)
+                    Text("Consumidas").font(ImprovingFont.caption(12)).foregroundColor(AiRedesignPalette.textSecondary)
                 }
                 HStack(spacing: 6) {
-                    Circle().fill(NutritionPalette.burnedOrange).frame(width: 8, height: 8)
-                    Text("Quemadas").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textSecondary)
+                    Circle().fill(DetailSemanticColors.strainWarm).frame(width: 7.5, height: 7.5)
+                    Text("Quemadas").font(ImprovingFont.caption(12)).foregroundColor(AiRedesignPalette.textSecondary)
                 }
             }
         }
-        .padding(.top, 6)
     }
 
-    // MARK: - Range Control Bar (< [7 D | 30 d | 3 M | 6 M] 📅 >)
+    // MARK: - Embedded Range Control Bar (< [7d | 30d | 3M | 6M | 1A] 📅 >)
 
     private var rangeControlBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 guard windowPageOffset < 24 else { return }
-                UISelectionFeedbackGenerator().selectionChanged()
+                AppHaptics.selection()
                 windowPageOffset += 1
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(windowPageOffset < 24 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(windowPageOffset < 24 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(windowPageOffset >= 24)
 
             HStack(spacing: 2) {
                 ForEach(rangeOptions, id: \.self) { opt in
                     let active = selectedRange == opt
+                    let compactLabel = opt.replacingOccurrences(of: " ", with: "")
                     Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        AppHaptics.selection()
                         selectedRange = opt
                         windowPageOffset = 0
                     } label: {
-                        Text(opt)
-                            .font(ImprovingFont.caption(12.5))
-                            .fontWeight(active ? .bold : .medium)
-                            .foregroundColor(active ? .white : BevelColors.textSecondary)
+                        Text(compactLabel)
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium, design: .rounded))
+                            .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(active ? AiRedesignPalette.card : Color.clear)
+                                    .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                            )
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(Capsule().fill(BevelColors.card))
+            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+            .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
 
             CalendarAnchorButton(
                 store: store,
@@ -674,170 +761,177 @@ struct NutritionTrendsDetailScreen: View {
                 }
             ) {
                 Image(systemName: "calendar")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(BevelColors.textPrimary)
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
 
             Button {
                 if windowPageOffset > 0 {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     windowPageOffset -= 1
                 }
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(windowPageOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(windowPageOffset > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
             .disabled(windowPageOffset == 0)
         }
     }
 
-    // MARK: - Lower Section 1: Score Trend Analysis Table + Recursos (Screenshots 8 & 9)
+    // MARK: - Lower Section 1: Score Trend Analysis Table + 2-Column Resources
 
     private var scoreTrendAnalysisSection: some View {
         let periods = [3, 7, 14, 30, 90]
-        return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Análisis de tendencias")
-                    .font(ImprovingFont.sectionTitle(18))
-                    .foregroundColor(BevelColors.textPrimary)
-                Text("Último dato el \(shortSelectedDateLabel)")
-                    .font(ImprovingFont.caption(13))
-                    .foregroundColor(BevelColors.textMuted)
-            }
-            .padding(.top, 4)
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Análisis de tendencias")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Último dato el \(shortSelectedDateLabel)")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    avgTotalTogglePill
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
 
-            BevelCard(cornerRadius: 20) {
-                VStack(spacing: 0) {
+                HStack {
+                    Text("Período").frame(width: 82, alignment: .leading)
+                    Text("Variación")
+                    Spacer()
+                    Text("Tendencia").frame(width: 88, alignment: .trailing)
+                }
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+
+                Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+
+                ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
+                    let series = trailingScores(days: pDays)
+                    let distinctLogged = distinctLoggedScoreDays(days: pDays)
+                    let valid = series.compactMap { $0 }
+                    let delta: Int? = {
+                        guard distinctLogged >= 2, valid.count >= 2, let first = valid.first, let last = valid.last else { return nil }
+                        return Int((last - first).rounded())
+                    }()
+
                     HStack {
-                        Text("Período").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted).frame(width: 82, alignment: .leading)
-                        Text("Variación").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted)
+                        Text("\(pDays) días")
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 82, alignment: .leading)
+
+                        if let d = delta {
+                            let col: Color = d == 0
+                                ? AiRedesignPalette.textSecondary
+                                : (d > 0 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
+                            Text(d > 0 ? "+\(d)" : "\(d)")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(col)
+                        } else {
+                            Text("—")
+                                .font(ImprovingFont.body(14))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                        }
+
                         Spacer()
-                        Text("Tendencia").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted).frame(width: 90, alignment: .trailing)
+
+                        if delta != nil {
+                            let lineCol: Color = (delta ?? 0) >= 0 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral
+                            TrendSparklineWithBand(
+                                optionalPoints: series,
+                                lineColor: lineCol,
+                                fillUnder: false
+                            )
+                            .frame(width: 82, height: 22)
+                        } else {
+                            Capsule()
+                                .fill(AiRedesignPalette.divider)
+                                .frame(width: 72, height: 2)
+                        }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 12)
 
-                    ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
-                        let series = trailingScores(days: pDays)
-                        let distinctLogged = distinctLoggedScoreDays(days: pDays)
-                        let valid = series.compactMap { $0 }
-                        let delta: Int? = {
-                            guard distinctLogged >= 2, valid.count >= 2, let first = valid.first, let last = valid.last else { return nil }
-                            return Int((last - first).rounded())
-                        }()
-
-                        HStack {
-                            Text("\(pDays) día(s)")
-                                .font(ImprovingFont.body(14.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .frame(width: 82, alignment: .leading)
-
-                            if let d = delta {
-                                let isPos = d >= 0
-                                let col = d == 0 ? BevelColors.textMuted : (isPos ? BevelColors.greenPrimary : NutritionPalette.burnedOrange)
-                                HStack(spacing: 6) {
-                                    Image(systemName: isPos ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                                        .font(.system(size: 16))
-                                        .foregroundColor(col)
-                                    Text(d > 0 ? "+\(d)" : "\(d)")
-                                        .font(ImprovingFont.cardTitle(15))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
-                                }
-                            } else {
-                                Text("—")
-                                    .font(ImprovingFont.body(15))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-
-                            Spacer()
-
-                            if delta != nil {
-                                let isPos = (delta ?? 0) >= 0
-                                TrendSparklineWithBand(
-                                    optionalPoints: series,
-                                    lineColor: isPos ? BevelColors.greenPrimary : NutritionPalette.burnedOrange,
-                                    fillUnder: true
-                                )
-                                .frame(width: 90, height: 22)
-                            } else {
-                                Capsule()
-                                    .fill(BevelColors.divider)
-                                    .frame(width: 86, height: 2)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-
-                        if idx < periods.count - 1 {
-                            Divider().background(BevelColors.divider).padding(.horizontal, 16)
-                        }
+                    if idx < periods.count - 1 {
+                        Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
                     }
                 }
             }
-
-            Text("Basado en las medias móviles de 7 días durante el período seleccionado.")
-                .font(ImprovingFont.caption(12))
-                .foregroundColor(BevelColors.textMuted)
+            .padding(.bottom, 6)
         }
     }
 
-    private var resourcesCarouselSection: some View {
+    private var resourcesGridSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Recursos")
-                .font(ImprovingFont.sectionTitle(18))
-                .foregroundColor(BevelColors.textPrimary)
-                .padding(.top, 6)
+                .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .padding(.top, 2)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(resourceGuides) { g in
-                        Button { activeResourceGuide = g } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(resourceGuides) { g in
+                    let iconBg = g.usesGreenAccent ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.bluePillBg
+                    let iconFg = g.usesGreenAccent ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.bluePillFg
+
+                    Button {
+                        AppHaptics.selection()
+                        activeResourceGuide = g
+                    } label: {
+                        AiSurfaceCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 8) {
-                                ZStack {
-                                    LinearGradient(colors: [g.gradientA, g.gradientB], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                    VStack(spacing: 5) {
-                                        Image(systemName: g.icon)
-                                            .font(.system(size: 20, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.88))
-                                        Text(g.heroTitle)
-                                            .font(.system(size: 19, weight: .bold, design: .rounded))
-                                            .foregroundColor(.white)
-                                            .multilineTextAlignment(.center)
-                                        Text(g.heroSubtitle)
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(.white.opacity(0.75))
-                                    }
-                                    .padding(12)
-                                }
-                                .frame(width: 220, height: 118)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                Image(systemName: g.icon)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(iconFg)
+                                    .frame(width: 34, height: 34)
+                                    .background(Circle().fill(iconBg))
 
-                                Text(g.cardTitle)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(g.shortTitle)
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                    Text(g.heroSubtitle)
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(iconFg)
+                                }
 
                                 Text(g.cardDescription)
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(2)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineLimit(3)
                                     .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .frame(width: 220, alignment: .leading)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, minHeight: 148, alignment: .topLeading)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
-    // MARK: - Lower Section 2: Weekly Macro History Grouped by Month (Exact Screenshots 10–12!)
+    // MARK: - Lower Section 2: Weekly Macro History Grouped by Month
 
     private struct MacroWeekRow: Identifiable {
         let id: String
@@ -866,149 +960,152 @@ struct NutritionTrendsDetailScreen: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Historial de equilibrio macro")
-                        .font(ImprovingFont.sectionTitle(18))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text(rangeSubtitle)
-                        .font(ImprovingFont.caption(13))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
                 Spacer()
                 avgTotalTogglePill
             }
-            .padding(.top, 6)
+            .padding(.top, 2)
 
             ForEach(groups) { group in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(group.monthTitle)
-                        .font(ImprovingFont.cardTitle(15))
-                        .foregroundColor(BevelColors.textPrimary)
-
-                    BevelCard(cornerRadius: 18) {
-                        VStack(spacing: 0) {
-                            HStack {
-                                Text("Semana").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted).frame(width: 78, alignment: .leading)
-                                Text("Grasas").font(ImprovingFont.caption(12.5)).fontWeight(.semibold).foregroundColor(NutritionPalette.fatBlue).frame(maxWidth: .infinity, alignment: .leading)
-                                Text("Carbos").font(ImprovingFont.caption(12.5)).fontWeight(.semibold).foregroundColor(NutritionPalette.carbsAmber).frame(maxWidth: .infinity, alignment: .leading)
-                                Text("Proteína").font(ImprovingFont.caption(12.5)).fontWeight(.semibold).foregroundColor(NutritionPalette.proteinPink).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.top, 13)
+                AiSurfaceCard(cornerRadius: 20) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(group.monthTitle)
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 14)
                             .padding(.bottom, 8)
 
-                            ForEach(Array(group.weeks.enumerated()), id: \.element.id) { idx, row in
-                                HStack {
-                                    Text(row.weekLabel)
-                                        .font(ImprovingFont.body(14))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .frame(width: 78, alignment: .leading)
-                                    Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.fat))
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.carbs))
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.protein))
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
+                        HStack {
+                            Text("Semana").font(ImprovingFont.caption(11.5)).foregroundColor(AiRedesignPalette.textMuted).frame(width: 78, alignment: .leading)
+                            Text("Grasas").font(ImprovingFont.caption(11.5)).fontWeight(.semibold).foregroundColor(DetailSemanticColors.sleepBlue).frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Carbos").font(ImprovingFont.caption(11.5)).fontWeight(.semibold).foregroundColor(DetailSemanticColors.strainWarm).frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Proteína").font(ImprovingFont.caption(11.5)).fontWeight(.semibold).foregroundColor(DetailSemanticColors.hrCoral).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
 
-                                if idx < group.weeks.count - 1 {
-                                    Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                                }
+                        Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+
+                        ForEach(Array(group.weeks.enumerated()), id: \.element.id) { idx, row in
+                            HStack {
+                                Text(row.weekLabel)
+                                    .font(ImprovingFont.body(13.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .frame(width: 78, alignment: .leading)
+                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.fat))
+                                    .font(ImprovingFont.cardTitle(14))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.carbs))
+                                    .font(ImprovingFont.cardTitle(14))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.protein))
+                                    .font(ImprovingFont.cardTitle(14))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+
+                            if idx < group.weeks.count - 1 {
+                                Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
                             }
                         }
                     }
+                    .padding(.bottom, 4)
                 }
             }
         }
     }
 
-    // MARK: - Lower Section 3: Net Energy Trend Analysis Table (Exact Screenshots 13 & 14!)
+    // MARK: - Lower Section 3: Net Energy Trend Analysis Table
 
     private var netEnergyTrendAnalysisSection: some View {
         let periods = [3, 7, 14, 30, 90]
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Análisis de tendencias")
-                        .font(ImprovingFont.sectionTitle(18))
-                        .foregroundColor(BevelColors.textPrimary)
-                    Text("Último dato el \(shortSelectedDateLabel)")
-                        .font(ImprovingFont.caption(13))
-                        .foregroundColor(BevelColors.textMuted)
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Análisis de tendencias")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Último dato el \(shortSelectedDateLabel)")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    avgTotalTogglePill
                 }
-                Spacer()
-                avgTotalTogglePill
-            }
-            .padding(.top, 6)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
 
-            BevelCard(cornerRadius: 20) {
-                VStack(spacing: 0) {
+                HStack {
+                    Text("Período").frame(width: 82, alignment: .leading)
+                    Text("Energía neta")
+                    Spacer()
+                    Text("Equilibrio")
+                }
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+
+                Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
+
+                ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
+                    let optVal = aggregateNetEnergy(days: pDays, total: showTotalInsteadOfAvg)
+
                     HStack {
-                        Text("Período").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted).frame(width: 82, alignment: .leading)
-                        Text("Energía neta").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted)
-                        Spacer()
-                        Text("Equilibrio").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted)
+                        Text("\(pDays) días")
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 82, alignment: .leading)
+
+                        if let val = optVal {
+                            let eq = netEnergyBalanceLabel(val)
+                            Text(val > 0 ? "+\(val) kcal" : "\(val) kcal")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+
+                            Spacer()
+
+                            Text(eq.label)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundColor(eq.pillFg)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(eq.pillBg))
+                        } else {
+                            Text("—")
+                                .font(ImprovingFont.cardTitle(14))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                            Spacer()
+                            Text("Sin registro")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                        }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 12)
 
-                    ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
-                        let optVal = aggregateNetEnergy(days: pDays, total: showTotalInsteadOfAvg)
-
-                        HStack {
-                            Text("\(pDays) día(s)")
-                                .font(ImprovingFont.body(14.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .frame(width: 82, alignment: .leading)
-
-                            if let val = optVal {
-                                let eq = netEnergyBalanceLabel(val)
-                                Text(val > 0 ? "+\(val) kcal" : "\(val) kcal")
-                                    .font(ImprovingFont.cardTitle(15))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
-
-                                Spacer()
-
-                                HStack(spacing: 6) {
-                                    Image(systemName: eq.icon)
-                                        .font(.system(size: 15))
-                                        .foregroundColor(eq.color)
-                                    Text(eq.label)
-                                        .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                }
-                            } else {
-                                Text("—")
-                                    .font(ImprovingFont.cardTitle(15))
-                                    .foregroundColor(BevelColors.textMuted)
-
-                                Spacer()
-
-                                Text("Sin registro")
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-
-                        if idx < periods.count - 1 {
-                            Divider().background(BevelColors.divider).padding(.horizontal, 16)
-                        }
+                    if idx < periods.count - 1 {
+                        Divider().background(AiRedesignPalette.divider).padding(.horizontal, 16)
                     }
                 }
             }
+            .padding(.bottom, 6)
         }
     }
 
@@ -1016,46 +1113,61 @@ struct NutritionTrendsDetailScreen: View {
 
     private var avgTotalTogglePill: some View {
         HStack(spacing: 2) {
-            Button { showTotalInsteadOfAvg = false } label: {
+            Button {
+                AppHaptics.selection()
+                showTotalInsteadOfAvg = false
+            } label: {
                 Text("Prom.")
-                    .font(ImprovingFont.caption(12))
-                    .fontWeight(.semibold)
-                    .foregroundColor(!showTotalInsteadOfAvg ? .white : BevelColors.textSecondary)
+                    .font(.system(size: 11.5, weight: !showTotalInsteadOfAvg ? .bold : .medium, design: .rounded))
+                    .foregroundColor(!showTotalInsteadOfAvg ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(!showTotalInsteadOfAvg ? Color(hex: 0x6A6E7A) : .clear))
+                    .padding(.vertical, 5.5)
+                    .background(Capsule().fill(!showTotalInsteadOfAvg ? AiRedesignPalette.card : .clear))
+                    .overlay(Capsule().strokeBorder(!showTotalInsteadOfAvg ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
             }
-            Button { showTotalInsteadOfAvg = true } label: {
+            .buttonStyle(.plain)
+
+            Button {
+                AppHaptics.selection()
+                showTotalInsteadOfAvg = true
+            } label: {
                 Text("Total")
-                    .font(ImprovingFont.caption(12))
-                    .fontWeight(.semibold)
-                    .foregroundColor(showTotalInsteadOfAvg ? .white : BevelColors.textSecondary)
+                    .font(.system(size: 11.5, weight: showTotalInsteadOfAvg ? .bold : .medium, design: .rounded))
+                    .foregroundColor(showTotalInsteadOfAvg ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(showTotalInsteadOfAvg ? Color(hex: 0x6A6E7A) : .clear))
+                    .padding(.vertical, 5.5)
+                    .background(Capsule().fill(showTotalInsteadOfAvg ? AiRedesignPalette.card : .clear))
+                    .overlay(Capsule().strokeBorder(showTotalInsteadOfAvg ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
             }
+            .buttonStyle(.plain)
         }
         .padding(3)
-        .background(Capsule().fill(BevelColors.card))
+        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
     }
 
     private func educationalCard(title: String, paragraphs: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "info.circle").font(.system(size: 14)).foregroundColor(BevelColors.textSecondary)
-                Text(title).font(ImprovingFont.cardTitle(14.5)).foregroundColor(BevelColors.textSecondary)
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    Text(title)
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                }
+                ForEach(paragraphs, id: \.self) { p in
+                    Text(p)
+                        .font(ImprovingFont.body(13))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .lineSpacing(2.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            ForEach(paragraphs, id: \.self) { p in
-                Text(p)
-                    .font(ImprovingFont.body(13.5))
-                    .foregroundColor(BevelColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 20).fill(BevelColors.card.opacity(0.65)))
-        .padding(.top, 4)
     }
 
     private func xAxisLabels(from points: [DayNutritionPoint]) -> [String] {
@@ -1106,7 +1218,6 @@ struct NutritionTrendsDetailScreen: View {
             guard let d = cal.date(byAdding: .day, value: -back, to: anchor) else { continue }
             let iso = store.isoFormatter.string(from: d)
             let dayNet = store.netEnergyKcal(for: iso)
-            // Never count unlogged food days as massive -BMR deficits!
             guard dayNet.consumed > 0 else { continue }
             sum += dayNet.net
             count += 1
@@ -1115,21 +1226,24 @@ struct NutritionTrendsDetailScreen: View {
         return total ? sum : Int((Double(sum) / Double(count)).rounded())
     }
 
-    private func netEnergyBalanceLabel(_ net: Int) -> (label: String, icon: String, color: Color) {
-        if net < -150 { return ("Déficit", "arrow.down.circle.fill", NutritionPalette.burnedOrange) }
-        if net > 150 { return ("Superávit", "arrow.up.circle.fill", NutritionPalette.consumedBlue) }
-        return ("Equilibrio", "equal.circle.fill", BevelColors.greenPrimary)
+    private func netEnergyBalanceLabel(_ net: Int) -> (label: String, icon: String, pillBg: Color, pillFg: Color) {
+        if net < -150 {
+            return ("Déficit", "arrow.down.circle.fill", AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+        }
+        if net > 150 {
+            return ("Superávit", "arrow.up.circle.fill", AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        }
+        return ("Equilibrio", "equal.circle.fill", AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
     }
 
     private func buildMonthlyWeeklyMacros(monthsBack: Int) -> [MacroMonthGroup] {
         var cal = Calendar(identifier: .gregorian)
-        cal.firstWeekday = 2 // Monday
+        cal.firstWeekday = 2
         let anchor = cal.startOfDay(for: store.selectedDate)
 
         let monthFmt = AppFormatters.shortMonthYearEs
         let weekFmt = AppFormatters.dMMM
 
-        // Collect last 12 Mondays up to current week
         let weekday = cal.component(.weekday, from: anchor)
         let daysFromMonday = (weekday + 5) % 7
         let currentMonday = cal.date(byAdding: .day, value: -daysFromMonday, to: anchor) ?? anchor
