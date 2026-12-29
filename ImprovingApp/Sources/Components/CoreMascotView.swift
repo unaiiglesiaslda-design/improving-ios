@@ -1,63 +1,145 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Shared AI Section Redesign Palette (Light & OLED Dark — Matches Home Redesign Aesthetic)
+// MARK: - Shared Smoked Crystal Liquid Glass Palette (Dark Obsidian Glass & Light Frosted Crystal)
 
 enum AiRedesignPalette {
     static var isDark: Bool { BevelColors.isDarkMode }
 
     // Surfaces
-    static var canvas: Color { isDark ? Color(hex: 0x050607) : Color(hex: 0xEAEEF0) }
-    static var card: Color { isDark ? Color(hex: 0x111316) : Color(hex: 0xF7F9FA) }
-    static var cardBorder: Color { isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
-    static var cardShadow: Color { isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.045) }
-    static var nestedTile: Color { isDark ? Color(hex: 0x181B20) : Color(hex: 0xEEF2F4) }
-    static var nestedBorder: Color { isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.05) }
-    static var trackFill: Color { isDark ? Color(hex: 0x14171C) : Color(hex: 0xE5EAEF) }
-    static var divider: Color { isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06) }
+    static var canvas: Color { isDark ? Color(hex: 0x05070A) : Color(hex: 0xE8EEF2) }
+    static var card: Color { isDark ? Color(hex: 0x0F1318) : Color(hex: 0xF8FAFC) }
+    static var glassTop: Color { isDark ? Color(hex: 0x1A2029) : Color(hex: 0xFFFFFF) }
+    static var glassMid: Color { isDark ? Color(hex: 0x10141B) : Color(hex: 0xF7FAFC) }
+    static var glassBottom: Color { isDark ? Color(hex: 0x0B0E13) : Color(hex: 0xEFF4F8) }
+    static var cardBorder: Color { isDark ? Color.white.opacity(0.12) : Color(hex: 0x7A90A4, alpha: 0.22) }
+    static var cardShadow: Color { isDark ? Color.black.opacity(0.56) : Color(hex: 0x162838, alpha: 0.085) }
+    static var nestedTile: Color { isDark ? Color(hex: 0x151B23) : Color(hex: 0xECF1F5) }
+    static var nestedBorder: Color { isDark ? Color.white.opacity(0.095) : Color(hex: 0x7A90A4, alpha: 0.16) }
+    static var trackFill: Color { isDark ? Color(hex: 0x141921) : Color(hex: 0xDFE6EC) }
+    static var divider: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.065) }
+
+    // Optical Specular Liquid Glass Gradients
+    static var glassCardGradient: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: glassTop, location: 0.0),
+                .init(color: glassMid, location: 0.36),
+                .init(color: glassBottom, location: 1.0)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    static var glassTopSheen: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: Color.white.opacity(isDark ? 0.095 : 0.78), location: 0.0),
+                .init(color: Color.white.opacity(isDark ? 0.022 : 0.20), location: 0.18),
+                .init(color: Color.clear, location: 0.42)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    static func glassRimGradient(accent: Color? = nil) -> LinearGradient {
+        if let accent {
+            return LinearGradient(
+                stops: [
+                    .init(color: Color.white.opacity(isDark ? 0.32 : 0.85), location: 0.0),
+                    .init(color: accent.opacity(isDark ? 0.52 : 0.44), location: 0.45),
+                    .init(color: accent.opacity(isDark ? 0.24 : 0.22), location: 1.0)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+        return LinearGradient(
+            stops: [
+                .init(color: isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.96), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.09) : Color(hex: 0x8BA0B3, alpha: 0.24), location: 0.42),
+                .init(color: isDark ? Color.white.opacity(0.045) : Color(hex: 0x6F869B, alpha: 0.18), location: 1.0)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    static var glassPillGradient: LinearGradient {
+        LinearGradient(
+            colors: isDark
+                ? [Color(hex: 0x1E2530), Color(hex: 0x10151C)]
+                : [Color(hex: 0xFFFFFF), Color(hex: 0xEEF3F7)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 
     // Typography
-    static var textPrimary: Color { isDark ? Color(hex: 0xF3F5F7) : Color(hex: 0x151B1E) }
-    static var textSecondary: Color { isDark ? Color(hex: 0x9199A3) : Color(hex: 0x5B666D) }
-    static var textMuted: Color { isDark ? Color(hex: 0x676F79) : Color(hex: 0x89949B) }
+    static var textPrimary: Color { isDark ? Color(hex: 0xF4F7FA) : Color(hex: 0x131B20) }
+    static var textSecondary: Color { isDark ? Color(hex: 0x95A0AC) : Color(hex: 0x57646E) }
+    static var textMuted: Color { isDark ? Color(hex: 0x687380) : Color(hex: 0x85929C) }
 
     // Semantic Accents
-    static var primaryAccent: Color { isDark ? Color(hex: 0x6BA3F4) : Color(hex: 0x3D5B7A) }
-    static var primaryAccentOnSolid: Color { isDark ? Color(hex: 0x07101C) : Color.white }
-    static var bluePillBg: Color { isDark ? Color(hex: 0x162233) : Color(hex: 0xDFE8F0) }
-    static var bluePillFg: Color { isDark ? Color(hex: 0x79AEF8) : Color(hex: 0x3D5B7A) }
+    static var primaryAccent: Color { isDark ? Color(hex: 0x6FA8FA) : Color(hex: 0x3A5B7C) }
+    static var primaryAccentOnSolid: Color { isDark ? Color(hex: 0x06101C) : Color.white }
+    static var bluePillBg: Color { isDark ? Color(hex: 0x15253B) : Color(hex: 0xDCE7F2) }
+    static var bluePillFg: Color { isDark ? Color(hex: 0x82B6FF) : Color(hex: 0x35587B) }
 
-    static var activeGreen: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x355C45) }
-    static var activeGreenOnSolid: Color { isDark ? Color(hex: 0x07160D) : Color.white }
-    static var emeraldPillBg: Color { isDark ? Color(hex: 0x142A1F) : Color(hex: 0xDDEBE2) }
-    static var emeraldPillFg: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x355C45) }
+    static var activeGreen: Color { isDark ? Color(hex: 0x58CE80) : Color(hex: 0x325E44) }
+    static var activeGreenOnSolid: Color { isDark ? Color(hex: 0x06170D) : Color.white }
+    static var emeraldPillBg: Color { isDark ? Color(hex: 0x122C20) : Color(hex: 0xD8EBDF) }
+    static var emeraldPillFg: Color { isDark ? Color(hex: 0x63D88B) : Color(hex: 0x2F6645) }
 
-    static var amberPillBg: Color { isDark ? Color(hex: 0x2F2317) : Color(hex: 0xEFE3D5) }
-    static var amberPillFg: Color { isDark ? Color(hex: 0xE5A058) : Color(hex: 0x9F642B) }
+    static var amberPillBg: Color { isDark ? Color(hex: 0x2E2216) : Color(hex: 0xF1E4D5) }
+    static var amberPillFg: Color { isDark ? Color(hex: 0xECA65E) : Color(hex: 0x9E6126) }
 
-    static var coralAccent: Color { isDark ? Color(hex: 0xDC6B6B) : Color(hex: 0xA84A4A) }
-    static var coralPillBg: Color { isDark ? Color(hex: 0x331B1C) : Color(hex: 0xF1DFDF) }
-    static var coralPillFg: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xA84A4A) }
+    static var coralAccent: Color { isDark ? Color(hex: 0xE27070) : Color(hex: 0xA84646) }
+    static var coralPillBg: Color { isDark ? Color(hex: 0x341B1D) : Color(hex: 0xF2DEDE) }
+    static var coralPillFg: Color { isDark ? Color(hex: 0xEA7E7E) : Color(hex: 0xA84646) }
 
-    static var neutralPillBg: Color { isDark ? Color(hex: 0x1E2228) : Color(hex: 0xE7ECEF) }
+    static var neutralPillBg: Color { isDark ? Color(hex: 0x1B212A) : Color(hex: 0xE5ECEF) }
 }
 
 struct AiSurfaceCard<Content: View>: View {
     var cornerRadius: CGFloat = 22
     var borderColor: Color? = nil
-    var borderWidth: CGFloat = 0.9
+    var borderWidth: CGFloat = 0.95
+    var ambientTint: Color? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let dark = AiRedesignPalette.isDark
         content()
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(AiRedesignPalette.card)
-                    .shadow(color: AiRedesignPalette.cardShadow, radius: 10, x: 0, y: 3)
+                ZStack {
+                    shape.fill(AiRedesignPalette.glassCardGradient)
+                    if let mist = ambientTint {
+                        shape.fill(
+                            RadialGradient(
+                                stops: [
+                                    .init(color: mist.opacity(dark ? 0.17 : 0.10), location: 0.0),
+                                    .init(color: mist.opacity(dark ? 0.05 : 0.025), location: 0.52),
+                                    .init(color: Color.clear, location: 1.0)
+                                ],
+                                center: .topLeading,
+                                startRadius: 6,
+                                endRadius: 210
+                            )
+                        )
+                    }
+                    shape.fill(AiRedesignPalette.glassTopSheen)
+                }
+                .shadow(color: AiRedesignPalette.cardShadow, radius: dark ? 16 : 11, x: 0, y: dark ? 6 : 4)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(borderColor ?? AiRedesignPalette.cardBorder, lineWidth: borderWidth)
+                shape.strokeBorder(
+                    AiRedesignPalette.glassRimGradient(accent: borderColor),
+                    lineWidth: borderWidth
+                )
             )
     }
 }
@@ -72,22 +154,180 @@ struct AiCircleIconButton: View {
     let action: () -> Void
 
     var body: some View {
+        let dark = AiRedesignPalette.isDark
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundColor(foreground)
                 .frame(width: size, height: size)
                 .background(
-                    Circle()
-                        .fill(fill ?? AiRedesignPalette.card)
-                        .shadow(color: AiRedesignPalette.cardShadow, radius: 6, x: 0, y: 2)
+                    ZStack {
+                        if let customFill = fill {
+                            Circle().fill(customFill)
+                        } else {
+                            Circle().fill(AiRedesignPalette.glassPillGradient)
+                        }
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(dark ? 0.16 : 0.85), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .center
+                                )
+                            )
+                    }
+                    .shadow(color: AiRedesignPalette.cardShadow, radius: dark ? 10 : 7, x: 0, y: 3)
                 )
                 .overlay(
                     Circle()
-                        .strokeBorder(border ?? AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                        .strokeBorder(
+                            AiRedesignPalette.glassRimGradient(accent: border),
+                            lineWidth: 0.95
+                        )
                 )
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Reusable Smoked Crystal / Frosted Liquid Glass capsule surface for floating pills, segmented trays & CTAs.
+struct AiLiquidGlassCapsule: View {
+    var tint: Color? = nil
+    var useLiveBlur: Bool = false
+
+    var body: some View {
+        let dark = AiRedesignPalette.isDark
+        ZStack {
+            if useLiveBlur {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                Capsule(style: .continuous)
+                    .fill(dark ? Color(hex: 0x0D1218, alpha: 0.56) : Color(hex: 0xF8FBFE, alpha: 0.60))
+            } else {
+                Capsule(style: .continuous)
+                    .fill(AiRedesignPalette.glassPillGradient)
+            }
+            if let tint {
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(dark ? 0.18 : 0.14))
+            }
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(dark ? 0.15 : 0.82), location: 0.0),
+                            .init(color: Color.clear, location: 0.50)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        }
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    AiRedesignPalette.glassRimGradient(accent: tint),
+                    lineWidth: 0.95
+                )
+        )
+        .shadow(color: AiRedesignPalette.cardShadow, radius: dark ? 12 : 8, x: 0, y: 4)
+    }
+}
+
+/// Recessed glass channel with luminous bioluminescent liquid fill & top specular reflection.
+struct AiLiquidProgressBar: View {
+    let fraction: Double
+    let tint: Color
+    var height: CGFloat = 7
+
+    var body: some View {
+        let clamped = min(max(fraction, 0.0), 1.0)
+        let dark = AiRedesignPalette.isDark
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(AiRedesignPalette.trackFill)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(dark ? 0.07 : 0.55), lineWidth: 0.6)
+                    )
+                if clamped > 0 {
+                    let fillW = max(w * CGFloat(clamped), height)
+                    ZStack(alignment: .top) {
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [tint.opacity(0.86), tint, tint.opacity(0.95)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(dark ? 0.48 : 0.55), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(height: max(height * 0.42, 1.5))
+                            .padding(.horizontal, 1.5)
+                            .padding(.top, 0.6)
+                    }
+                    .frame(width: fillW, height: height)
+                    .shadow(color: tint.opacity(dark ? 0.55 : 0.28), radius: dark ? 6 : 3, x: 0, y: 0)
+                }
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+/// Glossy 3D bioluminescent liquid-glass primary CTA pill (for key action buttons on redesigned screens).
+struct AiLiquidPrimaryPill: View {
+    let tint: Color
+
+    var body: some View {
+        let dark = AiRedesignPalette.isDark
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            tint.opacity(dark ? 0.96 : 0.92),
+                            tint,
+                            tint.opacity(dark ? 0.84 : 0.96)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(dark ? 0.34 : 0.42), location: 0.0),
+                            .init(color: Color.white.opacity(0.06), location: 0.42),
+                            .init(color: Color.clear, location: 0.65)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        }
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(dark ? 0.46 : 0.68), tint.opacity(0.35)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+        )
+        .shadow(color: tint.opacity(dark ? 0.38 : 0.24), radius: dark ? 11 : 7, x: 0, y: 4)
     }
 }
 
@@ -1480,27 +1720,27 @@ struct CoreMascotMiniBadge: View {
             )
             let capsulePath = Path(roundedRect: rect, cornerRadius: cw * 0.5)
 
-            // Smoked dark glass body (unclipped ambient halo rendered outside Canvas below!)
+            // Smoked obsidian crystal glass body
             ctx.fill(
                 capsulePath,
                 with: .linearGradient(
-                    Gradient(colors: [Color(hex: 0x1A242E), Color(hex: 0x0B1117)]),
-                    startPoint: CGPoint(x: rect.midX, y: rect.minY),
-                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)
+                    Gradient(colors: [Color(hex: 0x222D38), Color(hex: 0x0C1219), Color(hex: 0x070B0F)]),
+                    startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
                 )
             )
 
-            // Interior bioluminescent liquid fill
-            let innerRect = rect.insetBy(dx: max(1.0, cw * 0.06), dy: max(1.0, cw * 0.06))
+            // Interior bioluminescent liquid fill + internal caustic glow + bright meniscus
+            let innerRect = rect.insetBy(dx: max(1.0, cw * 0.065), dy: max(1.0, cw * 0.065))
             let innerPath = Path(roundedRect: innerRect, cornerRadius: innerRect.width * 0.5)
             ctx.drawLayer { inner in
                 inner.clip(to: innerPath)
                 let fillY = innerRect.maxY - innerRect.height * CGFloat(spec.fillFraction)
                 var wave = Path()
-                wave.move(to: CGPoint(x: innerRect.minX, y: fillY + 1.0))
+                wave.move(to: CGPoint(x: innerRect.minX, y: fillY + 0.9))
                 wave.addQuadCurve(
                     to: CGPoint(x: innerRect.midX, y: fillY),
-                    control: CGPoint(x: innerRect.minX + innerRect.width * 0.25, y: fillY - 1.5)
+                    control: CGPoint(x: innerRect.minX + innerRect.width * 0.25, y: fillY - 1.6)
                 )
                 wave.addQuadCurve(
                     to: CGPoint(x: innerRect.maxX, y: fillY - 0.8),
@@ -1513,32 +1753,80 @@ struct CoreMascotMiniBadge: View {
                 inner.fill(
                     wave,
                     with: .linearGradient(
-                        Gradient(colors: [spec.primaryLiquid, spec.secondaryLiquid]),
+                        Gradient(colors: [spec.primaryLiquid, spec.secondaryLiquid, spec.deepLiquid]),
                         startPoint: CGPoint(x: innerRect.minX, y: fillY),
                         endPoint: CGPoint(x: innerRect.maxX, y: innerRect.maxY)
                     )
                 )
+
+                // Internal luminous caustic swirl highlight
+                let causticRect = CGRect(
+                    x: innerRect.minX + innerRect.width * 0.14,
+                    y: fillY + innerRect.height * 0.08,
+                    width: innerRect.width * 0.72,
+                    height: max(innerRect.maxY - fillY, 2) * 0.55
+                )
+                inner.fill(
+                    Path(ellipseIn: causticRect),
+                    with: .radialGradient(
+                        Gradient(colors: [Color.white.opacity(0.45), spec.rimGlow.opacity(0.32), .clear]),
+                        center: CGPoint(x: causticRect.midX, y: causticRect.midY),
+                        startRadius: 0,
+                        endRadius: max(causticRect.width, causticRect.height) * 0.65
+                    )
+                )
+
+                // Bright liquid meniscus crest
+                var crest = Path()
+                crest.move(to: CGPoint(x: innerRect.minX, y: fillY + 0.9))
+                crest.addQuadCurve(
+                    to: CGPoint(x: innerRect.midX, y: fillY),
+                    control: CGPoint(x: innerRect.minX + innerRect.width * 0.25, y: fillY - 1.6)
+                )
+                crest.addQuadCurve(
+                    to: CGPoint(x: innerRect.maxX, y: fillY - 0.8),
+                    control: CGPoint(x: innerRect.minX + innerRect.width * 0.75, y: fillY + 1.5)
+                )
+                inner.stroke(crest, with: .color(Color.white.opacity(0.65)), lineWidth: max(0.7, cw * 0.045))
+
+                // Curved crystal dome specular highlight (matches CORE 3D reference!)
+                let domeRect = CGRect(
+                    x: innerRect.minX + innerRect.width * 0.14,
+                    y: innerRect.minY + innerRect.height * 0.04,
+                    width: innerRect.width * 0.72,
+                    height: innerRect.height * 0.24
+                )
+                inner.fill(
+                    Path(ellipseIn: domeRect),
+                    with: .linearGradient(
+                        Gradient(colors: [Color.white.opacity(0.38), Color.clear]),
+                        startPoint: CGPoint(x: domeRect.midX, y: domeRect.minY),
+                        endPoint: CGPoint(x: domeRect.midX, y: domeRect.maxY)
+                    )
+                )
             }
 
-            // Two luminous glowing vertical pill eyes
+            // Two luminous glowing vertical pill eyes with subtle cyan halo
             let eyeY = rect.minY + ch * 0.355
-            let eyeW = max(1.6, cw * 0.16)
-            let eyeH = max(2.6, cw * 0.27)
+            let eyeW = max(1.6, cw * 0.165)
+            let eyeH = max(2.6, cw * 0.275)
             let eyeDx = cw * 0.21
             for dx in [-eyeDx, eyeDx] {
+                let haloR = CGRect(x: rect.midX + dx - eyeW * 1.15, y: eyeY - eyeH * 0.82, width: eyeW * 2.3, height: eyeH * 1.64)
+                ctx.fill(Path(ellipseIn: haloR), with: .color(Color(hex: 0x9BE8FF).opacity(0.36)))
                 let er = CGRect(x: rect.midX + dx - eyeW * 0.5, y: eyeY - eyeH * 0.5, width: eyeW, height: eyeH)
                 ctx.fill(Path(roundedRect: er, cornerRadius: eyeW * 0.5), with: .color(.white))
             }
 
-            // Crisp rim light
+            // Crisp chromatic glass rim light
             ctx.stroke(
                 capsulePath,
                 with: .linearGradient(
-                    Gradient(colors: [Color.white.opacity(0.48), spec.rimGlow.opacity(0.88)]),
-                    startPoint: CGPoint(x: rect.midX, y: rect.minY),
-                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)
+                    Gradient(colors: [Color.white.opacity(0.62), Color.white.opacity(0.18), spec.rimGlow.opacity(0.92)]),
+                    startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
                 ),
-                lineWidth: max(0.85, cw * 0.055)
+                lineWidth: max(0.9, cw * 0.055)
             )
         }
         .frame(width: size, height: size)
@@ -1547,16 +1835,16 @@ struct CoreMascotMiniBadge: View {
                 .fill(
                     RadialGradient(
                         stops: [
-                            .init(color: spec.rimGlow.opacity(0.34), location: 0.0),
-                            .init(color: spec.secondaryLiquid.opacity(0.12), location: 0.52),
+                            .init(color: spec.rimGlow.opacity(0.42), location: 0.0),
+                            .init(color: spec.secondaryLiquid.opacity(0.16), location: 0.52),
                             .init(color: Color.clear, location: 1.0)
                         ],
                         center: .center,
                         startRadius: 0,
-                        endRadius: size * 0.72
+                        endRadius: size * 0.78
                     )
                 )
-                .frame(width: size * 1.44, height: size * 1.44)
+                .frame(width: size * 1.56, height: size * 1.56)
                 .allowsHitTesting(false)
         )
         .accessibilityHidden(true)

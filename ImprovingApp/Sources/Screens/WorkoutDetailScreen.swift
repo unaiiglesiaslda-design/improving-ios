@@ -285,9 +285,7 @@ struct WorkoutDetailScreen: View {
 
     private func floatingNavBar(w: EffortEventItem, showStickyTitle: Bool, hasRoute: Bool) -> some View {
         let onMapOverlay = hasRoute && !showStickyTitle
-        let btnFill: Color = onMapOverlay ? Color.black.opacity(0.55) : AiRedesignPalette.card
         let btnFg: Color = onMapOverlay ? .white : AiRedesignPalette.textPrimary
-        let btnBorder: Color = onMapOverlay ? Color.white.opacity(0.18) : AiRedesignPalette.cardBorder
 
         return HStack(spacing: 8) {
             Button(action: onBack) {
@@ -295,8 +293,7 @@ struct WorkoutDetailScreen: View {
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundColor(btnFg)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill(btnFill))
-                    .overlay(Circle().strokeBorder(btnBorder, lineWidth: 0.7))
+                    .background(AiLiquidGlassCapsule(tint: onMapOverlay ? Color.black : nil, useLiveBlur: true))
             }
             .buttonStyle(.plain)
 
@@ -330,8 +327,7 @@ struct WorkoutDetailScreen: View {
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
-                .background(Capsule().fill(btnFill))
-                .overlay(Capsule().strokeBorder(btnBorder, lineWidth: 0.7))
+                .background(AiLiquidGlassCapsule(tint: onMapOverlay ? Color.black : nil, useLiveBlur: true))
             }
             .buttonStyle(.plain)
 
@@ -343,8 +339,7 @@ struct WorkoutDetailScreen: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(btnFg)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill(btnFill))
-                    .overlay(Circle().strokeBorder(btnBorder, lineWidth: 0.7))
+                    .background(AiLiquidGlassCapsule(tint: onMapOverlay ? Color.black : nil, useLiveBlur: true))
             }
             .buttonStyle(.plain)
 
@@ -367,8 +362,7 @@ struct WorkoutDetailScreen: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(btnFg)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill(btnFill))
-                    .overlay(Circle().strokeBorder(btnBorder, lineWidth: 0.7))
+                    .background(AiLiquidGlassCapsule(tint: onMapOverlay ? Color.black : nil, useLiveBlur: true))
             }
         }
         .padding(.horizontal, 16)
@@ -801,15 +795,11 @@ struct WorkoutDetailScreen: View {
                                         .monospacedDigit()
                                         .foregroundColor(AiRedesignPalette.textPrimary)
                                 }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(AiRedesignPalette.trackFill).frame(height: 5.5)
-                                        Capsule()
-                                            .fill(barColor)
-                                            .frame(width: max(8, geo.size.width * CGFloat(share.sharePct) / 100.0), height: 5.5)
-                                    }
-                                }
-                                .frame(height: 6)
+                                AiLiquidProgressBar(
+                                    fraction: Double(share.sharePct) / 100.0,
+                                    tint: barColor,
+                                    height: 6
+                                )
                             }
                         }
                     }
@@ -1184,17 +1174,11 @@ struct WorkoutDetailScreen: View {
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                                     .frame(width: 24, alignment: .leading)
 
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(AiRedesignPalette.trackFill).frame(height: 6)
-                                        if spec.sec > 0 {
-                                            Capsule()
-                                                .fill(spec.color)
-                                                .frame(width: max(5, geo.size.width * CGFloat(frac)), height: 6)
-                                        }
-                                    }
-                                }
-                                .frame(height: 6)
+                                AiLiquidProgressBar(
+                                    fraction: spec.sec > 0 ? frac : 0.0,
+                                    tint: spec.color,
+                                    height: 6.5
+                                )
 
                                 Text("\(pct)% · \(formatZoneDuration(seconds: spec.sec, forceHours: forceHoursInZones))")
                                     .font(ImprovingFont.caption(12))

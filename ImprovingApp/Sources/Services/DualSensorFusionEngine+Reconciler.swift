@@ -288,6 +288,12 @@ extension DualSensorFusionEngine {
                 }
                 let isHK = (UUID(uuidString: w.id) != nil) && !(w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 let isWhoop = w.id.hasPrefix("whoop_ble_") || w.id.hasPrefix("wh_ble_wk_") || (w.sourceName?.uppercased().contains("WHOOP") ?? false)
+                // Direct Helio BLE/GDSP workouts are owned by `watchRawByDate`; never resurrect stale IDs from `existing`
+                // once `watchRaw` exists for this day (prevents duplicate shifted-timestamp auto/GDSP workouts & honors toggle-off!).
+                let isHelioDirectOwned = w.id.hasPrefix("helio_ble_wk_") || w.id.hasPrefix("helio_gdsp_wk_")
+                if watchRaw != nil && isHelioDirectOwned {
+                    return false
+                }
                 return !isHK && !isWhoop
             }
             let existingById = Dictionary(uniqueKeysWithValues: (existing?.workouts ?? []).map { ($0.id, $0) })
@@ -542,10 +548,10 @@ extension DualSensorFusionEngine {
                     }
                     mergedWks.append(m)
                 }
-                d.workouts = mergedWks.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
+                d.workouts = WatchRawDaySnapshot.deduplicateWorkouts(mergedWks)
                 d.dualSensorFusionLabel = hkDeviceLabel
             } else {
-                d.workouts = manualWorkouts
+                d.workouts = WatchRawDaySnapshot.deduplicateWorkouts(manualWorkouts)
             }
 
             // Prepare Watch intraday tuples for Stress v3 / Fusion
@@ -993,9 +999,12 @@ extension DualSensorFusionEngine {
                 d.workouts.removeAll { config.deletedWorkoutIds.contains($0.id) }
             }
             if !dayExclusions.isEmpty {
-                // Prevent auto-detected WHOOP / Helio workouts from resurrecting a deleted workout's time window
+                // Prevent auto-detected or native WHOOP / Helio workouts from resurrecting a deleted workout's time window
                 d.workouts.removeAll { wk in
-                    guard wk.id.hasPrefix("wh_ble_wk_") || wk.id.hasPrefix("whoop_ble_") || wk.id.hasPrefix("helio_ble_wk_"),
+                    guard wk.id.hasPrefix("wh_ble_wk_")
+                            || wk.id.hasPrefix("whoop_ble_")
+                            || wk.id.hasPrefix("helio_ble_wk_")
+                            || wk.id.hasPrefix("helio_gdsp_wk_"),
                           let ws = wk.startEpochSec else { return false }
                     let we = ws + Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
                     return activeExcludedSpans.contains { span in
@@ -1036,12 +1045,12 @@ extension DualSensorFusionEngine {
                     }
                 }
             }
-            d.workouts = d.workouts.map { w in
+            d.workouts = WatchRawDaySnapshot.deduplicateWorkouts(d.workouts.map { w in
                 if let prev = existingById[w.id] {
                     return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
                 }
                 return w
-            }
+            })
             d.strengthMinutes = d.workouts
                 .filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }
                 .reduce(0) { $0 + $1.durationMin }

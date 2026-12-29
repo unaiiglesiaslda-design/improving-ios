@@ -413,8 +413,12 @@ enum ZeppExportImporter {
             )
             var d = days[iso] ?? RealBiometricDaySummary(dateIso: iso)
             if !d.workouts.contains(where: { $0.id == item.id }) {
+                let beforeCount = d.workouts.count
                 d.workouts.append(item)
-                workoutsCount += 1
+                d.workouts = WatchRawDaySnapshot.deduplicateWorkouts(d.workouts)
+                if d.workouts.count > beforeCount {
+                    workoutsCount += 1
+                }
             }
             if let z6 = zoneMin6, z6.count >= 6 {
                 var merged5 = d.hrZoneMinutes.count >= 5 ? Array(d.hrZoneMinutes.prefix(5)) : [0, 0, 0, 0, 0]

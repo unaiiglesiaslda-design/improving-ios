@@ -395,7 +395,8 @@ public final class HealthKitHelioExporter: @unchecked Sendable {
             // 7. Workouts (modern HKWorkoutBuilder + distance + HR + elevation + pauses + HKWorkoutRouteBuilder)
             if canWriteWorkout, !day.workouts.isEmpty {
                 for wk in day.workouts where wk.endDate > wk.startDate {
-                    let overlap = await hasOverlappingWorkout(start: wk.startDate, end: wk.endDate)
+                    let syncId = "com.improving.helio.workout.\(wk.id)"
+                    let overlap = await hasOverlappingWorkout(start: wk.startDate, end: wk.endDate, syncId: syncId)
                     if overlap {
                         skipped += 1
                         continue
@@ -481,13 +482,18 @@ public final class HealthKitHelioExporter: @unchecked Sendable {
         return (ext, own)
     }
 
-    private func hasOverlappingWorkout(start: Date, end: Date) async -> Bool {
+    private func hasOverlappingWorkout(start: Date, end: Date, syncId: String) async -> Bool {
         let samples = await querySamples(type: HKObjectType.workoutType(), start: start.addingTimeInterval(-300), end: end.addingTimeInterval(300))
         let dur = max(end.timeIntervalSince(start), 60.0)
         for s in samples {
+            if let existingSyncId = s.metadata?[HKMetadataKeySyncIdentifier] as? String, existingSyncId == syncId {
+                return true
+            }
+            let existingDur = max(s.endDate.timeIntervalSince(s.startDate), 60.0)
             let oStart = max(s.startDate, start)
             let oEnd = min(s.endDate, end)
-            if oEnd > oStart && oEnd.timeIntervalSince(oStart) >= dur * 0.40 {
+            let minDur = min(dur, existingDur)
+            if oEnd > oStart && oEnd.timeIntervalSince(oStart) >= minDur * 0.40 {
                 return true
             }
         }

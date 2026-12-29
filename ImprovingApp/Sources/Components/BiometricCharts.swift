@@ -769,7 +769,8 @@ struct FiveSegmentRangeBar: View {
     let footerDate: String
 
     var body: some View {
-        AiSurfaceCard(cornerRadius: 22) {
+        let dark = AiRedesignPalette.isDark
+        AiSurfaceCard(cornerRadius: 22, ambientTint: activeColor) {
             VStack(alignment: .leading, spacing: 10) {
                 GeometryReader { geo in
                     let segGap: CGFloat = 6
@@ -781,13 +782,24 @@ struct FiveSegmentRangeBar: View {
                                 let segColor: Color = {
                                     if isActive { return activeColor }
                                     if i == 0 && activeSegmentIndex > 0 {
-                                        return DetailSemanticColors.hrCoral.opacity(AiRedesignPalette.isDark ? 0.28 : 0.34)
+                                        return DetailSemanticColors.hrCoral.opacity(dark ? 0.28 : 0.34)
                                     }
-                                    return activeColor.opacity(AiRedesignPalette.isDark ? 0.24 : 0.24)
+                                    return activeColor.opacity(dark ? 0.22 : 0.24)
                                 }()
                                 Capsule()
                                     .fill(segColor)
+                                    .overlay(
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [Color.white.opacity(isActive ? (dark ? 0.42 : 0.55) : 0.08), .clear],
+                                                    startPoint: .top,
+                                                    endPoint: .bottom
+                                                )
+                                            )
+                                    )
                                     .frame(width: segW, height: 8.5)
+                                    .shadow(color: isActive ? activeColor.opacity(dark ? 0.55 : 0.28) : .clear, radius: isActive ? 6 : 0)
                             }
                         }
                         .padding(.top, 9)
@@ -795,6 +807,7 @@ struct FiveSegmentRangeBar: View {
                         Image(systemName: "arrowtriangle.down.fill")
                             .font(.system(size: 8.5))
                             .foregroundColor(activeColor)
+                            .shadow(color: activeColor.opacity(dark ? 0.55 : 0.22), radius: 3)
                             .offset(x: max(4, min(geo.size.width - 12, geo.size.width * CGFloat(pointerFraction) - 4)), y: 0)
                     }
                 }

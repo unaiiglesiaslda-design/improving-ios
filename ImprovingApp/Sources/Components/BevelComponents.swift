@@ -914,7 +914,7 @@ struct BevelTrendLightCard: View {
     }
 }
 
-// MARK: - Compact Floating Island Bottom Bar (v1.17.2 Redesign — Light & Dark Glass)
+// MARK: - Apple Liquid Glass Floating Island Bottom Bar (Dark Smoked Crystal & Light Frosted Crystal)
 
 struct FloatingPillBottomBar: View {
     let selectedTab: MainTab
@@ -936,32 +936,49 @@ struct FloatingPillBottomBar: View {
 
     private var isDark: Bool { colorScheme == .dark }
 
-    private var islandFill: Color {
-        isDark ? Color(hex: 0x14171C, alpha: 0.96) : Color(hex: 0xF7F9FA, alpha: 0.97)
+    private var islandTintOverlay: Color {
+        isDark ? Color(hex: 0x0B1017, alpha: 0.48) : Color(hex: 0xF7FBFE, alpha: 0.56)
     }
 
-    private var islandBorder: Color {
-        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+    private var islandRimGradient: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: Color.white.opacity(isDark ? 0.34 : 0.96), location: 0.0),
+                .init(color: Color.white.opacity(isDark ? 0.12 : 0.42), location: 0.45),
+                .init(color: Color.white.opacity(isDark ? 0.06 : 0.20), location: 1.0)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
-    private var activeTabPillFill: Color {
-        isDark ? Color(hex: 0x252A32) : Color(hex: 0xE6ECEF)
+    private var islandTopSheen: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: Color.white.opacity(isDark ? 0.16 : 0.80), location: 0.0),
+                .init(color: Color.clear, location: 0.52)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private var activeTabPillFill: LinearGradient {
+        LinearGradient(
+            colors: isDark
+                ? [Color.white.opacity(0.20), Color.white.opacity(0.09)]
+                : [Color.white.opacity(0.92), Color(hex: 0xE6EEF4, alpha: 0.78)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     private var islandInk: Color {
-        isDark ? Color(hex: 0xF3F5F7) : Color(hex: 0x161D21)
+        isDark ? Color(hex: 0xF5F8FB) : Color(hex: 0x131B20)
     }
 
     private var secondaryInk: Color {
-        isDark ? Color(hex: 0xCFD6DE) : Color(hex: 0x283238)
-    }
-
-    private var plusCircleBg: Color {
-        isDark ? Color.white : Color(hex: 0x151B1F)
-    }
-
-    private var plusCircleFg: Color {
-        isDark ? Color(hex: 0x0B0D10) : Color.white
+        isDark ? Color(hex: 0xD6DEE7) : Color(hex: 0x26323A)
     }
 
     var body: some View {
@@ -976,65 +993,104 @@ struct FloatingPillBottomBar: View {
                     )
             }
 
-            HStack(spacing: 12) {
-                // 1. Active Tab Capsule (tap to toggle tab switcher tray; swipe horizontally to cycle tabs!)
-                Button {
-                    AppHaptics.selection()
-                    if isQuickMenuOpen {
-                        onToggleQuickMenu()
-                    }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        if orderedVisibleTabs.count > 1 {
-                            isTabSwitcherOpen.toggle()
-                        } else {
-                            onSelectTab(selectedTab)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: selectedTab.systemIcon)
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(selectedTab.label)
-                            .font(ImprovingFont.cardTitle(14))
-                            .lineLimit(1)
-                    }
-                    .foregroundColor(islandInk)
-                    .padding(.horizontal, 15)
-                    .frame(height: 40)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(activeTabPillFill)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cambiar pestaña, actual \(selectedTab.label)")
-
-                // 2. Compact AI Action (Improving's authentic BevelMascotOrb + "IA")
-                if isAIEnabled {
+            HStack(spacing: 10) {
+                // Primary Translucent Liquid Glass Nav Dock (`Inicio` + `IA` with 3D CORE mascot)
+                HStack(spacing: 8) {
                     Button {
-                        AppHaptics.lightImpact()
-                        if isTabSwitcherOpen {
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                                isTabSwitcherOpen = false
+                        AppHaptics.selection()
+                        if isQuickMenuOpen {
+                            onToggleQuickMenu()
+                        }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            if orderedVisibleTabs.count > 1 {
+                                isTabSwitcherOpen.toggle()
+                            } else {
+                                onSelectTab(selectedTab)
                             }
                         }
-                        onOpenAskBevel()
                     } label: {
-                        HStack(spacing: 6) {
-                            BevelMascotOrb(size: 21)
-                            Text("IA")
+                        HStack(spacing: 7) {
+                            Image(systemName: selectedTab.systemIcon)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(selectedTab.label)
                                 .font(ImprovingFont.cardTitle(14))
+                                .lineLimit(1)
                         }
-                        .foregroundColor(secondaryInk)
-                        .padding(.horizontal, 7)
+                        .foregroundColor(islandInk)
+                        .padding(.horizontal, 16)
                         .frame(height: 40)
-                        .contentShape(Capsule())
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(activeTabPillFill)
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(isDark ? 0.22 : 0.88), lineWidth: 0.8)
+                        )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Abrir Coach IA")
-                }
+                    .accessibilityLabel("Cambiar pestaña, actual \(selectedTab.label)")
 
-                // 3. High-Contrast Circular Quick-Add Button (+)
+                    if isAIEnabled {
+                        Button {
+                            AppHaptics.lightImpact()
+                            if isTabSwitcherOpen {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                    isTabSwitcherOpen = false
+                                }
+                            }
+                            onOpenAskBevel()
+                        } label: {
+                            HStack(spacing: 6) {
+                                CoreMascotMiniBadge(size: 24)
+                                Text("IA")
+                                    .font(ImprovingFont.cardTitle(14))
+                            }
+                            .foregroundColor(secondaryInk)
+                            .padding(.leading, 4)
+                            .padding(.trailing, 12)
+                            .frame(height: 40)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Abrir Coach IA")
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+                .background(
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        Capsule(style: .continuous)
+                            .fill(islandTintOverlay)
+                        Capsule(style: .continuous)
+                            .fill(islandTopSheen)
+                    }
+                    .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.14), radius: 22, x: 0, y: 8)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(islandRimGradient, lineWidth: 1.0)
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 28)
+                        .onEnded { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.3 else { return }
+                            let tabs = orderedVisibleTabs
+                            guard tabs.count > 1, let curIdx = tabs.firstIndex(of: selectedTab) else { return }
+                            let nextIdx = value.translation.width < 0
+                                ? (curIdx + 1) % tabs.count
+                                : (curIdx - 1 + tabs.count) % tabs.count
+                            AppHaptics.selection()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                isTabSwitcherOpen = false
+                            }
+                            onSelectTab(tabs[nextIdx])
+                        }
+                )
+
+                // Detached Crystalline Liquid Glass Quick-Add Orb (+) — exact match to concept image!
                 Button {
                     AppHaptics.lightImpact()
                     if isTabSwitcherOpen {
@@ -1045,46 +1101,33 @@ struct FloatingPillBottomBar: View {
                     onToggleQuickMenu()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundColor(plusCircleFg)
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(islandInk)
                         .rotationEffect(.degrees(isQuickMenuOpen ? 45 : 0))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 52, height: 52)
                         .background(
+                            ZStack {
+                                Circle().fill(.ultraThinMaterial)
+                                Circle().fill(isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(isDark ? 0.24 : 0.90), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .center
+                                        )
+                                    )
+                            }
+                            .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 18, x: 0, y: 7)
+                        )
+                        .overlay(
                             Circle()
-                                .fill(plusCircleBg)
+                                .strokeBorder(islandRimGradient, lineWidth: 1.0)
                         )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isQuickMenuOpen ? "Cerrar acciones rápidas" : "Acciones rápidas")
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(islandFill)
-                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 22, x: 0, y: 8)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(islandBorder, lineWidth: 0.9)
-            )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 28)
-                    .onEnded { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) * 1.3 else { return }
-                        let tabs = orderedVisibleTabs
-                        guard tabs.count > 1, let curIdx = tabs.firstIndex(of: selectedTab) else { return }
-                        let nextIdx = value.translation.width < 0
-                            ? (curIdx + 1) % tabs.count
-                            : (curIdx - 1 + tabs.count) % tabs.count
-                        AppHaptics.selection()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                            isTabSwitcherOpen = false
-                        }
-                        onSelectTab(tabs[nextIdx])
-                    }
-            )
         }
         .padding(.bottom, 10)
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isTabSwitcherOpen)
@@ -1124,13 +1167,23 @@ struct FloatingPillBottomBar: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundColor(active ? islandInk : BevelColors.textSecondary)
+                    .foregroundColor(active ? islandInk : AiRedesignPalette.textSecondary)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 8)
                     .background(
-                        Capsule(style: .continuous)
-                            .fill(active ? activeTabPillFill : .clear)
+                        Group {
+                            if active {
+                                Capsule(style: .continuous)
+                                    .fill(activeTabPillFill)
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(isDark ? 0.20 : 0.85), lineWidth: 0.75)
+                                    )
+                            } else {
+                                Color.clear
+                            }
+                        }
                     )
                 }
                 .buttonStyle(.plain)
@@ -1139,13 +1192,16 @@ struct FloatingPillBottomBar: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .background(
-            Capsule(style: .continuous)
-                .fill(islandFill)
-                .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
+            ZStack {
+                Capsule(style: .continuous).fill(.ultraThinMaterial)
+                Capsule(style: .continuous).fill(islandTintOverlay)
+                Capsule(style: .continuous).fill(islandTopSheen)
+            }
+            .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(islandBorder, lineWidth: 0.9)
+                .strokeBorder(islandRimGradient, lineWidth: 1.0)
         )
         .padding(.horizontal, 16)
     }

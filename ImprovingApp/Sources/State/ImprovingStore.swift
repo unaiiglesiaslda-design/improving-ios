@@ -627,7 +627,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 8
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 9
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -2004,10 +2004,26 @@ final class ImprovingStore {
             loggedExercises: structuredExercises
         )
         d.workouts.insert(ev, at: 0)
+        d.workouts = WatchRawDaySnapshot.deduplicateWorkouts(d.workouts)
+        let survivingId: String = {
+            if d.workouts.contains(where: { $0.id == ev.id }) { return ev.id }
+            if let sEp = ev.startEpochSec {
+                let eEp = sEp + Int64(clampedDuration * 60)
+                if let match = LiveStrengthSessionController.findOverlappingWorkout(in: d.workouts, startEp: sEp, endEp: eEp) {
+                    return match.id
+                }
+            }
+            return ev.id
+        }()
+        if survivingId != ev.id {
+            for idx in strengthLogs.indices where strengthLogs[idx].workoutId == ev.id {
+                strengthLogs[idx].workoutId = survivingId
+            }
+        }
         // Persist in realHistory first, then run the single authoritative strain/1RM/muscular/energy recomputer!
         realHistory[targetIso] = d
-        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: ev.id, persist: true)
-        let finalEv = realHistory[targetIso]?.workouts.first(where: { $0.id == ev.id }) ?? ev
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: survivingId, persist: true)
+        let finalEv = realHistory[targetIso]?.workouts.first(where: { $0.id == survivingId }) ?? ev
         if notifyIfFresh {
             notifySingleFinishedWorkoutIfEligible(finalEv, dateIso: targetIso)
         }

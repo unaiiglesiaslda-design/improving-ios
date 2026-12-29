@@ -1070,21 +1070,11 @@ struct CardioMetricDetailScreen: View {
                 .monospacedDigit()
             }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(AiRedesignPalette.trackFill)
-                    if pct > 0 {
-                        Capsule()
-                            .fill(color)
-                            .frame(width: max(8, geo.size.width * CGFloat(min(pct, 100)) / 100.0))
-                    } else if value > 0 {
-                        Capsule()
-                            .fill(color.opacity(0.65))
-                            .frame(width: 6)
-                    }
-                }
-            }
-            .frame(height: 6)
+            AiLiquidProgressBar(
+                fraction: pct > 0 ? (Double(min(pct, 100)) / 100.0) : (value > 0 ? 0.04 : 0.0),
+                tint: color,
+                height: 6.5
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1398,8 +1388,7 @@ struct CardioMetricDetailScreen: View {
                             .foregroundColor(AiRedesignPalette.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2))
-                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                            .background(AiLiquidGlassCapsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1716,8 +1705,7 @@ struct CardioMetricDetailScreen: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                    .background(AiLiquidGlassCapsule())
                 }
                 .padding(.top, 8)
 
@@ -1908,7 +1896,7 @@ struct CardioMetricDetailScreen: View {
                 insightExpanded.toggle()
             }
         } label: {
-            AiSurfaceCard(cornerRadius: 20) {
+            AiSurfaceCard(cornerRadius: 20, ambientTint: iconTint) {
                 HStack(alignment: insightExpanded ? .top : .center, spacing: 12) {
                     ZStack {
                         Circle()
@@ -1998,13 +1986,15 @@ struct CardioMetricDetailScreen: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
                                 .background(
-                                    Capsule()
-                                        .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
-                                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(active ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.8)
+                                    Group {
+                                        if active {
+                                            AiLiquidGlassCapsule()
+                                        } else {
+                                            Capsule()
+                                                .fill(AiRedesignPalette.nestedTile)
+                                                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                                        }
+                                    }
                                 )
                         }
                         .buttonStyle(.plain)
@@ -2058,12 +2048,11 @@ struct CardioMetricDetailScreen: View {
                 .padding(.vertical, 8)
                 .padding(.horizontal, 6)
                 .background(
-                    Capsule()
-                        .fill(active ? AiRedesignPalette.nestedTile : .clear)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.8)
+                    Group {
+                        if active {
+                            AiLiquidGlassCapsule()
+                        }
+                    }
                 )
         }
         .buttonStyle(.plain)
@@ -2083,13 +2072,15 @@ struct CardioMetricDetailScreen: View {
                 .padding(.vertical, 7)
                 .padding(.horizontal, 6)
                 .background(
-                    Capsule()
-                        .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
-                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(active ? tint.opacity(0.45) : AiRedesignPalette.nestedBorder, lineWidth: active ? 1.0 : 0.7)
+                    Group {
+                        if active {
+                            AiLiquidGlassCapsule(tint: title == "Todo" ? nil : tint)
+                        } else {
+                            Capsule()
+                                .fill(AiRedesignPalette.nestedTile)
+                                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                        }
+                    }
                 )
         }
         .buttonStyle(.plain)

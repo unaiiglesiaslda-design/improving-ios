@@ -3093,11 +3093,28 @@ extension ImprovingStore {
             persistedAiCachesRevision = aiCachesRevision
         }
 
+        // One-time self-healing deduplication of any pre-existing overlapping Helio/HealthKit workouts in `watchRawByDate` & `realHistory`
+        for (iso, raw) in watchRawByDate where raw.workouts.count >= 2 {
+            let deduped = WatchRawDaySnapshot.deduplicateWorkouts(raw.workouts)
+            if deduped.count != raw.workouts.count {
+                var cleanRaw = raw
+                cleanRaw.workouts = deduped
+                watchRawByDate[iso] = cleanRaw
+            }
+        }
+
         // One-time self-healing migration for days corrupted by the v1 3-decimal kcal multiplier (>6,000 kcal -> 100% strain)
         var sanitizedCorruptStrain = false
         for (iso, day) in realHistory {
             var clean = day
             var mutated = false
+            if clean.workouts.count >= 2 {
+                let deduped = WatchRawDaySnapshot.deduplicateWorkouts(clean.workouts)
+                if deduped.count != clean.workouts.count {
+                    clean.workouts = deduped
+                    mutated = true
+                }
+            }
             if let k = clean.activeKcal, k > 6_000 {
                 clean.activeKcal = nil
                 clean.strainPct = nil

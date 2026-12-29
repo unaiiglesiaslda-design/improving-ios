@@ -35,8 +35,7 @@ struct FitnessRangeControlBar: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(canStepBackward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(AiRedesignPalette.nestedTile))
-                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                    .background(AiLiquidGlassCapsule())
             }
             .buttonStyle(.plain)
             .disabled(!canStepBackward)
@@ -58,13 +57,13 @@ struct FitnessRangeControlBar: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(
-                                Capsule()
-                                    .fill(active ? AiRedesignPalette.card : .clear)
-                                    .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.8)
+                                Group {
+                                    if active {
+                                        AiLiquidGlassCapsule()
+                                    } else {
+                                        Color.clear
+                                    }
+                                }
                             )
                     }
                     .buttonStyle(.plain)
@@ -79,8 +78,7 @@ struct FitnessRangeControlBar: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(canStepForward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.35))
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(AiRedesignPalette.nestedTile))
-                    .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                    .background(AiLiquidGlassCapsule())
             }
             .buttonStyle(.plain)
             .disabled(!canStepForward)

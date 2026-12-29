@@ -573,12 +573,7 @@ struct NutricionScreen: View {
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 38)
-                .background(
-                    Capsule()
-                        .fill(AiRedesignPalette.card)
-                        .shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2)
-                )
-                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                .background(AiLiquidGlassCapsule(useLiveBlur: true))
             }
         }
         .padding(.top, 6)
@@ -591,7 +586,7 @@ struct NutricionScreen: View {
         consumedKcal: Int,
         goalKcal: Int
     ) -> some View {
-        AiSurfaceCard(cornerRadius: 22) {
+        AiSurfaceCard(cornerRadius: 22, ambientTint: score != nil ? scoreColor : nil) {
             HStack(spacing: 16) {
                 segmentedScoreDial(score: score, statusLabel: statusLabel, accent: scoreColor)
                     .frame(width: 122, height: 122)
@@ -638,7 +633,24 @@ struct NutricionScreen: View {
         let litCount = score != nil ? max(1, Int((clampedFrac * Double(tickCount)).rounded())) : 0
         let inactiveCol = AiRedesignPalette.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.10)
 
+        let dark = AiRedesignPalette.isDark
         return ZStack {
+            if score != nil {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: accent.opacity(dark ? 0.22 : 0.12), location: 0.0),
+                                .init(color: Color.clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: 6,
+                            endRadius: 60
+                        )
+                    )
+                    .allowsHitTesting(false)
+            }
+
             Canvas { ctx, sz in
                 let center = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
                 let outerR = min(sz.width, sz.height) * 0.48
@@ -660,6 +672,13 @@ struct NutricionScreen: View {
                     tick.addLine(to: p2)
 
                     let isLit = i < litCount
+                    if isLit && dark {
+                        ctx.stroke(
+                            tick,
+                            with: .color(accent.opacity(0.32)),
+                            style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
+                        )
+                    }
                     ctx.stroke(
                         tick,
                         with: .color(isLit ? accent : inactiveCol),
@@ -672,9 +691,10 @@ struct NutricionScreen: View {
                     let endRad = (startDeg + sweepDeg * endFrac) * .pi / 180.0
                     let midR = (innerR + outerR) * 0.5
                     let dotPt = CGPoint(x: center.x + midR * CGFloat(cos(endRad)), y: center.y + midR * CGFloat(sin(endRad)))
-                    let r = CGRect(x: dotPt.x - 4.2, y: dotPt.y - 4.2, width: 8.4, height: 8.4)
-                    ctx.fill(Path(ellipseIn: r), with: .color(AiRedesignPalette.primaryAccent))
-                    ctx.stroke(Path(ellipseIn: r), with: .color(AiRedesignPalette.card), lineWidth: 1.5)
+                    let r = CGRect(x: dotPt.x - 4.4, y: dotPt.y - 4.4, width: 8.8, height: 8.8)
+                    ctx.fill(Path(ellipseIn: r.insetBy(dx: -3, dy: -3)), with: .color(accent.opacity(dark ? 0.35 : 0.18)))
+                    ctx.fill(Path(ellipseIn: r), with: .color(.white))
+                    ctx.stroke(Path(ellipseIn: r), with: .color(accent), lineWidth: 1.8)
                 }
             }
 
@@ -745,18 +765,11 @@ struct NutricionScreen: View {
                                 .foregroundColor(remainingKcal < 0 ? DetailSemanticColors.hrCoral : AiRedesignPalette.textSecondary)
                         }
 
-                        GeometryReader { geo in
-                            let w = max(geo.size.width, 1)
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(AiRedesignPalette.trackFill).frame(height: 6.5)
-                                if consumedKcal > 0 {
-                                    Capsule()
-                                        .fill(kcalBarColor)
-                                        .frame(width: max(8, w * CGFloat(kcalFrac)), height: 6.5)
-                                }
-                            }
-                        }
-                        .frame(height: 6.5)
+                        AiLiquidProgressBar(
+                            fraction: consumedKcal > 0 ? kcalFrac : 0.0,
+                            tint: kcalBarColor,
+                            height: 7
+                        )
                     }
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AiRedesignPalette.nestedTile))
@@ -863,8 +876,13 @@ struct NutricionScreen: View {
                                 .font(.system(size: 12, weight: !macroDetailsInPercent ? .bold : .medium, design: .rounded))
                                 .foregroundColor(!macroDetailsInPercent ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                                 .frame(width: 28, height: 24)
-                                .background(Capsule().fill(!macroDetailsInPercent ? AiRedesignPalette.card : .clear))
-                                .overlay(Capsule().strokeBorder(!macroDetailsInPercent ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
+                                .background(
+                                    Group {
+                                        if !macroDetailsInPercent {
+                                            AiLiquidGlassCapsule()
+                                        }
+                                    }
+                                )
                         }
                         .buttonStyle(.plain)
 
@@ -876,8 +894,13 @@ struct NutricionScreen: View {
                                 .font(.system(size: 12, weight: macroDetailsInPercent ? .bold : .medium, design: .rounded))
                                 .foregroundColor(macroDetailsInPercent ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                                 .frame(width: 28, height: 24)
-                                .background(Capsule().fill(macroDetailsInPercent ? AiRedesignPalette.card : .clear))
-                                .overlay(Capsule().strokeBorder(macroDetailsInPercent ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
+                                .background(
+                                    Group {
+                                        if macroDetailsInPercent {
+                                            AiLiquidGlassCapsule()
+                                        }
+                                    }
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -926,16 +949,11 @@ struct NutricionScreen: View {
             action()
         } label: {
             VStack(alignment: .leading, spacing: 9) {
-                GeometryReader { geo in
-                    let w = max(geo.size.width, 1)
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(AiRedesignPalette.trackFill).frame(height: 4.5)
-                        if clamped > 0.01 {
-                            Capsule().fill(color).frame(width: max(8, w * CGFloat(clamped)), height: 4.5)
-                        }
-                    }
-                }
-                .frame(height: 4.5)
+                AiLiquidProgressBar(
+                    fraction: clamped > 0.01 ? clamped : 0.0,
+                    tint: color,
+                    height: 5
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(valueText)
@@ -1246,7 +1264,7 @@ struct NutricionScreen: View {
                                 .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                                .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1544,19 +1562,11 @@ struct FastingAndMicronutrientsSection: View {
                                     .monospacedDigit()
                                     .foregroundColor(overUpper ? DetailSemanticColors.hrCoral : AiRedesignPalette.textSecondary)
                             }
-                            GeometryReader { geo in
-                                let w = max(geo.size.width, 1)
-                                let frac = min(item.progressFraction, 1.0)
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(AiRedesignPalette.trackFill).frame(height: 5.5)
-                                    if item.currentValue > 0 {
-                                        Capsule()
-                                            .fill(overUpper ? DetailSemanticColors.hrCoral : col)
-                                            .frame(width: max(6, w * CGFloat(frac)), height: 5.5)
-                                    }
-                                }
-                            }
-                            .frame(height: 5.5)
+                            AiLiquidProgressBar(
+                                fraction: item.currentValue > 0 ? min(item.progressFraction, 1.0) : 0.0,
+                                tint: overUpper ? DetailSemanticColors.hrCoral : col,
+                                height: 6
+                            )
                         }
                     }
                 }

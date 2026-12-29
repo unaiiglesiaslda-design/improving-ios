@@ -543,56 +543,28 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if let dia = incoming.diastolicBp { out.diastolicBp = dia }
 
         // Merge workouts preserving hydrated GPS routes/HR samples from previous fetches
-        // and deduplicating: (a) auto-detected `helio_ble_wk_` vs explicit Watch/Zepp/Live workouts,
-        // (b) overlapping incremental `helio_ble_wk_` vs `helio_ble_wk_` (keeping the longer bout), and
-        // (c) `helio_live_wk_` vs any overlapping HKWorkout echo!
+        // and running unified cross-source deduplication across `helio_live_wk_`, `helio_gdsp_wk_`,
+        // `helio_ble_wk_`, `zepp_exp_wk_`, `vbt_`, Watch/Zepp HKWorkouts, and Improving HK export echoes.
         if !incoming.workouts.isEmpty {
             let existingById = Dictionary(out.workouts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            func spanOf(_ wk: EffortEventItem) -> (start: Int64, end: Int64, dur: Int64)? {
-                guard let s = wk.startEpochSec else { return nil }
-                let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
-                return (s, s + dur, dur)
-            }
-            func overlaps(_ a: EffortEventItem, _ b: EffortEventItem, minFrac: Double = 0.35) -> Bool {
-                guard let sa = spanOf(a), let sb = spanOf(b) else { return false }
-                let oStart = max(sa.start, sb.start)
-                let oEnd = min(sa.end, sb.end)
-                guard oEnd > oStart else { return false }
-                let minDur = Double(min(sa.dur, sb.dur))
-                return Double(oEnd - oStart) >= minDur * minFrac
-            }
-            var mergedWks: [EffortEventItem] = []
+            var combined: [EffortEventItem] = []
+            combined.reserveCapacity(incoming.workouts.count + out.workouts.count)
             for fresh in incoming.workouts {
-                if fresh.id.hasPrefix("helio_ble_wk_") {
-                    if out.workouts.contains(where: { !$0.id.hasPrefix("helio_ble_wk_") && overlaps(fresh, $0) }) {
-                        continue
-                    }
-                    if let dupAuto = out.workouts.first(where: { $0.id.hasPrefix("helio_ble_wk_") && $0.id != fresh.id && overlaps(fresh, $0) }) {
-                        if dupAuto.durationMin > fresh.durationMin { continue }
-                    }
-                } else if !fresh.id.hasPrefix("helio_live_wk_") {
-                    // Defense-in-depth: never duplicate an existing `helio_live_wk_` with an overlapping HKWorkout
-                    if out.workouts.contains(where: { $0.id.hasPrefix("helio_live_wk_") && overlaps(fresh, $0, minFrac: 0.45) }) {
-                        continue
-                    }
-                }
                 if let prev = existingById[fresh.id] {
-                    mergedWks.append(ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev))
+                    combined.append(ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev))
                 } else {
-                    mergedWks.append(fresh)
+                    combined.append(fresh)
                 }
             }
-            let incomingIds = Set(mergedWks.map(\.id))
-            for prev in out.workouts where !incomingIds.contains(prev.id) && !allowExplicitClear {
-                if prev.id.hasPrefix("helio_ble_wk_") {
-                    if mergedWks.contains(where: { !$0.id.hasPrefix("helio_ble_wk_") && overlaps(prev, $0) }) { continue }
-                    if mergedWks.contains(where: { $0.id.hasPrefix("helio_ble_wk_") && overlaps(prev, $0) }) { continue }
-                } else if !prev.id.hasPrefix("helio_live_wk_") {
-                    if mergedWks.contains(where: { $0.id.hasPrefix("helio_live_wk_") && overlaps(prev, $0, minFrac: 0.45) }) { continue }
+            if !allowExplicitClear {
+                let incomingIds = Set(combined.map(\.id))
+                for prev in out.workouts where !incomingIds.contains(prev.id) {
+                    combined.append(prev)
                 }
-                mergedWks.append(prev)
             }
-            out.workouts = mergedWks
+            out.workouts = Self.deduplicateWorkouts(combined)
+        } else if out.workouts.count >= 2 {
+            out.workouts = Self.deduplicateWorkouts(out.workouts)
         }
 
         // Merge compact 5-min intraday HR, step, kcal & daytime HRV buckets additively
@@ -766,17 +738,196 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         return out
     }
 
+    /// Authoritative, deterministic cross-source workout deduplicator for a single day.
+    /// Collapses duplicate representations of the same physical session across:
+    /// - Helio Live (`helio_live_wk_*`), Helio Native GDSP (`helio_gdsp_wk_*`), Helio Auto-BLE (`helio_ble_wk_*`),
+    /// - Zepp/Amazfit HealthKit UUIDs & Zepp exports (`zepp_exp_wk_*`),
+    /// - Improving's own HealthKit export echoes (`sourceName == "Improving"`),
+    /// - Apple Watch HKWorkouts, provisional VBT / Watch bridges (`vbt_*`, `watch_*`), and WHOOP auto bouts.
+    /// Strictly preserves sequential back-to-back workouts (`overlap <= 0`) and distinct user-entered manual efforts.
+    nonisolated static func deduplicateWorkouts(_ workouts: [EffortEventItem]) -> [EffortEventItem] {
+        guard workouts.count >= 2 else { return workouts }
+
+        func isPureManual(_ w: EffortEventItem) -> Bool {
+            let srcEmpty = (w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            guard srcEmpty else { return false }
+            let prefixed = w.id.hasPrefix("helio_") || w.id.hasPrefix("zepp_")
+                || w.id.hasPrefix("whoop_") || w.id.hasPrefix("wh_ble_wk_")
+                || w.id.hasPrefix("vbt_") || w.id.hasPrefix("watch_")
+            return !prefixed
+        }
+
+        func isAutoDetected(_ w: EffortEventItem) -> Bool {
+            w.id.hasPrefix("helio_ble_wk_") || w.id.hasPrefix("whoop_ble_") || w.id.hasPrefix("wh_ble_wk_")
+        }
+
+        func isGenericAutoTitle(_ title: String) -> Bool {
+            let low = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return low == "entreno cardio (helio)"
+                || low == "fuerza / funcional (helio)"
+                || low == "caminata rápida (helio)"
+                || low == "carrera (helio)"
+                || low == "otro"
+                || low == "entrenamiento"
+                || low == "actividad"
+                || low.contains("(whoop)")
+        }
+
+        func spanOf(_ w: EffortEventItem) -> (start: Int64, end: Int64, dur: Int64)? {
+            guard let s = w.startEpochSec else { return nil }
+            let dur = Int64(max(w.totalDurationSec ?? (w.durationMin * 60), 60))
+            return (s, s + dur, dur)
+        }
+
+        func priorityScore(_ w: EffortEventItem) -> Int {
+            let srcLow = (w.sourceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var sc = 0
+            if w.id.hasPrefix("helio_live_wk_") {
+                sc += 125
+            } else if w.id.hasPrefix("helio_gdsp_wk_") {
+                sc += 98
+            } else if w.id.hasPrefix("zepp_exp_wk_") {
+                sc += 82
+            } else if w.id.hasPrefix("vbt_") || w.id.hasPrefix("watch_strength_") || w.id.hasPrefix("watch_cardio_") {
+                sc += 55
+            } else if isAutoDetected(w) {
+                sc += 40
+            } else if UUID(uuidString: w.id) != nil && !srcLow.isEmpty {
+                if srcLow.contains("improving") {
+                    sc += 30 // HealthKit export echo — always yields to native `helio_*`, Watch, or Zepp!
+                } else if srcLow.contains("helio") || srcLow.contains("zepp") || srcLow.contains("amazfit") || srcLow.contains("huami") {
+                    sc += 88
+                } else {
+                    sc += 110 // Native Apple Watch / Fitness / Strava / 3rd-party HKWorkout
+                }
+            } else {
+                sc += 70
+            }
+
+            if let exs = w.loggedExercises, !exs.isEmpty { sc += 40 }
+            if let rts = w.routePoints, !rts.isEmpty { sc += 35 }
+            if let spl = w.splits, !spl.isEmpty { sc += 10 }
+            sc += min((w.hrSamples?.count ?? 0) / 2, 30)
+            if let z6 = w.hrZoneSeconds6, z6.reduce(0, +) > 0 { sc += 12 }
+            if w.hrRecovery1MinBpm != nil { sc += 10 }
+            if w.avgPowerW != nil { sc += 8 }
+            if w.kcal > 0 { sc += 6 }
+            if (w.distanceKm ?? 0) > 0 { sc += 6 }
+            if w.avgHrBpm > 0 { sc += 6 }
+            if w.rpe != nil || !(w.reflectionNote?.isEmpty ?? true) { sc += 5 }
+            sc += min(max(w.durationMin, 0) / 5, 10)
+            return sc
+        }
+
+        func areDuplicates(_ a: EffortEventItem, _ b: EffortEventItem) -> Bool {
+            if a.id == b.id { return true }
+            if isPureManual(a) && isPureManual(b) { return false }
+            guard let sa = spanOf(a), let sb = spanOf(b) else { return false }
+            let overlap = min(sa.end, sb.end) - max(sa.start, sb.start)
+            guard overlap > 0 else { return false }
+            let minDur = Double(max(min(sa.dur, sb.dur), 60))
+            let overlapFrac = Double(overlap) / minDur
+            let startDiff = abs(sa.start - sb.start)
+            if overlapFrac >= 0.45 { return true }
+            if (isAutoDetected(a) || isAutoDetected(b)) && (overlapFrac >= 0.30 || (overlap >= 180 && startDiff <= 600)) {
+                return true
+            }
+            if startDiff <= 180 && overlap >= 120 && overlapFrac >= 0.30 {
+                return true
+            }
+            return false
+        }
+
+        func mergePair(winner: EffortEventItem, loser: EffortEventItem) -> EffortEventItem {
+            var merged = ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: winner, existing: loser)
+            if let wEx = winner.loggedExercises, !wEx.isEmpty,
+               let lEx = loser.loggedExercises, !lEx.isEmpty {
+                let combinedEx = LiveStrengthSessionController.mergeExercises(
+                    existing: wEx,
+                    incoming: lEx,
+                    workoutStartEpochSec: merged.startEpochSec
+                )
+                merged.loggedExercises = combinedEx
+                merged.totalSets = combinedEx.flatMap { $0.sets.filter(\.completed) }.count
+                let vol = combinedEx.reduce(0.0) { $0 + $1.totalVolumeKg }
+                merged.totalVolumeKg = vol > 0 ? ((vol * 10.0).rounded() / 10.0) : merged.totalVolumeKg
+            }
+            if isGenericAutoTitle(merged.title) && !isGenericAutoTitle(loser.title) {
+                merged.title = loser.title
+                merged.categoryLabel = loser.categoryLabel
+            }
+            if merged.kcal <= 0 && loser.kcal > 0 {
+                merged.kcal = loser.kcal
+            }
+            if merged.avgHrBpm <= 0 && loser.avgHrBpm > 0 {
+                merged.avgHrBpm = loser.avgHrBpm
+            }
+            if merged.minHrBpm == nil { merged.minHrBpm = loser.minHrBpm }
+            if merged.maxHrBpm == nil { merged.maxHrBpm = loser.maxHrBpm }
+            if (merged.hrSamples?.count ?? 0) < 5 && (loser.hrSamples?.count ?? 0) >= 5 {
+                merged.hrSamples = loser.hrSamples
+                if let lz = loser.hrZoneSeconds6, lz.reduce(0, +) > 0 {
+                    merged.hrZoneSeconds6 = lz
+                    merged.hrZoneMinutes6 = loser.hrZoneMinutes6
+                }
+            }
+            if (merged.distanceKm ?? 0) <= 0, let ld = loser.distanceKm, ld > 0 {
+                merged.distanceKm = ld
+            }
+            if merged.avgPowerW == nil { merged.avgPowerW = loser.avgPowerW }
+            if merged.avgCadenceRpm == nil { merged.avgCadenceRpm = loser.avgCadenceRpm }
+            if merged.strainScore <= 0 && loser.strainScore > 0 {
+                merged.strainScore = loser.strainScore
+                merged.strainPct = loser.strainPct
+            }
+            return merged
+        }
+
+        // First collapse exact ID duplicates deterministically
+        var byIdOrder: [String] = []
+        var byIdMap: [String: EffortEventItem] = [:]
+        for w in workouts {
+            if let prev = byIdMap[w.id] {
+                let win = priorityScore(w) >= priorityScore(prev) ? w : prev
+                let lose = priorityScore(w) >= priorityScore(prev) ? prev : w
+                byIdMap[w.id] = mergePair(winner: win, loser: lose)
+            } else {
+                byIdOrder.append(w.id)
+                byIdMap[w.id] = w
+            }
+        }
+        let uniqueById = byIdOrder.compactMap { byIdMap[$0] }
+            .sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
+
+        // Then collapse overlapping simultaneous duplicates across sources
+        var result: [EffortEventItem] = []
+        result.reserveCapacity(uniqueById.count)
+        for cand in uniqueById {
+            if let dupIdx = result.firstIndex(where: { areDuplicates($0, cand) }) {
+                let existing = result[dupIdx]
+                if priorityScore(cand) > priorityScore(existing) {
+                    result[dupIdx] = mergePair(winner: cand, loser: existing)
+                } else {
+                    result[dupIdx] = mergePair(winner: existing, loser: cand)
+                }
+            } else {
+                result.append(cand)
+            }
+        }
+        return result.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
+    }
+
     /// Seeds a backward-compatible `WatchRawDaySnapshot` from a pre-M2 `RealBiometricDaySummary`
     /// so offline fusion mode changes and retroactive M3 recalculations work immediately on upgrade!
     static func seedFromLegacyDay(_ day: RealBiometricDaySummary) -> WatchRawDaySnapshot? {
         let sleepIsWatch = day.hasRecordedSleep && !(day.sleepSession?.sourceName?.uppercased().contains("WHOOP") ?? false)
         let hrvIsWatch = day.watchBaselineHrvMs != nil
             || (day.hrvMs != nil && !(day.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 4.0") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 5.0") ?? false))
-        let watchWorkouts = day.workouts.filter {
+        let watchWorkouts = Self.deduplicateWorkouts(day.workouts.filter {
             !($0.sourceName?.uppercased().contains("WHOOP") ?? false)
                 && !$0.id.hasPrefix("whoop_ble_")
                 && !$0.id.hasPrefix("vbt_")
-        }
+        })
 
         let seeded = WatchRawDaySnapshot(
             dateIso: day.dateIso,

@@ -415,8 +415,7 @@ struct CoachPersonalityAndArchiveSheet: View {
                             .foregroundColor(AiRedesignPalette.textPrimary)
                             .padding(.horizontal, 16)
                             .frame(height: 36)
-                            .background(Capsule().fill(AiRedesignPalette.card))
-                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                            .background(AiLiquidGlassCapsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -458,13 +457,11 @@ struct CoachPersonalityAndArchiveSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(
-                    Capsule()
-                        .fill(isSel ? AiRedesignPalette.card : Color.clear)
-                        .shadow(color: isSel ? AiRedesignPalette.cardShadow : Color.clear, radius: 5, x: 0, y: 1)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(isSel ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                    Group {
+                        if isSel {
+                            AiLiquidGlassCapsule()
+                        }
+                    }
                 )
         }
         .buttonStyle(.plain)
@@ -488,7 +485,8 @@ struct CoachPersonalityAndArchiveSheet: View {
                             AiSurfaceCard(
                                 cornerRadius: 20,
                                 borderColor: active ? AiRedesignPalette.primaryAccent : nil,
-                                borderWidth: active ? 1.25 : 0.9
+                                borderWidth: active ? 1.25 : 0.9,
+                                ambientTint: active ? AiRedesignPalette.primaryAccent : nil
                             ) {
                                 HStack(spacing: 13) {
                                     Image(systemName: vis.icon)

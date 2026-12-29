@@ -4178,6 +4178,7 @@ extension ImprovingStore {
         )
         raw.workouts.removeAll { $0.id == workout.id }
         raw.workouts.append(workout)
+        raw.workouts = WatchRawDaySnapshot.deduplicateWorkouts(raw.workouts)
 
         // Fold workout HR samples into 5-min intraday HR so Stress & Energy timelines reflect the session!
         if let wkHrs = workout.hrSamples, !wkHrs.isEmpty {
@@ -4191,14 +4192,23 @@ extension ImprovingStore {
             raw.intradayHr5m = byBin.keys.sorted().compactMap { byBin[$0] }
         }
 
-        // Fold workout HR zones cleanly into raw daily zone totals
-        if let z6 = workout.hrZoneSeconds6, z6.count >= 6 {
-            let z0Min = Int((Double(z6[0]) / 60.0).rounded())
-            if z0Min > 0 { raw.hrZone0Minutes = (raw.hrZone0Minutes ?? 0) + z0Min }
-            var z5 = raw.hrZoneMinutes.count >= 5 ? Array(raw.hrZoneMinutes.prefix(5)) : [0, 0, 0, 0, 0]
-            for i in 0..<5 { z5[i] += Int((Double(z6[i + 1]) / 60.0).rounded()) }
-            raw.hrZoneMinutes = z5
+        // Recompute daily HR zones from deduplicated workouts without double-counting overlapping auto-detected bouts
+        var dedupZoneSec6 = [0, 0, 0, 0, 0, 0]
+        for wk in raw.workouts {
+            if let z6 = wk.hrZoneSeconds6, z6.count >= 6 {
+                for i in 0..<6 { dedupZoneSec6[i] += max(z6[i], 0) }
+            } else if let m6 = wk.hrZoneMinutes6, m6.count >= 6 {
+                for i in 0..<6 { dedupZoneSec6[i] += max(m6[i], 0) * 60 }
+            }
         }
+        let z0Min = Int((Double(dedupZoneSec6[0]) / 60.0).rounded())
+        if z0Min > 0 { raw.hrZone0Minutes = max(raw.hrZone0Minutes ?? 0, z0Min) }
+        var z5 = raw.hrZoneMinutes.count >= 5 ? Array(raw.hrZoneMinutes.prefix(5)) : [0, 0, 0, 0, 0]
+        for i in 0..<5 {
+            let wkMin = Int((Double(dedupZoneSec6[i + 1]) / 60.0).rounded())
+            z5[i] = max(z5[i], wkMin)
+        }
+        if z5.reduce(0, +) > 0 { raw.hrZoneMinutes = z5 }
 
         // Avoid double-counting kcal if daily Helio Type 88 / live steps already include today's calories
         let allWksKcal = raw.workouts.reduce(0) { $0 + max($1.kcal, 0) }

@@ -127,12 +127,7 @@ struct WeeklyReviewScreen: View {
                         .foregroundColor(AiRedesignPalette.textPrimary)
                         .padding(.horizontal, 14)
                         .frame(height: 38)
-                        .background(
-                            Capsule()
-                                .fill(AiRedesignPalette.card)
-                                .shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2)
-                        )
-                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                        .background(AiLiquidGlassCapsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -170,13 +165,15 @@ struct WeeklyReviewScreen: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
                                     .background(
-                                        Capsule()
-                                            .fill(sel ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
-                                            .shadow(color: sel ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(sel ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.9)
+                                        Group {
+                                            if sel {
+                                                AiLiquidGlassCapsule(tint: AiRedesignPalette.primaryAccent)
+                                            } else {
+                                                Capsule()
+                                                    .fill(AiRedesignPalette.nestedTile)
+                                                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.85))
+                                            }
+                                        }
                                     )
                             }
                             .buttonStyle(.plain)

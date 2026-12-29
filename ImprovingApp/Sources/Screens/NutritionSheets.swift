@@ -547,7 +547,7 @@ struct NutritionGoalsSheet: View {
                     .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                    .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                 }
                 .buttonStyle(.plain)
 
@@ -565,8 +565,7 @@ struct NutritionGoalsSheet: View {
                     .foregroundColor(AiRedesignPalette.textPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Capsule().fill(AiRedesignPalette.card))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    .background(AiLiquidGlassCapsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -1049,7 +1048,7 @@ struct MealComposerSheet: View {
                     .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                    .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                 }
                 .buttonStyle(.plain)
 
@@ -1067,8 +1066,7 @@ struct MealComposerSheet: View {
                         .foregroundColor(AiRedesignPalette.coralPillFg)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .background(Capsule().fill(AiRedesignPalette.card))
-                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                        .background(AiLiquidGlassCapsule(tint: AiRedesignPalette.coralAccent))
                     }
                     .buttonStyle(.plain)
                 }

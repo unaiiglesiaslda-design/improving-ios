@@ -224,8 +224,13 @@ struct TrendMetricDetailScreen: View {
                             .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(active ? AiRedesignPalette.card : .clear))
-                            .overlay(Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.75))
+                            .background(
+                                Group {
+                                    if active {
+                                        AiLiquidGlassCapsule()
+                                    }
+                                }
+                            )
                     }
                     .buttonStyle(.plain)
                 }
@@ -539,8 +544,7 @@ struct HealthMetricDetailScreen: View {
                         .foregroundColor(displayVal != nil ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textMuted)
                         .padding(.horizontal, 10)
                         .frame(height: 34)
-                        .background(Capsule().fill(displayVal != nil ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
-                        .overlay(Capsule().strokeBorder(displayVal != nil ? AiRedesignPalette.emeraldPillFg.opacity(0.28) : AiRedesignPalette.cardBorder, lineWidth: 0.8))
+                        .background(AiLiquidGlassCapsule(tint: displayVal != nil ? AiRedesignPalette.emeraldPillFg : nil))
                     }
                     .padding(.top, 6)
 
@@ -572,13 +576,15 @@ struct HealthMetricDetailScreen: View {
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 8.5)
                                         .background(
-                                            Capsule()
-                                                .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
-                                                .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                                        )
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(active ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.9)
+                                            Group {
+                                                if active {
+                                                    AiLiquidGlassCapsule(tint: DetailSemanticColors.recoveryGreen)
+                                                } else {
+                                                    Capsule()
+                                                        .fill(AiRedesignPalette.nestedTile)
+                                                        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                                                }
+                                            }
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -853,11 +859,12 @@ struct HealthMetricDetailScreen: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(
-                                Capsule()
-                                    .fill(active ? AiRedesignPalette.card : Color.clear)
-                                    .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 3, y: 1)
+                                Group {
+                                    if active {
+                                        AiLiquidGlassCapsule()
+                                    }
+                                }
                             )
-                            .overlay(Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.75))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1239,8 +1246,17 @@ private struct HealthMonitorContinuousReadingsCard: View {
                                         .foregroundColor(isSelected ? pill.fg : AiRedesignPalette.textSecondary)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 6)
-                                        .background(Capsule().fill(isSelected ? pill.bg : AiRedesignPalette.nestedTile))
-                                        .overlay(Capsule().strokeBorder(isSelected ? pill.fg.opacity(0.32) : AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                                        .background(
+                                            Group {
+                                                if isSelected {
+                                                    AiLiquidGlassCapsule(tint: pill.fg)
+                                                } else {
+                                                    Capsule()
+                                                        .fill(AiRedesignPalette.nestedTile)
+                                                        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                                                }
+                                            }
+                                        )
                                 }
                                 .buttonStyle(.plain)
                             }

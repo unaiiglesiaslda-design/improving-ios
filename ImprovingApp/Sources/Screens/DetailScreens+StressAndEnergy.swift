@@ -619,6 +619,25 @@ private struct EstresSegmentedDial: View {
         }()
 
         ZStack {
+            // Subtle bioluminescent ambient glow behind the active stress dial
+            if hasData {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: statusColor.opacity(dark ? 0.22 : 0.12), location: 0.0),
+                                .init(color: statusColor.opacity(dark ? 0.06 : 0.03), location: 0.58),
+                                .init(color: Color.clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 72
+                        )
+                    )
+                    .frame(width: 146, height: 146)
+                    .allowsHitTesting(false)
+            }
+
             Canvas { ctx, size in
                 let center = CGPoint(x: size.width / 2.0, y: size.height / 2.0)
                 let outerR = min(size.width, size.height) * 0.48
@@ -640,6 +659,13 @@ private struct EstresSegmentedDial: View {
 
                     let isLit = hasData && i < litLimit
                     let zColor = tickZoneColor(fraction: frac)
+                    if isLit && dark {
+                        ctx.stroke(
+                            seg,
+                            with: .color(zColor.opacity(0.32)),
+                            style: StrokeStyle(lineWidth: 6.0, lineCap: .round)
+                        )
+                    }
                     let strokeColor = isLit
                         ? zColor
                         : zColor.opacity(dark ? 0.16 : 0.18)
@@ -918,8 +944,8 @@ struct EnergiaScreen: View {
         let clampedFrac = hasData ? min(max(Double(energyPercent) / 100.0, 0.04), 1.0) : 0.0
 
         HStack(alignment: .top, spacing: 12) {
-            // Left: Batería actual Card
-            AiSurfaceCard(cornerRadius: 22) {
+            // Left: Batería actual Card (Smoked Liquid Glass + Luminous Fluid Fill)
+            AiSurfaceCard(cornerRadius: 22, ambientTint: hasData ? batteryFillColor : nil) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center) {
                         Text("Batería actual")
@@ -927,9 +953,10 @@ struct EnergiaScreen: View {
                             .fontWeight(.medium)
                             .foregroundColor(AiRedesignPalette.textSecondary)
                         Spacer()
-                        Image(systemName: "bolt")
+                        Image(systemName: "bolt.fill")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(batteryFillColor)
+                            .shadow(color: batteryFillColor.opacity(AiRedesignPalette.isDark ? 0.55 : 0.18), radius: 5)
                     }
 
                     Spacer(minLength: 14)
@@ -943,20 +970,11 @@ struct EnergiaScreen: View {
 
                     Spacer(minLength: 18)
 
-                    GeometryReader { geo in
-                        let w = max(geo.size.width, 1)
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(AiRedesignPalette.trackFill)
-                                .frame(height: 10)
-                            if hasData {
-                                Capsule()
-                                    .fill(batteryFillColor)
-                                    .frame(width: max(12, w * CGFloat(clampedFrac)), height: 10)
-                            }
-                        }
-                    }
-                    .frame(height: 10)
+                    AiLiquidProgressBar(
+                        fraction: hasData ? clampedFrac : 0.0,
+                        tint: batteryFillColor,
+                        height: 10.5
+                    )
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, minHeight: 144, alignment: .leading)

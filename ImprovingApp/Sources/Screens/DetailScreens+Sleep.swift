@@ -241,7 +241,7 @@ struct SuenoDetailScreen: View {
                                     .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12.5)
-                                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                                    .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                             }
                             .buttonStyle(.plain)
                         } else if confirmedNaps.isEmpty {
@@ -1021,8 +1021,7 @@ struct SleepSessionDetailScreen: View {
                             }
                             .padding(.horizontal, 13)
                             .frame(height: 36)
-                            .background(Capsule().fill(AiRedesignPalette.card))
-                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                            .background(AiLiquidGlassCapsule(tint: sleepColor))
                         }
                     }
                     .padding(.top, 6)
@@ -1101,17 +1100,11 @@ struct SleepSessionDetailScreen: View {
                                                         .foregroundColor(item.color)
                                                         .lineLimit(1)
                                                 }
-                                                GeometryReader { geo in
-                                                    ZStack(alignment: .leading) {
-                                                        Capsule()
-                                                            .fill(DetailSemanticColors.ringTrack)
-                                                            .frame(height: 5.5)
-                                                        Capsule()
-                                                            .fill(item.color)
-                                                            .frame(width: geo.size.width * CGFloat(item.fillFrac), height: 5.5)
-                                                    }
-                                                }
-                                                .frame(height: 6)
+                                                AiLiquidProgressBar(
+                                                    fraction: item.fillFrac,
+                                                    tint: item.color,
+                                                    height: 6
+                                                )
                                             }
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 11)
@@ -1298,17 +1291,11 @@ struct SleepSessionDetailScreen: View {
                                     }
                                 }
 
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(DetailSemanticColors.ringTrack)
-                                            .frame(height: 7)
-                                        Capsule()
-                                            .fill(DetailSemanticColors.sleepBlue)
-                                            .frame(width: geo.size.width * CGFloat(clampedFrac), height: 7)
-                                    }
-                                }
-                                .frame(height: 8)
+                                AiLiquidProgressBar(
+                                    fraction: clampedFrac,
+                                    tint: DetailSemanticColors.sleepBlue,
+                                    height: 7.5
+                                )
 
                                 HStack {
                                     Text("Rápido")

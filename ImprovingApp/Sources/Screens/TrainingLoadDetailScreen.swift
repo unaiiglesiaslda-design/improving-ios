@@ -261,21 +261,11 @@ struct TrainingLoadDetailScreen: View {
                                             .foregroundColor(row.days > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                                             .frame(width: 44, alignment: .leading)
 
-                                        GeometryReader { geo in
-                                            let w = max(geo.size.width, 1)
-                                            ZStack(alignment: .leading) {
-                                                Capsule()
-                                                    .fill(AiRedesignPalette.trackFill)
-                                                    .frame(height: 6.5)
-                                                if row.percent > 0 {
-                                                    Capsule()
-                                                        .fill(rowBarColor)
-                                                        .frame(width: max(7, w * CGFloat(row.percent) / 100.0), height: 6.5)
-                                                }
-                                            }
-                                            .frame(maxHeight: .infinity)
-                                        }
-                                        .frame(height: 16)
+                                        AiLiquidProgressBar(
+                                            fraction: Double(row.percent) / 100.0,
+                                            tint: rowBarColor,
+                                            height: 6.5
+                                        )
 
                                         Text("\(row.percent)%")
                                             .font(.system(size: 13.5, weight: .semibold, design: .rounded))
@@ -442,13 +432,11 @@ struct TrainingLoadDetailScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9.5)
                 .background(
-                    Capsule()
-                        .fill(active ? AiRedesignPalette.card : Color.clear)
-                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                    Group {
+                        if active {
+                            AiLiquidGlassCapsule()
+                        }
+                    }
                 )
         }
         .buttonStyle(.plain)

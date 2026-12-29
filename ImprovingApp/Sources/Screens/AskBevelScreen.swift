@@ -239,15 +239,7 @@ struct AskBevelScreen: View {
                 }
                 .padding(.horizontal, 15)
                 .frame(height: 40)
-                .background(
-                    Capsule()
-                        .fill(AiRedesignPalette.card)
-                        .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
-                )
+                .background(AiLiquidGlassCapsule(useLiveBlur: true))
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 92)
@@ -672,7 +664,21 @@ struct AskBevelScreen: View {
                                 .font(.system(size: 15.5, weight: .bold))
                                 .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(width: 40, height: 40)
-                                .background(Circle().fill(AiRedesignPalette.primaryAccent))
+                                .background(
+                                    ZStack {
+                                        Circle().fill(AiRedesignPalette.primaryAccent)
+                                        Circle()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [Color.white.opacity(0.32), .clear],
+                                                    startPoint: .top,
+                                                    endPoint: .center
+                                                )
+                                            )
+                                    }
+                                    .shadow(color: AiRedesignPalette.primaryAccent.opacity(AiRedesignPalette.isDark ? 0.50 : 0.25), radius: 8, y: 2)
+                                )
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Enviar mensaje")
@@ -682,7 +688,21 @@ struct AskBevelScreen: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(width: 40, height: 40)
-                                .background(Circle().fill(AiRedesignPalette.primaryAccent))
+                                .background(
+                                    ZStack {
+                                        Circle().fill(AiRedesignPalette.primaryAccent)
+                                        Circle()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [Color.white.opacity(0.32), .clear],
+                                                    startPoint: .top,
+                                                    endPoint: .center
+                                                )
+                                            )
+                                    }
+                                    .shadow(color: AiRedesignPalette.primaryAccent.opacity(AiRedesignPalette.isDark ? 0.50 : 0.25), radius: 8, y: 2)
+                                )
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Iniciar llamada de voz en vivo")
@@ -693,13 +713,19 @@ struct AskBevelScreen: View {
         .padding(.horizontal, 15)
         .padding(.vertical, 14)
         .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(AiRedesignPalette.card)
-                .shadow(color: AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(AiRedesignPalette.isDark ? Color(hex: 0x0D1219, alpha: 0.62) : Color(hex: 0xF8FBFE, alpha: 0.68))
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(AiRedesignPalette.glassTopSheen)
+            }
+            .shadow(color: AiRedesignPalette.cardShadow, radius: 16, x: 0, y: 6)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                .strokeBorder(AiRedesignPalette.glassRimGradient(), lineWidth: 1.0)
         )
     }
 

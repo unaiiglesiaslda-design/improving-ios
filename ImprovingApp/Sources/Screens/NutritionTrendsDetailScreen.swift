@@ -1122,8 +1122,13 @@ struct NutritionTrendsDetailScreen: View {
                     .foregroundColor(!showTotalInsteadOfAvg ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5.5)
-                    .background(Capsule().fill(!showTotalInsteadOfAvg ? AiRedesignPalette.card : .clear))
-                    .overlay(Capsule().strokeBorder(!showTotalInsteadOfAvg ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
+                    .background(
+                        Group {
+                            if !showTotalInsteadOfAvg {
+                                AiLiquidGlassCapsule()
+                            }
+                        }
+                    )
             }
             .buttonStyle(.plain)
 
@@ -1136,8 +1141,13 @@ struct NutritionTrendsDetailScreen: View {
                     .foregroundColor(showTotalInsteadOfAvg ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5.5)
-                    .background(Capsule().fill(showTotalInsteadOfAvg ? AiRedesignPalette.card : .clear))
-                    .overlay(Capsule().strokeBorder(showTotalInsteadOfAvg ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.7))
+                    .background(
+                        Group {
+                            if showTotalInsteadOfAvg {
+                                AiLiquidGlassCapsule()
+                            }
+                        }
+                    )
             }
             .buttonStyle(.plain)
         }

@@ -2715,18 +2715,25 @@ public final class HealthKitReader: ObservableObject {
         return (steps, activeCals, deduplicatedItems)
     }
 
-    /// Deduplicates simultaneous Apple Watch + Amazfit Helio Strap / Zepp workouts overlapping the same session
-    /// (>= 55% of the shorter workout's duration) so double-recording never duplicates workouts or inflates Effort.
-    /// Keeps the richer workout (typically GPS/power/denser HR) while healing any missing calories, HR, or distance from the other.
+    /// Deduplicates simultaneous overlapping workouts in Apple Health (e.g. Apple Watch + Amazfit Helio Strap / Zepp,
+    /// Zepp duplicate entries, or Improving's own HealthKit export echo alongside Zepp/Watch) so double-recording NEVER
+    /// duplicates workouts or inflates daily Strain. Preserves sequential back-to-back sessions (`overlap <= 0`).
     public nonisolated static func deduplicateSimultaneousWorkouts(_ workouts: [WorkoutSummary]) -> [WorkoutSummary] {
         guard workouts.count >= 2 else { return workouts }
         func isHelioLabel(_ s: String?) -> Bool {
             let low = (s ?? "").lowercased()
             return low.contains("helio") || low.contains("zepp") || low.contains("amazfit") || low.contains("huami")
         }
+        func isImprovingEcho(_ s: String?) -> Bool {
+            (s ?? "").lowercased().contains("improving")
+        }
         func richnessScore(_ w: WorkoutSummary) -> Int {
             var sc = 0
-            if !isHelioLabel(w.sourceName) { sc += 15 } // Apple Watch native sensor telemetry preferred on exact ties
+            if isImprovingEcho(w.sourceName) {
+                sc -= 35 // Yield to native Watch or Zepp HKWorkout whenever both exist in Apple Health
+            } else if !isHelioLabel(w.sourceName) {
+                sc += 15 // Apple Watch native sensor telemetry preferred on exact ties
+            }
             if !w.routePoints.isEmpty { sc += 20 }
             if w.avgPowerW != nil { sc += 10 }
             sc += min(w.hrSamples.count, 80)
@@ -2781,15 +2788,15 @@ public final class HealthKitReader: ObservableObject {
             var mergedIntoExisting = false
             for idx in result.indices {
                 let existing = result[idx]
-                // Only collapse cross-source duplicates (e.g. Apple Watch + Amazfit Helio Strap recorded simultaneously)
-                let crossSource = isHelioLabel(existing.sourceName) != isHelioLabel(cand.sourceName)
-                guard crossSource else { continue }
                 let overlapStart = max(existing.startDate, cand.startDate)
                 let overlapEnd = min(existing.endDate, cand.endDate)
                 let overlapSec = overlapEnd.timeIntervalSince(overlapStart)
                 guard overlapSec > 0 else { continue }
                 let minDurSec = max(min(existing.endDate.timeIntervalSince(existing.startDate), cand.endDate.timeIntervalSince(cand.startDate)), 60.0)
-                if overlapSec / minDurSec >= 0.55 {
+                let startDiff = abs(existing.startDate.timeIntervalSince(cand.startDate))
+                let isDuplicate = (overlapSec / minDurSec >= 0.45)
+                    || (startDiff <= 180.0 && overlapSec >= 120.0 && (overlapSec / minDurSec) >= 0.30)
+                if isDuplicate {
                     if richnessScore(cand) > richnessScore(existing) {
                         result[idx] = mergePrimary(cand, healingFrom: existing)
                     } else {
@@ -3011,6 +3018,10 @@ public final class HealthKitReader: ObservableObject {
         // Extrema-preserving downsampling: NEVER drops the true workout peak (e.g. 174 bpm) or min sample!
         let storedHrSamples = Self.downsampleTimedSamples(hrDist.samples, maxPoints: 140)
         let srcName: String? = {
+            if let syncId = w.metadata?[HKMetadataKeySyncIdentifier] as? String,
+               syncId.hasPrefix("com.improving.helio.workout.") {
+                return "Improving"
+            }
             if Self.isZeppOrHelioSource(w) { return "Amazfit Helio Strap" }
             let s = w.sourceRevision.source.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !s.isEmpty { return s }

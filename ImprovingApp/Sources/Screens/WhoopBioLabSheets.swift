@@ -32,15 +32,14 @@ struct CircadianDigitalTwinDetailSheet: View {
                             .foregroundColor(AiRedesignPalette.textPrimary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2))
-                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                            .background(AiLiquidGlassCapsule())
                             .buttonStyle(.plain)
                     }
                 }
                 .padding(.top, 8)
 
                 // Header / PRC Live Action Card
-                AiSurfaceCard(cornerRadius: 22, borderColor: prcAccent.opacity(0.32)) {
+                AiSurfaceCard(cornerRadius: 22, borderColor: prcAccent.opacity(0.35), ambientTint: prcAccent) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             Image(systemName: snapshot.prcZone == .delay ? "moon.stars.fill" : (snapshot.prcZone == .advance ? "sun.max.fill" : "bolt.fill"))
@@ -305,8 +304,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                     .foregroundColor(AiRedesignPalette.textPrimary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                    .background(AiLiquidGlassCapsule())
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 8)
@@ -360,24 +358,87 @@ struct VagalResonanceBiofeedbackSheet: View {
                 }
 
                 // Main Breathing Orb + Live RSA Waveform Card
-                AiSurfaceCard(cornerRadius: 22) {
+                AiSurfaceCard(cornerRadius: 22, ambientTint: AiRedesignPalette.primaryAccent) {
                     VStack(spacing: 16) {
                         let scale: CGFloat = {
                             guard bio.vagalActive else { return 0.96 }
                             let p = CGFloat(bio.vagalMetrics.phaseProgress)
                             return bio.vagalMetrics.breathPhase == .inhale ? (0.72 + 0.34 * p) : (1.06 - 0.34 * p)
                         }()
+                        let orbDark = AiRedesignPalette.isDark
+                        let orbTint = bio.vagalActive ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent
 
                         ZStack {
+                            // Soft bioluminescent outer halo
                             Circle()
-                                .fill(AiRedesignPalette.isDark ? Color(hex: 0x16261E) : Color(hex: 0xDCE3E6))
-                                .frame(width: 172, height: 172)
-
-                            Circle()
-                                .fill(AiRedesignPalette.primaryAccent)
-                                .frame(width: 104, height: 104)
-                                .scaleEffect(scale)
+                                .fill(
+                                    RadialGradient(
+                                        colors: [
+                                            orbTint.opacity(orbDark ? 0.34 : 0.22),
+                                            orbTint.opacity(orbDark ? 0.08 : 0.05),
+                                            Color.clear
+                                        ],
+                                        center: .center,
+                                        startRadius: 22,
+                                        endRadius: 96
+                                    )
+                                )
+                                .frame(width: 192, height: 192)
+                                .scaleEffect(0.88 + (scale - 0.72) * 0.45)
                                 .animation(.linear(duration: 0.14), value: scale)
+
+                            // Smoked crystal containment ring
+                            Circle()
+                                .fill(AiRedesignPalette.glassCardGradient)
+                                .frame(width: 166, height: 166)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(AiRedesignPalette.glassRimGradient(accent: orbTint), lineWidth: 1.0)
+                                )
+
+                            // 3D Liquid Glass Core Sphere
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [
+                                                Color.white.opacity(orbDark ? 0.42 : 0.55),
+                                                orbTint,
+                                                orbTint.opacity(orbDark ? 0.65 : 0.88)
+                                            ],
+                                            center: UnitPoint(x: 0.36, y: 0.28),
+                                            startRadius: 4,
+                                            endRadius: 64
+                                        )
+                                    )
+                                // Curved glass dome specular crescent
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: Color.white.opacity(orbDark ? 0.46 : 0.62), location: 0.0),
+                                                .init(color: Color.white.opacity(0.08), location: 0.36),
+                                                .init(color: Color.clear, location: 0.62)
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .padding(4)
+                                Circle()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.65), orbTint.opacity(0.30)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 1.1
+                                    )
+                            }
+                            .frame(width: 108, height: 108)
+                            .shadow(color: orbTint.opacity(orbDark ? 0.55 : 0.30), radius: 16, y: 4)
+                            .scaleEffect(scale)
+                            .animation(.linear(duration: 0.14), value: scale)
 
                             VStack(spacing: 2) {
                                 Text(bio.vagalActive ? bio.vagalMetrics.breathPhase.spanishLabel : "Listo")
@@ -386,12 +447,12 @@ struct VagalResonanceBiofeedbackSheet: View {
                                 Text(String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), bio.vagalActive ? bio.vagalTargetRpm : manualTargetRpm))
                                     .font(.system(size: 12, weight: .medium, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid.opacity(0.85))
+                                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid.opacity(0.88))
                                 if bio.vagalActive {
                                     Text(formatClock(bio.vagalElapsedSec))
                                         .font(ImprovingFont.microLabel(10))
                                         .monospacedDigit()
-                                        .foregroundColor(AiRedesignPalette.primaryAccentOnSolid.opacity(0.75))
+                                        .foregroundColor(AiRedesignPalette.primaryAccentOnSolid.opacity(0.78))
                                 }
                             }
                         }
@@ -555,7 +616,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                     .foregroundColor(bio.vagalActive ? .white : AiRedesignPalette.activeGreenOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Capsule().fill(bio.vagalActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.activeGreen))
+                    .background(AiLiquidPrimaryPill(tint: bio.vagalActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.activeGreen))
                 }
                 .buttonStyle(.plain)
                 .disabled(!store.hasAnyLiveBandConnected || (store.whoopConnected && telemetry.isOffloadingHistory))
@@ -586,12 +647,11 @@ struct VagalResonanceBiofeedbackSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9)
                 .background(
-                    Capsule()
-                        .fill(active ? AiRedesignPalette.nestedTile : .clear)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.8)
+                    Group {
+                        if active {
+                            AiLiquidGlassCapsule()
+                        }
+                    }
                 )
         }
         .buttonStyle(.plain)
@@ -657,15 +717,14 @@ struct CardioZoneHapticCoachSheet: View {
                                 .foregroundColor(AiRedesignPalette.textPrimary)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
-                                .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2))
-                                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                                .background(AiLiquidGlassCapsule())
                                 .buttonStyle(.plain)
                         }
                     }
                     .padding(.top, 8)
 
                     // Live BPM Status Card
-                    AiSurfaceCard(cornerRadius: 22, borderColor: bio.cardioActive ? currentStatusColor.opacity(0.45) : nil) {
+                    AiSurfaceCard(cornerRadius: 22, borderColor: bio.cardioActive ? currentStatusColor.opacity(0.45) : nil, ambientTint: bio.cardioActive ? currentStatusColor : nil) {
                         VStack(spacing: 6) {
                             Text(bio.cardioActive ? bio.cardioStatus.spanishLabel.uppercased() : "COACH SILENCIOSO DE CARDIO")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -739,12 +798,30 @@ struct CardioZoneHapticCoachSheet: View {
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 13)
                                         .background(
-                                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                                .fill(active ? AiRedesignPalette.activeGreen : AiRedesignPalette.nestedTile)
+                                            Group {
+                                                if active {
+                                                    ZStack {
+                                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                            .fill(AiRedesignPalette.activeGreen)
+                                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                            .fill(
+                                                                LinearGradient(
+                                                                    colors: [Color.white.opacity(0.32), Color.clear],
+                                                                    startPoint: .top,
+                                                                    endPoint: .center
+                                                                )
+                                                            )
+                                                    }
+                                                    .shadow(color: AiRedesignPalette.activeGreen.opacity(AiRedesignPalette.isDark ? 0.36 : 0.22), radius: 9, y: 3)
+                                                } else {
+                                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                        .fill(AiRedesignPalette.nestedTile)
+                                                }
+                                            }
                                         )
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                                .strokeBorder(active ? .clear : AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                                                .strokeBorder(active ? Color.white.opacity(0.38) : AiRedesignPalette.nestedBorder, lineWidth: 0.8)
                                         )
                                     }
                                     .buttonStyle(.plain)
@@ -805,7 +882,7 @@ struct CardioZoneHapticCoachSheet: View {
                 .foregroundColor(bio.cardioActive ? .white : AiRedesignPalette.activeGreenOnSolid)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
-                .background(Capsule().fill(bio.cardioActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.activeGreen))
+                .background(AiLiquidPrimaryPill(tint: bio.cardioActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.activeGreen))
             }
             .buttonStyle(.plain)
             .disabled(!store.hasAnyLiveBandConnected)
@@ -874,8 +951,7 @@ struct OrthostaticTestSheet: View {
                         .foregroundColor(AiRedesignPalette.textPrimary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2))
-                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                        .background(AiLiquidGlassCapsule())
                         .buttonStyle(.plain)
                     }
                 }
@@ -899,7 +975,7 @@ struct OrthostaticTestSheet: View {
                 }
 
                 // Active Protocol Hero Card
-                AiSurfaceCard(cornerRadius: 22) {
+                AiSurfaceCard(cornerRadius: 22, ambientTint: bio.orthoActive ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent) {
                     VStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -968,7 +1044,7 @@ struct OrthostaticTestSheet: View {
                     .foregroundColor(bio.orthoActive ? .white : AiRedesignPalette.primaryAccentOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Capsule().fill(bio.orthoActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.primaryAccent))
+                    .background(AiLiquidPrimaryPill(tint: bio.orthoActive ? DetailSemanticColors.hrCoral : AiRedesignPalette.primaryAccent))
                 }
                 .buttonStyle(.plain)
                 .disabled(!store.hasAnyLiveBandConnected || (store.whoopConnected && telemetry.isOffloadingHistory))

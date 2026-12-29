@@ -330,12 +330,7 @@ struct DetailPillarTopBar: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(
-                Capsule()
-                    .fill(AiRedesignPalette.card)
-                    .shadow(color: AiRedesignPalette.cardShadow, radius: 6, x: 0, y: 2)
-            )
-            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+            .background(AiLiquidGlassCapsule(useLiveBlur: true))
             .padding(.horizontal, 82)
 
             // Leading back circle & trailing dual-action capsule
@@ -374,12 +369,7 @@ struct DetailPillarTopBar: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 38)
-                .background(
-                    Capsule()
-                        .fill(AiRedesignPalette.card)
-                        .shadow(color: AiRedesignPalette.cardShadow, radius: 6, x: 0, y: 2)
-                )
-                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                .background(AiLiquidGlassCapsule(useLiveBlur: true))
             }
         }
     }
@@ -402,16 +392,52 @@ struct DetailPillarRing: View {
         let isDark = AiRedesignPalette.isDark
 
         ZStack {
+            // Soft bioluminescent liquid ambient aura radiating from the active arc
+            if clamped > 0.004 {
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(clamped, 0.02)))
+                    .stroke(
+                        accentColor.opacity(isDark ? 0.42 : 0.20),
+                        style: StrokeStyle(lineWidth: lineWidth + 5.5, lineCap: .round)
+                    )
+                    .blur(radius: isDark ? 9.5 : 5.0)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: size - lineWidth * 1.44, height: size - lineWidth * 1.44)
+                    .allowsHitTesting(false)
+            }
+
             Canvas { ctx, sz in
                 let center = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
                 let radius = min(sz.width, sz.height) * 0.5 - lineWidth * 0.72
                 let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
 
-                // 1. Base track groove
+                // 1. Sculpted smoked-crystal glass ring channel + outer/inner rim catches
                 ctx.stroke(
                     Path(ellipseIn: rect),
                     with: .color(DetailSemanticColors.ringTrack),
                     style: StrokeStyle(lineWidth: lineWidth)
+                )
+                let outerRimR = radius + lineWidth * 0.5
+                let outerRimRect = CGRect(x: center.x - outerRimR, y: center.y - outerRimR, width: outerRimR * 2, height: outerRimR * 2)
+                ctx.stroke(
+                    Path(ellipseIn: outerRimRect),
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(isDark ? 0.20 : 0.85),
+                            Color.white.opacity(isDark ? 0.04 : 0.18),
+                            Color.clear
+                        ]),
+                        startPoint: CGPoint(x: center.x, y: outerRimRect.minY),
+                        endPoint: CGPoint(x: center.x, y: outerRimRect.maxY)
+                    ),
+                    style: StrokeStyle(lineWidth: 0.95)
+                )
+                let innerRimR = radius - lineWidth * 0.5
+                let innerRimRect = CGRect(x: center.x - innerRimR, y: center.y - innerRimR, width: innerRimR * 2, height: innerRimR * 2)
+                ctx.stroke(
+                    Path(ellipseIn: innerRimRect),
+                    with: .color(Color.white.opacity(isDark ? 0.06 : 0.35)),
+                    style: StrokeStyle(lineWidth: 0.75)
                 )
 
                 // 2. Optional hatched optimal target-zone band (Strain ring)
@@ -421,15 +447,13 @@ struct DetailPillarRing: View {
                     if hi > lo + 0.01 {
                         let startDeg = -90.0 + lo * 360.0
                         let endDeg = -90.0 + hi * 360.0
-                        // Subtle translucent warm zone wash
                         var zoneArc = Path()
                         zoneArc.addArc(center: center, radius: radius, startAngle: .degrees(startDeg), endAngle: .degrees(endDeg), clockwise: false)
                         ctx.stroke(
                             zoneArc,
-                            with: .color(accentColor.opacity(isDark ? 0.16 : 0.14)),
+                            with: .color(accentColor.opacity(isDark ? 0.20 : 0.15)),
                             style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
                         )
-                        // Fine radial hatch ticks inside target band
                         let tickStepDeg = 6.5
                         var deg = startDeg + tickStepDeg * 0.7
                         while deg < endDeg - 2.0 {
@@ -439,10 +463,9 @@ struct DetailPillarRing: View {
                             var hatch = Path()
                             hatch.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * rIn, y: center.y + CGFloat(sin(rad)) * rIn))
                             hatch.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * rOut, y: center.y + CGFloat(sin(rad)) * rOut))
-                            ctx.stroke(hatch, with: .color(accentColor.opacity(isDark ? 0.48 : 0.42)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            ctx.stroke(hatch, with: .color(accentColor.opacity(isDark ? 0.52 : 0.44)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                             deg += tickStepDeg
                         }
-                        // Crisp dark/white boundary ticks framing the target zone
                         let boundColor = isDark ? Color.white.opacity(0.90) : Color(hex: 0x151B1E).opacity(0.88)
                         for bDeg in [startDeg, endDeg] {
                             let rad = bDeg * .pi / 180.0
@@ -456,7 +479,7 @@ struct DetailPillarRing: View {
                     }
                 }
 
-                // 3. Active progress arc
+                // 3. Active luminous bioluminescent liquid arc + internal glass specular streak
                 if clamped > 0.004 {
                     let sweep = max(clamped, 0.02)
                     var prog = Path()
@@ -467,13 +490,34 @@ struct DetailPillarRing: View {
                         endAngle: .degrees(-90.0 + sweep * 360.0),
                         clockwise: false
                     )
-                    ctx.stroke(prog, with: .color(accentColor), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    ctx.stroke(
+                        prog,
+                        with: .linearGradient(
+                            Gradient(colors: [accentColor.opacity(0.88), accentColor, accentColor.opacity(0.96)]),
+                            startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                            endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                        ),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                    )
+                    var specArc = Path()
+                    specArc.addArc(
+                        center: center,
+                        radius: radius - lineWidth * 0.14,
+                        startAngle: .degrees(-90.0),
+                        endAngle: .degrees(-90.0 + sweep * 360.0),
+                        clockwise: false
+                    )
+                    ctx.stroke(
+                        specArc,
+                        with: .color(Color.white.opacity(isDark ? 0.34 : 0.44)),
+                        style: StrokeStyle(lineWidth: max(2.2, lineWidth * 0.22), lineCap: .round)
+                    )
                 } else if showZeroBaselineArc {
                     let topPt = CGPoint(x: center.x, y: center.y - radius)
                     let dotR = lineWidth * 0.45
                     ctx.fill(
                         Path(ellipseIn: CGRect(x: topPt.x - dotR, y: topPt.y - dotR, width: dotR * 2, height: dotR * 2)),
-                        with: .color(accentColor.opacity(0.75))
+                        with: .color(accentColor.opacity(0.82))
                     )
                 }
             }
@@ -574,14 +618,18 @@ struct DetailInlineAiCoachingCard: View {
             let loading = store.isLoadingCoaching(for: section)
             let taskKey = "\(store.coachingSlotKey(for: section))_\(clockTick)"
 
-            AiSurfaceCard(cornerRadius: 22) {
+            AiSurfaceCard(cornerRadius: 22, ambientTint: accentTint) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: iconName)
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(accentTint)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 32, height: 32)
                             .background(Circle().fill(accentSoftBg))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(accentTint.opacity(AiRedesignPalette.isDark ? 0.36 : 0.22), lineWidth: 0.8)
+                            )
 
                         if let c = card {
                             Text(c.headline)

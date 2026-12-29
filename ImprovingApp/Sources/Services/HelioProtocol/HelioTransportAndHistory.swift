@@ -2213,18 +2213,9 @@ enum HelioHistoryDayAggregator {
                 nativeWks.append(item)
             }
 
-            // Deduplicate auto-detected workouts against native GDSP strap workouts
-            let autoWks = (autoWorkoutsByDay[iso] ?? []).filter { autoWk in
-                guard let aStart = autoWk.startEpochSec else { return true }
-                let aEnd = aStart + Int64(max(autoWk.totalDurationSec ?? autoWk.durationMin * 60, 60))
-                return !nativeWks.contains { nat in
-                    guard let nStart = nat.startEpochSec else { return false }
-                    let nEnd = nStart + Int64(max(nat.totalDurationSec ?? nat.durationMin * 60, 60))
-                    let overlap = min(aEnd, nEnd) - max(aStart, nStart)
-                    return overlap >= 180 || abs(aStart - nStart) <= 600
-                }
-            }
-            let combinedWks = (nativeWks + autoWks).sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
+            // Deduplicate native GDSP workouts (including near-duplicate Type 5 summaries) + auto-detected workouts
+            let autoWks = autoWorkoutsByDay[iso] ?? []
+            let combinedWks = WatchRawDaySnapshot.deduplicateWorkouts(nativeWks + autoWks)
             if !combinedWks.isEmpty {
                 snap.workouts = combinedWks
                 if let bestHrr = combinedWks.compactMap(\.hrRecovery1MinBpm).max() {

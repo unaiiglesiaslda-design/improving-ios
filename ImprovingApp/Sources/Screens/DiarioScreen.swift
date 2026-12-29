@@ -163,8 +163,7 @@ struct DiarioScreen: View {
                     .foregroundColor(todayCompleted ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5.5)
-                    .background(Capsule().fill(todayCompleted ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
-                    .overlay(Capsule().strokeBorder(todayCompleted ? AiRedesignPalette.emeraldPillFg.opacity(0.28) : AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                    .background(AiLiquidGlassCapsule(tint: todayCompleted ? AiRedesignPalette.emeraldPillFg : nil))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
@@ -203,8 +202,7 @@ struct DiarioScreen: View {
                             .foregroundColor(AiRedesignPalette.primaryAccent)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(AiRedesignPalette.card))
-                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                            .background(AiLiquidGlassCapsule(tint: AiRedesignPalette.primaryAccent))
                         }
                         .buttonStyle(.plain)
                     }
@@ -367,13 +365,11 @@ struct DiarioScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background(
-                        Capsule()
-                            .fill(active ? AiRedesignPalette.card : Color.clear)
-                            .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                        Group {
+                            if active {
+                                AiLiquidGlassCapsule(tint: AiRedesignPalette.primaryAccent)
+                            }
+                        }
                     )
                 }
                 .buttonStyle(.plain)
@@ -951,12 +947,7 @@ struct JournalInsightsScreen: View {
                     }
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .background(
-                        Capsule()
-                            .fill(AiRedesignPalette.card)
-                            .shadow(color: AiRedesignPalette.cardShadow, radius: 5, y: 2)
-                    )
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    .background(AiLiquidGlassCapsule(tint: AiRedesignPalette.primaryAccent))
                 }
                 .padding(.top, 6)
 
@@ -998,13 +989,11 @@ struct JournalInsightsScreen: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
                                 .background(
-                                    Capsule()
-                                        .fill(active ? AiRedesignPalette.card : Color.clear)
-                                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                                    Group {
+                                        if active {
+                                            AiLiquidGlassCapsule(tint: AiRedesignPalette.primaryAccent)
+                                        }
+                                    }
                                 )
                         }
                         .buttonStyle(.plain)
@@ -1082,13 +1071,11 @@ struct JournalInsightsScreen: View {
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.primaryAccent)
                             }
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(AiRedesignPalette.trackFill).frame(height: 7)
-                                    Capsule().fill(AiRedesignPalette.primaryAccent).frame(width: max(8, geo.size.width * CGFloat(frac)), height: 7)
-                                }
-                            }
-                            .frame(height: 7)
+                            AiLiquidProgressBar(
+                                fraction: frac,
+                                tint: AiRedesignPalette.primaryAccent,
+                                height: 7.5
+                            )
                             Text("Llevas \(daysLogged) día(s) registrado(s). Los porcentajes de impacto se desbloquean al cumplir 30 días de seguimiento real con positivos (✓) y negativos (✕).")
                                 .font(ImprovingFont.body(12.5))
                                 .foregroundColor(AiRedesignPalette.textSecondary)

@@ -130,8 +130,7 @@ struct LiveVoiceCallView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(AiRedesignPalette.card))
-                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                        .background(AiLiquidGlassCapsule(tint: toast.hasPrefix("✓") ? AiRedesignPalette.activeGreen : AiRedesignPalette.primaryAccent))
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
@@ -259,12 +258,7 @@ struct LiveVoiceCallView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 38)
-                    .background(
-                        Capsule()
-                            .fill(AiRedesignPalette.card)
-                            .shadow(color: AiRedesignPalette.cardShadow, radius: 6, x: 0, y: 2)
-                    )
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    .background(AiLiquidGlassCapsule(useLiveBlur: true))
                 }
                 .accessibilityLabel("Elegir voz de la IA")
             }
@@ -439,13 +433,27 @@ struct LiveVoiceCallView: View {
                         .foregroundColor(controller.isMuted ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textPrimary)
                         .frame(width: 60, height: 60)
                         .background(
-                            Circle()
-                                .fill(controller.isMuted ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card)
-                                .shadow(color: AiRedesignPalette.cardShadow, radius: 10, x: 0, y: 3)
+                            ZStack {
+                                if controller.isMuted {
+                                    Circle().fill(AiRedesignPalette.primaryAccent)
+                                } else {
+                                    Circle().fill(.ultraThinMaterial)
+                                    Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                                }
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(AiRedesignPalette.isDark ? 0.20 : 0.85), .clear],
+                                            startPoint: .top,
+                                            endPoint: .center
+                                        )
+                                    )
+                            }
+                            .shadow(color: controller.isMuted ? AiRedesignPalette.primaryAccent.opacity(0.40) : AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
                         )
                         .overlay(
                             Circle()
-                                .strokeBorder(controller.isMuted ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                                .strokeBorder(AiRedesignPalette.glassRimGradient(accent: controller.isMuted ? AiRedesignPalette.primaryAccent : nil), lineWidth: 1.0)
                         )
                 }
                 .buttonStyle(.plain)
@@ -469,17 +477,27 @@ struct LiveVoiceCallView: View {
                     controller.interruptOrAdvanceTurn()
                 } label: {
                     ZStack {
-                        Circle()
-                            .fill(AiRedesignPalette.card)
-                            .shadow(color: AiRedesignPalette.cardShadow, radius: 10, x: 0, y: 3)
-                            .frame(width: 60, height: 60)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        canInterrupt ? AiRedesignPalette.primaryAccent.opacity(0.55) : AiRedesignPalette.cardBorder,
-                                        lineWidth: canInterrupt ? 1.2 : 0.9
+                        ZStack {
+                            Circle().fill(.ultraThinMaterial)
+                            Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(AiRedesignPalette.isDark ? 0.20 : 0.85), .clear],
+                                        startPoint: .top,
+                                        endPoint: .center
                                     )
-                            )
+                                )
+                        }
+                        .shadow(color: canInterrupt ? AiRedesignPalette.primaryAccent.opacity(0.32) : AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
+                        .frame(width: 60, height: 60)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    AiRedesignPalette.glassRimGradient(accent: canInterrupt ? AiRedesignPalette.primaryAccent : nil),
+                                    lineWidth: canInterrupt ? 1.2 : 1.0
+                                )
+                        )
                         if isBusy {
                             ProgressView()
                                 .tint(AiRedesignPalette.primaryAccent)
@@ -510,7 +528,7 @@ struct LiveVoiceCallView: View {
 
             Spacer()
 
-            // Right: Hang Up (Terracotta Coral)
+            // Right: Hang Up (Glossy Coral Crystal)
             VStack(spacing: 8) {
                 Button {
                     AppHaptics.mediumImpact()
@@ -522,10 +540,20 @@ struct LiveVoiceCallView: View {
                         .foregroundColor(.white)
                         .frame(width: 60, height: 60)
                         .background(
-                            Circle()
-                                .fill(AiRedesignPalette.coralAccent)
-                                .shadow(color: AiRedesignPalette.coralAccent.opacity(0.32), radius: 12, x: 0, y: 4)
+                            ZStack {
+                                Circle().fill(AiRedesignPalette.coralAccent)
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.28), .clear],
+                                            startPoint: .top,
+                                            endPoint: .center
+                                        )
+                                    )
+                            }
+                            .shadow(color: AiRedesignPalette.coralAccent.opacity(0.45), radius: 14, x: 0, y: 4)
                         )
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Colgar llamada")

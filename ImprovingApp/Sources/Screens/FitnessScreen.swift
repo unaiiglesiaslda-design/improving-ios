@@ -565,17 +565,11 @@ struct FitnessScreen: View {
                         .foregroundColor(AiRedesignPalette.textPrimary)
                 }
 
-                GeometryReader { geo in
-                    let w = max(geo.size.width, 1)
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(AiRedesignPalette.trackFill).frame(height: 5.5)
-                        if frac > 0 {
-                            Capsule().fill(accent).frame(width: max(8, w * CGFloat(frac)), height: 5.5)
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                }
-                .frame(height: 7)
+                AiLiquidProgressBar(
+                    fraction: frac,
+                    tint: accent,
+                    height: 6
+                )
 
                 Text(captionText)
                     .font(ImprovingFont.caption(11.5))
@@ -1239,7 +1233,7 @@ struct StrengthSessionLoggerSheet: View {
                                     .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
                                     .padding(.horizontal, 15)
                                     .padding(.vertical, 10)
-                                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                                    .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1270,7 +1264,7 @@ struct StrengthSessionLoggerSheet: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
                             .background(
-                                Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
+                                AiLiquidPrimaryPill(tint: dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
                             )
                     }
                     .buttonStyle(.plain)
@@ -2424,8 +2418,7 @@ private struct FitnessDayHeaderStrip: View {
                     .foregroundColor(AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(AiRedesignPalette.card))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                    .background(AiLiquidGlassCapsule())
 
                 Spacer(minLength: 4)
 
@@ -2445,8 +2438,7 @@ private struct FitnessDayHeaderStrip: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(AiRedesignPalette.card))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                    .background(AiLiquidGlassCapsule())
                 }
                 .buttonStyle(.plain)
 
@@ -2455,8 +2447,7 @@ private struct FitnessDayHeaderStrip: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundColor(AiRedesignPalette.textPrimary)
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(AiRedesignPalette.card))
-                        .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                        .background(AiLiquidGlassCapsule())
                 }
 
                 Menu {
@@ -2472,8 +2463,7 @@ private struct FitnessDayHeaderStrip: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(AiRedesignPalette.textPrimary)
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(AiRedesignPalette.card))
-                        .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                        .background(AiLiquidGlassCapsule())
                 }
             }
             .padding(.horizontal, 16)

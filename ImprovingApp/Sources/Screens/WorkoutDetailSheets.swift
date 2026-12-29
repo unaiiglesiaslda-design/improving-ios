@@ -73,8 +73,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
                         .foregroundColor(AiRedesignPalette.textPrimary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(AiRedesignPalette.card))
-                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                        .background(AiLiquidGlassCapsule())
                 }
                 .buttonStyle(.plain)
 
@@ -114,10 +113,11 @@ struct WorkoutAIExerciseLoggerSheet: View {
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 9)
                                         .background(
-                                            Capsule().fill(active ? AiRedesignPalette.card : Color.clear)
-                                        )
-                                        .overlay(
-                                            Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.7)
+                                            Group {
+                                                if active {
+                                                    AiLiquidGlassCapsule()
+                                                }
+                                            }
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -230,7 +230,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
                     .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
+                    .background(AiLiquidPrimaryPill(tint: dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
                 }
                 .buttonStyle(.plain)
             }

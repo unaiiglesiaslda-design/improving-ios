@@ -1,72 +1,70 @@
 import SwiftUI
 
-// MARK: - Scoped Home Redesign Palette (Light & Dark — Leaves All Other Screens Intact!)
+// MARK: - Scoped Home Smoked Liquid Glass Palette (Dark Obsidian Glass & Light Frosted Crystal)
 
 private enum HomeRedesignPalette {
     static var isDark: Bool { BevelColors.isDarkMode }
 
-    // Surfaces
-    static var canvas: Color { isDark ? Color(hex: 0x050607) : Color(hex: 0xEAEEF0) }
-    static var card: Color { isDark ? Color(hex: 0x111316) : Color(hex: 0xF7F9FA) }
-    static var cardBorder: Color { isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
-    static var cardShadow: Color { isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.045) }
-    static var nestedTile: Color { isDark ? Color(hex: 0x181B20) : Color(hex: 0xEEF2F4) }
-    static var nestedBorder: Color { isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045) }
-    static var pillFill: Color { isDark ? Color(hex: 0x121519) : Color(hex: 0xF5F8F9) }
-    static var divider: Color { isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06) }
-    static var ringTrack: Color { isDark ? Color(hex: 0x1E2228) : Color(hex: 0xDCE1E4) }
-    static var rangeTrack: Color { isDark ? Color(hex: 0x252A32) : Color(hex: 0xDCE1E4) }
-    static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.11) }
+    // Surfaces (delegating optical smoked-crystal glass tokens to AiRedesignPalette)
+    static var canvas: Color { AiRedesignPalette.canvas }
+    static var card: Color { AiRedesignPalette.card }
+    static var cardBorder: Color { AiRedesignPalette.cardBorder }
+    static var cardShadow: Color { AiRedesignPalette.cardShadow }
+    static var nestedTile: Color { AiRedesignPalette.nestedTile }
+    static var nestedBorder: Color { AiRedesignPalette.nestedBorder }
+    static var pillFill: Color { isDark ? Color(hex: 0x131922) : Color(hex: 0xF5F8FB) }
+    static var divider: Color { AiRedesignPalette.divider }
+    static var ringTrack: Color { isDark ? Color(hex: 0x1A2029) : Color(hex: 0xD8E0E6) }
+    static var rangeTrack: Color { isDark ? Color(hex: 0x1E2530) : Color(hex: 0xD9E1E7) }
+    static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.12) }
 
     // Typography
-    static var textPrimary: Color { isDark ? Color(hex: 0xF3F5F7) : Color(hex: 0x151B1E) }
-    static var textSecondary: Color { isDark ? Color(hex: 0x9199A3) : Color(hex: 0x5B666D) }
-    static var textMuted: Color { isDark ? Color(hex: 0x676F79) : Color(hex: 0x89949B) }
+    static var textPrimary: Color { AiRedesignPalette.textPrimary }
+    static var textSecondary: Color { AiRedesignPalette.textSecondary }
+    static var textMuted: Color { AiRedesignPalette.textMuted }
 
-    // Organic Refined Accents
-    static var strainAccent: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
-    static var recoveryAccent: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5D9E73) }
-    static var sleepAccent: Color { isDark ? Color(hex: 0x6DA3F4) : Color(hex: 0x6F8EAE) }
-    static var hrLine: Color { isDark ? Color(hex: 0xDA7674) : Color(hex: 0xB35E5E) }
-    static var workoutAccent: Color { isDark ? Color(hex: 0xE59A52) : Color(hex: 0xC98245) }
+    // Organic Refined Accents (bioluminescent liquid palette)
+    static var strainAccent: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xC68A57) }
+    static var recoveryAccent: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x4A9666) }
+    static var sleepAccent: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x527DA6) }
+    static var hrLine: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB35E5E) }
+    static var workoutAccent: Color { isDark ? Color(hex: 0xECA358) : Color(hex: 0xC98245) }
     static var sleepBandFill: Color { isDark ? Color.white.opacity(0.055) : Color(hex: 0x8AA0B2, alpha: 0.16) }
 
     // Soft Badges
-    static var emeraldPillBg: Color { isDark ? Color(hex: 0x142A1F) : Color(hex: 0xDDEBE2) }
-    static var emeraldPillFg: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x3A7A50) }
-    static var amberPillBg: Color { isDark ? Color(hex: 0x2F2317) : Color(hex: 0xEFE3D5) }
-    static var amberPillFg: Color { isDark ? Color(hex: 0xE5A058) : Color(hex: 0x9F642B) }
-    static var coralPillBg: Color { isDark ? Color(hex: 0x331B1C) : Color(hex: 0xF1DFDF) }
-    static var coralPillFg: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xA84A4A) }
-    static var bluePillBg: Color { isDark ? Color(hex: 0x162233) : Color(hex: 0xDFE8F0) }
-    static var bluePillFg: Color { isDark ? Color(hex: 0x79AEF8) : Color(hex: 0x4A6E91) }
+    static var emeraldPillBg: Color { AiRedesignPalette.emeraldPillBg }
+    static var emeraldPillFg: Color { AiRedesignPalette.emeraldPillFg }
+    static var amberPillBg: Color { AiRedesignPalette.amberPillBg }
+    static var amberPillFg: Color { AiRedesignPalette.amberPillFg }
+    static var coralPillBg: Color { AiRedesignPalette.coralPillBg }
+    static var coralPillFg: Color { AiRedesignPalette.coralPillFg }
+    static var bluePillBg: Color { AiRedesignPalette.bluePillBg }
+    static var bluePillFg: Color { AiRedesignPalette.bluePillFg }
 
     // 4-Zone Stress Bar Tints (Inactive & Active)
-    static var stressRestInactive: Color { isDark ? Color(hex: 0x1C2836) : Color(hex: 0xCBD6E0) }
-    static var stressRestActive: Color { isDark ? Color(hex: 0x6DA3F4) : Color(hex: 0x6A8EAE) }
-    static var stressLowInactive: Color { isDark ? Color(hex: 0x162B20) : Color(hex: 0xCBE0D2) }
-    static var stressLowActive: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5D9E73) }
-    static var stressMedInactive: Color { isDark ? Color(hex: 0x33271D) : Color(hex: 0xE3D0BE) }
-    static var stressMedActive: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
-    static var stressHighInactive: Color { isDark ? Color(hex: 0x361E20) : Color(hex: 0xE2C7C7) }
-    static var stressHighActive: Color { isDark ? Color(hex: 0xDA7674) : Color(hex: 0xB85C5C) }
+    static var stressRestInactive: Color { isDark ? Color(hex: 0x1A2736) : Color(hex: 0xCBD6E0) }
+    static var stressRestActive: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x5E87AD) }
+    static var stressLowInactive: Color { isDark ? Color(hex: 0x152B20) : Color(hex: 0xCBE0D2) }
+    static var stressLowActive: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x4E9869) }
+    static var stressMedInactive: Color { isDark ? Color(hex: 0x33261C) : Color(hex: 0xE3D0BE) }
+    static var stressMedActive: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xC68A57) }
+    static var stressHighInactive: Color { isDark ? Color(hex: 0x371D20) : Color(hex: 0xE2C7C7) }
+    static var stressHighActive: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB85C5C) }
 }
 
 private struct HomeSurfaceCard<Content: View>: View {
     var cornerRadius: CGFloat = 22
+    var borderColor: Color? = nil
+    var ambientTint: Color? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        content()
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(HomeRedesignPalette.card)
-                    .shadow(color: HomeRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9)
-            )
+        AiSurfaceCard(
+            cornerRadius: cornerRadius,
+            borderColor: borderColor,
+            ambientTint: ambientTint,
+            content: content
+        )
     }
 }
 
@@ -75,14 +73,41 @@ private struct HomeNestedTile<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let dark = HomeRedesignPalette.isDark
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content()
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(HomeRedesignPalette.nestedTile)
+                ZStack {
+                    shape.fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [Color(hex: 0x19202A), Color(hex: 0x12171E)]
+                                : [Color(hex: 0xF2F6F9), Color(hex: 0xE8EEF3)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(dark ? 0.055 : 0.65), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                }
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(HomeRedesignPalette.nestedBorder, lineWidth: 0.8)
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(dark ? 0.14 : 0.85),
+                            HomeRedesignPalette.nestedBorder
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
             )
     }
 }
@@ -243,8 +268,7 @@ struct HoyScreen: View {
                         .disabled(store.dayOffset == 0)
                     }
                     .padding(.horizontal, 5)
-                    .background(Capsule(style: .continuous).fill(HomeRedesignPalette.pillFill))
-                    .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+                    .background(AiLiquidGlassCapsule())
 
                     Spacer(minLength: 6)
 
@@ -274,15 +298,15 @@ struct HoyScreen: View {
                                 showGradientRing: false,
                                 ringWidth: 0
                             )
-                            .overlay(Circle().strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.glassRimGradient(), lineWidth: 1.0))
+                            .shadow(color: AiRedesignPalette.cardShadow, radius: 8, y: 3)
                         } else {
                             Text(initials)
                                 .font(ImprovingFont.microLabel(12))
                                 .fontWeight(.bold)
                                 .foregroundColor(HomeRedesignPalette.textPrimary)
                                 .frame(width: 36, height: 36)
-                                .background(Circle().fill(HomeRedesignPalette.pillFill))
-                                .overlay(Circle().strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+                                .background(AiLiquidGlassCapsule())
                         }
                     }
                     .buttonStyle(.plain)
@@ -1279,15 +1303,7 @@ private struct HomeHeaderHeartRatePill: View {
             .padding(.horizontal, 12)
             .frame(height: 36)
             .background(
-                Capsule(style: .continuous)
-                    .fill(isCharging ? HomeRedesignPalette.emeraldPillBg : HomeRedesignPalette.pillFill)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isCharging ? HomeRedesignPalette.recoveryAccent.opacity(0.45) : HomeRedesignPalette.cardBorder,
-                        lineWidth: isCharging ? 1.0 : 0.9
-                    )
+                AiLiquidGlassCapsule(tint: isCharging ? HomeRedesignPalette.recoveryAccent : nil)
             )
         }
         .buttonStyle(.plain)
@@ -1349,12 +1365,38 @@ private struct HomeHeroRingGauge: View {
         }()
         let ringColor = resolvedRingColor
         let effectiveVisible = hasData || showSubtleZeroTick
+        let dark = HomeRedesignPalette.isDark
 
         VStack(spacing: 10) {
             ZStack {
+                // Sculpted smoked-crystal recessed glass ring channel
                 Circle()
-                    .stroke(HomeRedesignPalette.ringTrack, lineWidth: 8.5)
+                    .stroke(HomeRedesignPalette.ringTrack, lineWidth: 9.0)
                     .frame(width: diameter, height: diameter)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(dark ? 0.16 : 0.85),
+                                        Color.white.opacity(dark ? 0.03 : 0.18),
+                                        Color.clear
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.9
+                            )
+                            .frame(width: diameter + 8.5, height: diameter + 8.5)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                Color.white.opacity(dark ? 0.06 : 0.35),
+                                lineWidth: 0.7
+                            )
+                            .frame(width: diameter - 8.5, height: diameter - 8.5)
+                    )
 
                 // Optimal target effort band & subtle boundary ticks on the Strain ring
                 if effectiveVisible, let tr = targetRange {
@@ -1363,8 +1405,8 @@ private struct HomeHeroRingGauge: View {
                     Circle()
                         .trim(from: CGFloat(lo), to: CGFloat(hi))
                         .stroke(
-                            HomeRedesignPalette.strainAccent.opacity(HomeRedesignPalette.isDark ? 0.24 : 0.22),
-                            style: StrokeStyle(lineWidth: 8.5, lineCap: .butt)
+                            HomeRedesignPalette.strainAccent.opacity(dark ? 0.28 : 0.24),
+                            style: StrokeStyle(lineWidth: 9.0, lineCap: .butt)
                         )
                         .rotationEffect(.degrees(-90))
                         .frame(width: diameter, height: diameter)
@@ -1375,11 +1417,11 @@ private struct HomeHeroRingGauge: View {
                         for frac in [lo, hi] {
                             let rad = (-90.0 + frac * 360.0) * .pi / 180.0
                             var tick = Path()
-                            tick.move(to: CGPoint(x: c.x + (r - 4.2) * cos(rad), y: c.y + (r - 4.2) * sin(rad)))
-                            tick.addLine(to: CGPoint(x: c.x + (r + 4.2) * cos(rad), y: c.y + (r + 4.2) * sin(rad)))
+                            tick.move(to: CGPoint(x: c.x + (r - 4.4) * cos(rad), y: c.y + (r - 4.4) * sin(rad)))
+                            tick.addLine(to: CGPoint(x: c.x + (r + 4.4) * cos(rad), y: c.y + (r + 4.4) * sin(rad)))
                             ctx.stroke(
                                 tick,
-                                with: .color(HomeRedesignPalette.textSecondary.opacity(0.55)),
+                                with: .color(HomeRedesignPalette.textSecondary.opacity(0.62)),
                                 style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
                             )
                         }
@@ -1388,15 +1430,47 @@ private struct HomeHeroRingGauge: View {
                     .allowsHitTesting(false)
                 }
 
+                // Luminous bioluminescent liquid progress arc + outer ambient radiance + glass highlight core
                 if drawnProgress > 0 {
                     Circle()
                         .trim(from: 0, to: CGFloat(drawnProgress))
                         .stroke(
-                            ringColor,
-                            style: StrokeStyle(lineWidth: 8.5, lineCap: .round)
+                            ringColor.opacity(dark ? 0.42 : 0.20),
+                            style: StrokeStyle(lineWidth: 12.5, lineCap: .round)
+                        )
+                        .blur(radius: dark ? 6.5 : 3.5)
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: diameter, height: diameter)
+                        .allowsHitTesting(false)
+
+                    Circle()
+                        .trim(from: 0, to: CGFloat(drawnProgress))
+                        .stroke(
+                            AngularGradient(
+                                gradient: Gradient(colors: [
+                                    ringColor.opacity(0.84),
+                                    ringColor,
+                                    ringColor.opacity(0.96),
+                                    ringColor
+                                ]),
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 9.0, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
                         .frame(width: diameter, height: diameter)
+                        .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
+
+                    // Inner liquid specular sheen riding along the glass fluid channel
+                    Circle()
+                        .trim(from: 0, to: CGFloat(drawnProgress))
+                        .stroke(
+                            Color.white.opacity(dark ? 0.34 : 0.42),
+                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: diameter - 2.6, height: diameter - 2.6)
+                        .allowsHitTesting(false)
                         .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
                 }
 
@@ -1431,10 +1505,25 @@ private struct HomeRedesignedAiCoachingCard: View {
         let loading = store.isLoadingCoaching(for: .hoy)
         let taskKey = "\(store.coachingSlotKey(for: .hoy))_\(clockTick)"
 
-        HomeSurfaceCard(cornerRadius: 22) {
+        let coreLiveState = CoreMascotState.resolve(
+            recoveryPct: store.recoveryPercent,
+            hasRecoveryData: store.dataAvailability.hasRecoveryData,
+            isThinking: loading || store.isCoachThinking,
+            isSleepBedtimeActive: store.activeLightsOutDate() != nil,
+            respectNightClock: false
+        )
+        let cardMistTint: Color = {
+            switch coreLiveState {
+            case .fatigue: return HomeRedesignPalette.strainAccent
+            case .restSleep: return HomeRedesignPalette.sleepAccent
+            default: return HomeRedesignPalette.recoveryAccent
+            }
+        }()
+
+        HomeSurfaceCard(cornerRadius: 24, ambientTint: cardMistTint) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    BevelMascotOrb(size: 28)
+                HStack(alignment: .center, spacing: 11) {
+                    CoreMascotMiniBadge(size: 32, state: coreLiveState)
 
                     if let c = card {
                         Text("\(c.emoji) \(c.headline)")
@@ -1493,12 +1582,14 @@ private struct HomeRedesignedAiCoachingCard: View {
                                         .font(.system(size: 10, weight: .bold))
                                 }
                                 .foregroundColor(HomeRedesignPalette.bluePillFg)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 7)
-                                .background(Capsule(style: .continuous).fill(HomeRedesignPalette.bluePillBg.opacity(HomeRedesignPalette.isDark ? 0.65 : 0.72)))
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(HomeRedesignPalette.bluePillFg.opacity(0.22), lineWidth: 0.8)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7.5)
+                                .background(AiLiquidGlassCapsule(tint: HomeRedesignPalette.sleepAccent))
+                                .shadow(
+                                    color: HomeRedesignPalette.sleepAccent.opacity(HomeRedesignPalette.isDark ? 0.30 : 0.14),
+                                    radius: 10,
+                                    x: 0,
+                                    y: 2
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1607,9 +1698,16 @@ private struct HomeUnifiedStressAndBatteryCard: View {
                                 .font(ImprovingFont.microLabel(11))
                                 .monospacedDigit()
                                 .foregroundColor(badgeCols.fg)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3.5)
-                                .background(Capsule(style: .continuous).fill(badgeCols.bg))
+                                .padding(.horizontal, 9.5)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(badgeCols.bg)
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(badgeCols.fg.opacity(HomeRedesignPalette.isDark ? 0.34 : 0.22), lineWidth: 0.75)
+                                        )
+                                )
                                 .lineLimit(1)
 
                             Spacer(minLength: 4)
@@ -1622,12 +1720,13 @@ private struct HomeUnifiedStressAndBatteryCard: View {
                                 .minimumScaleFactor(0.75)
                         }
 
-                        // 4-Segment Stress Track with Live Position Thumb
+                        // 4-Segment Liquid-Glass Stress Track with Refractive Crystal Droplet Indicator
                         VStack(spacing: 7) {
                             GeometryReader { geo in
                                 let w = max(geo.size.width, 1)
                                 let segGap: CGFloat = 6
                                 let segW = max((w - segGap * 3) / 4.0, 4)
+                                let dark = HomeRedesignPalette.isDark
 
                                 ZStack(alignment: .leading) {
                                     HStack(spacing: segGap) {
@@ -1639,19 +1738,32 @@ private struct HomeUnifiedStressAndBatteryCard: View {
 
                                     if hasStressData {
                                         let thumbX = min(max(CGFloat(scoreNorm) * w, 8), w - 8)
-                                        Circle()
-                                            .fill(Color.white)
-                                            .frame(width: 14, height: 14)
-                                            .overlay(
-                                                Circle()
-                                                    .strokeBorder(activeZoneThumbColor, lineWidth: 2.5)
-                                            )
-                                            .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
-                                            .position(x: thumbX, y: 7)
+                                        ZStack {
+                                            Circle()
+                                                .fill(activeZoneThumbColor.opacity(dark ? 0.42 : 0.22))
+                                                .frame(width: 20, height: 20)
+                                                .blur(radius: 4)
+                                            Circle()
+                                                .fill(
+                                                    RadialGradient(
+                                                        colors: [Color.white, activeZoneThumbColor.opacity(0.85)],
+                                                        center: .topLeading,
+                                                        startRadius: 1,
+                                                        endRadius: 9
+                                                    )
+                                                )
+                                                .frame(width: 14, height: 14)
+                                                .overlay(
+                                                    Circle()
+                                                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+                                                )
+                                                .shadow(color: activeZoneThumbColor.opacity(dark ? 0.60 : 0.30), radius: 5, y: 1)
+                                        }
+                                        .position(x: thumbX, y: 7)
                                     }
                                 }
                             }
-                            .frame(height: 14)
+                            .frame(height: 16)
 
                             HStack(spacing: 6) {
                                 zoneLabel("Descanso", index: 0)
@@ -1665,32 +1777,25 @@ private struct HomeUnifiedStressAndBatteryCard: View {
                 }
                 .buttonStyle(.plain)
 
-                // Embedded Nested Battery Row -> .energia
+                // Embedded Nested Smoked-Glass Battery Row -> .energia
                 Button(action: onTapBattery) {
                     HomeNestedTile(cornerRadius: 14) {
                         HStack(spacing: 10) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundColor(batteryTint)
+                                .shadow(color: batteryTint.opacity(HomeRedesignPalette.isDark ? 0.45 : 0.15), radius: 4)
 
                             Text("Batería")
                                 .font(ImprovingFont.caption(13.5))
                                 .fontWeight(.medium)
                                 .foregroundColor(HomeRedesignPalette.textPrimary)
 
-                            GeometryReader { geo in
-                                let frac = hasEnergyData ? min(max(Double(store.energyPercent) / 100.0, 0.0), 1.0) : 0.0
-                                ZStack(alignment: .leading) {
-                                    Capsule(style: .continuous)
-                                        .fill(HomeRedesignPalette.ringTrack)
-                                    if frac > 0 {
-                                        Capsule(style: .continuous)
-                                            .fill(batteryTint)
-                                            .frame(width: max(geo.size.width * CGFloat(frac), 6))
-                                    }
-                                }
-                            }
-                            .frame(height: 6.5)
+                            AiLiquidProgressBar(
+                                fraction: hasEnergyData ? Double(store.energyPercent) / 100.0 : 0.0,
+                                tint: batteryTint,
+                                height: 7.0
+                            )
 
                             Text(hasEnergyData ? "\(store.energyPercent)%" : "--")
                                 .font(ImprovingFont.cardTitle(14.5))
@@ -1710,6 +1815,7 @@ private struct HomeUnifiedStressAndBatteryCard: View {
 
     private func zoneSegment(index: Int, width: CGFloat) -> some View {
         let isActive = hasStressData && activeZoneIndex == index
+        let dark = HomeRedesignPalette.isDark
         let fill: Color = {
             switch index {
             case 0: return isActive ? HomeRedesignPalette.stressRestActive : HomeRedesignPalette.stressRestInactive
@@ -1720,7 +1826,18 @@ private struct HomeUnifiedStressAndBatteryCard: View {
         }()
         return Capsule(style: .continuous)
             .fill(fill)
-            .frame(width: width, height: 7)
+            .overlay(
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(isActive ? (dark ? 0.46 : 0.55) : (dark ? 0.08 : 0.30)), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            )
+            .frame(width: width, height: 7.5)
+            .shadow(color: isActive ? fill.opacity(dark ? 0.62 : 0.32) : .clear, radius: isActive ? 7 : 0)
     }
 
     private func zoneLabel(_ title: String, index: Int) -> some View {
@@ -1814,8 +1931,13 @@ private struct HomeHealthMiniTileView: View {
                             if evaluation.severity != .noData {
                                 Circle()
                                     .fill(statusColor)
-                                    .frame(width: 8.5, height: 8.5)
-                                    .position(x: w * CGFloat(pos), y: 4.25)
+                                    .frame(width: 9, height: 9)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.white.opacity(HomeRedesignPalette.isDark ? 0.55 : 0.85), lineWidth: 0.9)
+                                    )
+                                    .shadow(color: statusColor.opacity(HomeRedesignPalette.isDark ? 0.65 : 0.30), radius: 4)
+                                    .position(x: w * CGFloat(pos), y: 4.5)
                             }
                         }
                     }
@@ -1922,9 +2044,32 @@ private struct HomeCardioLoadCard: View {
                         ForEach(0..<4, id: \.self) { idx in
                             let isActive = analysis.hasAnyData && idx == activeSegmentIndex
                             VStack(alignment: .leading, spacing: 6) {
-                                Capsule(style: .continuous)
-                                    .fill(isActive ? activeSegmentColor : HomeRedesignPalette.ringTrack)
-                                    .frame(height: 6.5)
+                                ZStack(alignment: .top) {
+                                    Capsule(style: .continuous)
+                                        .fill(isActive ? activeSegmentColor : HomeRedesignPalette.ringTrack)
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(
+                                                    Color.white.opacity(isActive ? (HomeRedesignPalette.isDark ? 0.32 : 0.55) : (HomeRedesignPalette.isDark ? 0.06 : 0.40)),
+                                                    lineWidth: 0.6
+                                                )
+                                        )
+                                    if isActive {
+                                        Capsule(style: .continuous)
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [Color.white.opacity(0.50), Color.clear],
+                                                    startPoint: .top,
+                                                    endPoint: .bottom
+                                                )
+                                            )
+                                            .frame(height: 2.6)
+                                            .padding(.horizontal, 1.5)
+                                            .padding(.top, 0.5)
+                                    }
+                                }
+                                .frame(height: 7)
+                                .shadow(color: isActive ? activeSegmentColor.opacity(HomeRedesignPalette.isDark ? 0.52 : 0.26) : .clear, radius: 6, y: 0)
                                 Text(labels[idx])
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(isActive ? .semibold : .regular)
@@ -1995,18 +2140,7 @@ private struct HomeNutritionRedesignCard: View {
                             .foregroundColor(kcal > 0 ? (rawKcalRatio > 1.15 ? HomeRedesignPalette.coralPillFg : HomeRedesignPalette.textPrimary) : HomeRedesignPalette.textMuted)
                     }
 
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(HomeRedesignPalette.ringTrack)
-                            if kcalFrac > 0 {
-                                Capsule(style: .continuous)
-                                    .fill(kcalBarTint)
-                                    .frame(width: max(geo.size.width * CGFloat(kcalFrac), 6))
-                            }
-                        }
-                    }
-                    .frame(height: 6)
+                    AiLiquidProgressBar(fraction: kcalFrac, tint: kcalBarTint, height: 6.5)
 
                     HStack(spacing: 8) {
                         macroNestedPill(label: "Prot", icon: "flame.fill", grams: protG, ratio: rawProtRatio, tint: NutritionPalette.proteinPink)
