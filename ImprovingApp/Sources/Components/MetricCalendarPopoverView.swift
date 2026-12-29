@@ -1074,7 +1074,7 @@ struct AnchoredMetricCalendarOverlay: View {
                     LinearGradient(
                         colors: isDark
                             ? [Color(hex: 0x252831), Color(hex: 0x1E2128)]
-                            : [Color.white, Color(hex: 0xF8FAFC)],
+                            : [Color(hex: 0xEFECE6), Color(hex: 0xE4E1DA)],
                         startPoint: .top,
                         endPoint: .bottom
                     )

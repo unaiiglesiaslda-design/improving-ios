@@ -37,7 +37,7 @@ struct NutritionPlateTickGauge: View {
                     RadialGradient(
                         colors: BevelColors.isDarkMode
                             ? [Color(hex: 0x262936), Color(hex: 0x1D202A), Color(hex: 0x272A35)]
-                            : [Color(hex: 0xFFFFFF), Color(hex: 0xEEF1F6), Color(hex: 0xE4E9F2)],
+                            : [Color(hex: 0xEFECE6), Color(hex: 0xE6E3DC), Color(hex: 0xDDDAD2)],
                         center: .center,
                         startRadius: diameter * 0.10,
                         endRadius: diameter * 0.50

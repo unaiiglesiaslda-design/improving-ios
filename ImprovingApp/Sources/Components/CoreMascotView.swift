@@ -6,18 +6,18 @@ import UIKit
 enum AiRedesignPalette {
     static var isDark: Bool { BevelColors.isDarkMode }
 
-    // Surfaces
-    static var canvas: Color { isDark ? Color(hex: 0x05070A) : Color(hex: 0xE8EEF2) }
-    static var card: Color { isDark ? Color(hex: 0x0B0E12) : Color(hex: 0xF8FAFC) }
-    static var glassTop: Color { isDark ? Color(hex: 0x12161C) : Color(hex: 0xFFFFFF) }
-    static var glassMid: Color { isDark ? Color(hex: 0x0B0D12) : Color(hex: 0xF7FAFC) }
-    static var glassBottom: Color { isDark ? Color(hex: 0x07090C) : Color(hex: 0xEFF4F8) }
-    static var cardBorder: Color { isDark ? Color.white.opacity(0.11) : Color(hex: 0x7A90A4, alpha: 0.22) }
-    static var cardShadow: Color { isDark ? Color.black.opacity(0.58) : Color(hex: 0x162838, alpha: 0.085) }
-    static var nestedTile: Color { isDark ? Color(hex: 0x0F1319) : Color(hex: 0xECF1F5) }
-    static var nestedBorder: Color { isDark ? Color.white.opacity(0.085) : Color(hex: 0x7A90A4, alpha: 0.16) }
-    static var trackFill: Color { isDark ? Color(hex: 0x10141A) : Color(hex: 0xDFE6EC) }
-    static var divider: Color { isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.065) }
+    // Surfaces (Dark: Smoked Obsidian Glass · Light: Eye-Comfort Warm Alabaster Stone, zero pure-white glare)
+    static var canvas: Color { isDark ? Color(hex: 0x05070A) : Color(hex: 0xDCDAD4) }
+    static var card: Color { isDark ? Color(hex: 0x0B0E12) : Color(hex: 0xE9E6DF) }
+    static var glassTop: Color { isDark ? Color(hex: 0x12161C) : Color(hex: 0xEFECE6) }
+    static var glassMid: Color { isDark ? Color(hex: 0x0B0D12) : Color(hex: 0xE9E6DF) }
+    static var glassBottom: Color { isDark ? Color(hex: 0x07090C) : Color(hex: 0xE2DFD7) }
+    static var cardBorder: Color { isDark ? Color.white.opacity(0.11) : Color(hex: 0x6E6A61, alpha: 0.20) }
+    static var cardShadow: Color { isDark ? Color.black.opacity(0.58) : Color(hex: 0x26231D, alpha: 0.085) }
+    static var nestedTile: Color { isDark ? Color(hex: 0x0F1319) : Color(hex: 0xDFDCD4) }
+    static var nestedBorder: Color { isDark ? Color.white.opacity(0.085) : Color(hex: 0x6E6A61, alpha: 0.16) }
+    static var trackFill: Color { isDark ? Color(hex: 0x10141A) : Color(hex: 0xD2CFC6) }
+    static var divider: Color { isDark ? Color.white.opacity(0.075) : Color(hex: 0x26231D, alpha: 0.085) }
 
     // Optical Specular Liquid Glass Gradients
     static var glassCardGradient: LinearGradient {
@@ -35,8 +35,8 @@ enum AiRedesignPalette {
     static var glassTopSheen: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color.white.opacity(isDark ? 0.055 : 0.78), location: 0.0),
-                .init(color: Color.white.opacity(isDark ? 0.014 : 0.20), location: 0.18),
+                .init(color: isDark ? Color.white.opacity(0.055) : Color(hex: 0xFAF8F4, alpha: 0.48), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.014) : Color(hex: 0xFAF8F4, alpha: 0.12), location: 0.18),
                 .init(color: Color.clear, location: 0.40)
             ],
             startPoint: .top,
@@ -48,9 +48,9 @@ enum AiRedesignPalette {
         if let accent {
             return LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(isDark ? 0.28 : 0.85), location: 0.0),
-                    .init(color: accent.opacity(isDark ? 0.50 : 0.44), location: 0.45),
-                    .init(color: accent.opacity(isDark ? 0.22 : 0.22), location: 1.0)
+                    .init(color: isDark ? Color.white.opacity(0.28) : Color(hex: 0xFAF8F4, alpha: 0.72), location: 0.0),
+                    .init(color: accent.opacity(isDark ? 0.50 : 0.46), location: 0.45),
+                    .init(color: accent.opacity(isDark ? 0.22 : 0.24), location: 1.0)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -58,9 +58,9 @@ enum AiRedesignPalette {
         }
         return LinearGradient(
             stops: [
-                .init(color: isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.96), location: 0.0),
-                .init(color: isDark ? Color.white.opacity(0.08) : Color(hex: 0x8BA0B3, alpha: 0.24), location: 0.42),
-                .init(color: isDark ? Color.white.opacity(0.04) : Color(hex: 0x6F869B, alpha: 0.18), location: 1.0)
+                .init(color: isDark ? Color.white.opacity(0.20) : Color(hex: 0xFAF8F4, alpha: 0.76), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.08) : Color(hex: 0x8E8A80, alpha: 0.24), location: 0.42),
+                .init(color: isDark ? Color.white.opacity(0.04) : Color(hex: 0x726E65, alpha: 0.20), location: 1.0)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -71,36 +71,36 @@ enum AiRedesignPalette {
         LinearGradient(
             colors: isDark
                 ? [Color(hex: 0x141820), Color(hex: 0x0A0D12)]
-                : [Color(hex: 0xFFFFFF), Color(hex: 0xEEF3F7)],
+                : [Color(hex: 0xF0EDE7), Color(hex: 0xE2DFD8)],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
-    // Typography
-    static var textPrimary: Color { isDark ? Color(hex: 0xF4F7FA) : Color(hex: 0x131B20) }
-    static var textSecondary: Color { isDark ? Color(hex: 0x95A0AC) : Color(hex: 0x57646E) }
-    static var textMuted: Color { isDark ? Color(hex: 0x687380) : Color(hex: 0x85929C) }
+    // Typography (Warm Charcoal Ink on Warm Stone — WCAG AA/AAA, zero harsh glare)
+    static var textPrimary: Color { isDark ? Color(hex: 0xF4F7FA) : Color(hex: 0x1C1B18) }
+    static var textSecondary: Color { isDark ? Color(hex: 0x95A0AC) : Color(hex: 0x57554E) }
+    static var textMuted: Color { isDark ? Color(hex: 0x687380) : Color(hex: 0x6A675F) }
 
-    // Semantic Accents
-    static var primaryAccent: Color { isDark ? Color(hex: 0x6FA8FA) : Color(hex: 0x3A5B7C) }
-    static var primaryAccentOnSolid: Color { isDark ? Color(hex: 0x06101C) : Color.white }
-    static var bluePillBg: Color { isDark ? Color(hex: 0x15253B) : Color(hex: 0xDCE7F2) }
-    static var bluePillFg: Color { isDark ? Color(hex: 0x82B6FF) : Color(hex: 0x35587B) }
+    // Semantic Accents (Enriched jewel-toned contrast for Warm Alabaster Stone)
+    static var primaryAccent: Color { isDark ? Color(hex: 0x6FA8FA) : Color(hex: 0x345B82) }
+    static var primaryAccentOnSolid: Color { isDark ? Color(hex: 0x06101C) : Color(hex: 0xF5F3EE) }
+    static var bluePillBg: Color { isDark ? Color(hex: 0x15253B) : Color(hex: 0xD5DFEA) }
+    static var bluePillFg: Color { isDark ? Color(hex: 0x82B6FF) : Color(hex: 0x2B5074) }
 
-    static var activeGreen: Color { isDark ? Color(hex: 0x58CE80) : Color(hex: 0x325E44) }
-    static var activeGreenOnSolid: Color { isDark ? Color(hex: 0x06170D) : Color.white }
-    static var emeraldPillBg: Color { isDark ? Color(hex: 0x122C20) : Color(hex: 0xD8EBDF) }
-    static var emeraldPillFg: Color { isDark ? Color(hex: 0x63D88B) : Color(hex: 0x2F6645) }
+    static var activeGreen: Color { isDark ? Color(hex: 0x58CE80) : Color(hex: 0x2A6B44) }
+    static var activeGreenOnSolid: Color { isDark ? Color(hex: 0x06170D) : Color(hex: 0xF5F3EE) }
+    static var emeraldPillBg: Color { isDark ? Color(hex: 0x122C20) : Color(hex: 0xD1E3D6) }
+    static var emeraldPillFg: Color { isDark ? Color(hex: 0x63D88B) : Color(hex: 0x215B38) }
 
-    static var amberPillBg: Color { isDark ? Color(hex: 0x2E2216) : Color(hex: 0xF1E4D5) }
-    static var amberPillFg: Color { isDark ? Color(hex: 0xECA65E) : Color(hex: 0x9E6126) }
+    static var amberPillBg: Color { isDark ? Color(hex: 0x2E2216) : Color(hex: 0xEAE0D0) }
+    static var amberPillFg: Color { isDark ? Color(hex: 0xECA65E) : Color(hex: 0x8B4E1A) }
 
-    static var coralAccent: Color { isDark ? Color(hex: 0xE27070) : Color(hex: 0xA84646) }
-    static var coralPillBg: Color { isDark ? Color(hex: 0x341B1D) : Color(hex: 0xF2DEDE) }
-    static var coralPillFg: Color { isDark ? Color(hex: 0xEA7E7E) : Color(hex: 0xA84646) }
+    static var coralAccent: Color { isDark ? Color(hex: 0xE27070) : Color(hex: 0xB24646) }
+    static var coralPillBg: Color { isDark ? Color(hex: 0x341B1D) : Color(hex: 0xEAD7D6) }
+    static var coralPillFg: Color { isDark ? Color(hex: 0xEA7E7E) : Color(hex: 0x943535) }
 
-    static var neutralPillBg: Color { isDark ? Color(hex: 0x131820) : Color(hex: 0xE5ECEF) }
+    static var neutralPillBg: Color { isDark ? Color(hex: 0x131820) : Color(hex: 0xD8D5CD) }
 }
 
 struct AiSurfaceCard<Content: View>: View {
@@ -170,7 +170,7 @@ struct AiCircleIconButton: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(dark ? 0.16 : 0.85), Color.clear],
+                                    colors: [dark ? Color.white.opacity(0.16) : Color(hex: 0xFAF8F4, alpha: 0.52), Color.clear],
                                     startPoint: .top,
                                     endPoint: .center
                                 )
@@ -202,7 +202,7 @@ struct AiLiquidGlassCapsule: View {
                 Capsule(style: .continuous)
                     .fill(.ultraThinMaterial)
                 Capsule(style: .continuous)
-                    .fill(dark ? Color(hex: 0x080B10, alpha: 0.62) : Color(hex: 0xF8FBFE, alpha: 0.60))
+                    .fill(dark ? Color(hex: 0x080B10, alpha: 0.62) : Color(hex: 0xEBE8E1, alpha: 0.72))
             } else {
                 Capsule(style: .continuous)
                     .fill(AiRedesignPalette.glassPillGradient)
@@ -215,7 +215,7 @@ struct AiLiquidGlassCapsule: View {
                 .fill(
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(dark ? 0.11 : 0.82), location: 0.0),
+                            .init(color: dark ? Color.white.opacity(0.11) : Color(hex: 0xFAF8F4, alpha: 0.54), location: 0.0),
                             .init(color: Color.clear, location: 0.50)
                         ],
                         startPoint: .top,

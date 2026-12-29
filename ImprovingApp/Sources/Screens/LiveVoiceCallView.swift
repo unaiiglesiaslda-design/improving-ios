@@ -438,12 +438,12 @@ struct LiveVoiceCallView: View {
                                     Circle().fill(AiRedesignPalette.primaryAccent)
                                 } else {
                                     Circle().fill(.ultraThinMaterial)
-                                    Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                                    Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xECE9E2, alpha: 0.76))
                                 }
                                 Circle()
                                     .fill(
                                         LinearGradient(
-                                            colors: [Color.white.opacity(AiRedesignPalette.isDark ? 0.20 : 0.85), .clear],
+                                            colors: [AiRedesignPalette.isDark ? Color.white.opacity(0.20) : Color(hex: 0xFAF8F4, alpha: 0.56), .clear],
                                             startPoint: .top,
                                             endPoint: .center
                                         )
@@ -479,11 +479,11 @@ struct LiveVoiceCallView: View {
                     ZStack {
                         ZStack {
                             Circle().fill(.ultraThinMaterial)
-                            Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                            Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xECE9E2, alpha: 0.76))
                             Circle()
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color.white.opacity(AiRedesignPalette.isDark ? 0.20 : 0.85), .clear],
+                                        colors: [AiRedesignPalette.isDark ? Color.white.opacity(0.20) : Color(hex: 0xFAF8F4, alpha: 0.56), .clear],
                                         startPoint: .top,
                                         endPoint: .center
                                     )

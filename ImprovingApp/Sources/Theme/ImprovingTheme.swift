@@ -41,33 +41,33 @@ enum BevelColors {
         set { ThemeSettings.shared.isDarkMode = newValue }
     }
 
-    // Core Surfaces (Matched pixel-for-pixel to iOS screenshots 01–75)
-    static var canvas: Color { isDarkMode ? Color(hex: 0x141518) : Color(hex: 0xF2F4F7) }
-    static var sheetHeaderBg: Color { isDarkMode ? Color(hex: 0x1E2026) : Color(hex: 0xFFFFFF) }
-    static var card: Color { isDarkMode ? Color(hex: 0x22242A) : Color(hex: 0xFFFFFF) }
-    static var cardHeaderStrip: Color { isDarkMode ? Color(hex: 0x2B2E36) : Color(hex: 0xF1F5F9) }
-    static var cardSubtle: Color { isDarkMode ? Color(hex: 0x1B1D22) : Color(hex: 0xF8FAFC) }
+    // Core Surfaces (Dark Graphite + Eye-Comfort Warm Stone Light Mode — zero blinding white)
+    static var canvas: Color { isDarkMode ? Color(hex: 0x141518) : Color(hex: 0xDCDAD4) }
+    static var sheetHeaderBg: Color { isDarkMode ? Color(hex: 0x1E2026) : Color(hex: 0xE6E3DC) }
+    static var card: Color { isDarkMode ? Color(hex: 0x22242A) : Color(hex: 0xEAE7E0) }
+    static var cardHeaderStrip: Color { isDarkMode ? Color(hex: 0x2B2E36) : Color(hex: 0xDFDCD4) }
+    static var cardSubtle: Color { isDarkMode ? Color(hex: 0x1B1D22) : Color(hex: 0xE2DFD7) }
     static var surfaceOverlay: Color { cardSubtle }
-    static var cardBorder: Color { isDarkMode ? Color.white.opacity(0.085) : Color(hex: 0x0F172A, alpha: 0.06) }
-    static var glassChromeFill: Color { isDarkMode ? Color(hex: 0x262932, alpha: 0.86) : Color.white.opacity(0.92) }
-    static var glassChromeBorder: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x0F172A, alpha: 0.08) }
-    static var divider: Color { isDarkMode ? Color.white.opacity(0.07) : Color(hex: 0xEAECEF) }
-    static var trackGroove: Color { isDarkMode ? Color(hex: 0x2E313A) : Color(hex: 0xE7EBF0) }
-    static var trackInnerShadow: Color { isDarkMode ? Color(hex: 0x1A1C21) : Color(hex: 0xD9DFE7) }
+    static var cardBorder: Color { isDarkMode ? Color.white.opacity(0.085) : Color(hex: 0x26231D, alpha: 0.09) }
+    static var glassChromeFill: Color { isDarkMode ? Color(hex: 0x262932, alpha: 0.86) : Color(hex: 0xEBE8E1, alpha: 0.90) }
+    static var glassChromeBorder: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x26231D, alpha: 0.11) }
+    static var divider: Color { isDarkMode ? Color.white.opacity(0.07) : Color(hex: 0x26231D, alpha: 0.085) }
+    static var trackGroove: Color { isDarkMode ? Color(hex: 0x2E313A) : Color(hex: 0xD2CFC6) }
+    static var trackInnerShadow: Color { isDarkMode ? Color(hex: 0x1A1C21) : Color(hex: 0xC4C0B6) }
 
-    // Adaptive Chart & Gauge Tokens (high contrast in BOTH Dark Mode & Light Mode!)
-    static var chartGridLine: Color { isDarkMode ? Color.white.opacity(0.08) : Color(hex: 0x0F172A, alpha: 0.09) }
-    static var chartAxisStroke: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x0F172A, alpha: 0.16) }
-    static var chartTickInactive: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x0F172A, alpha: 0.16) }
-    static var chartTrackSubtle: Color { isDarkMode ? Color.white.opacity(0.12) : Color(hex: 0x0F172A, alpha: 0.10) }
-    static var chartPointerFill: Color { isDarkMode ? Color.white : Color(hex: 0x111827) }
-    static var chartGhostCurve: Color { isDarkMode ? Color.white.opacity(0.28) : Color(hex: 0x0F172A, alpha: 0.28) }
-    static var chartTooltipBg: Color { isDarkMode ? Color(hex: 0x262932) : Color(hex: 0xFFFFFF) }
+    // Adaptive Chart & Gauge Tokens (high contrast in BOTH Dark Mode & Warm Stone Light Mode!)
+    static var chartGridLine: Color { isDarkMode ? Color.white.opacity(0.08) : Color(hex: 0x26231D, alpha: 0.09) }
+    static var chartAxisStroke: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x26231D, alpha: 0.16) }
+    static var chartTickInactive: Color { isDarkMode ? Color.white.opacity(0.16) : Color(hex: 0x26231D, alpha: 0.16) }
+    static var chartTrackSubtle: Color { isDarkMode ? Color.white.opacity(0.12) : Color(hex: 0x26231D, alpha: 0.10) }
+    static var chartPointerFill: Color { isDarkMode ? Color.white : Color(hex: 0x1C1B18) }
+    static var chartGhostCurve: Color { isDarkMode ? Color.white.opacity(0.28) : Color(hex: 0x26231D, alpha: 0.28) }
+    static var chartTooltipBg: Color { isDarkMode ? Color(hex: 0x262932) : Color(hex: 0xEEECE6) }
 
     // Typography
-    static var textPrimary: Color { isDarkMode ? Color(hex: 0xF3F4F6) : Color(hex: 0x111827) }
-    static var textSecondary: Color { isDarkMode ? Color(hex: 0x9094A0) : Color(hex: 0x6B7280) }
-    static var textMuted: Color { isDarkMode ? Color(hex: 0x636773) : Color(hex: 0x9CA3AF) }
+    static var textPrimary: Color { isDarkMode ? Color(hex: 0xF3F4F6) : Color(hex: 0x1C1B18) }
+    static var textSecondary: Color { isDarkMode ? Color(hex: 0x9094A0) : Color(hex: 0x57554E) }
+    static var textMuted: Color { isDarkMode ? Color(hex: 0x636773) : Color(hex: 0x6A675F) }
 
     // Recovery & Energy
     static let limeStart = Color(hex: 0xC6F23B)
@@ -75,37 +75,37 @@ enum BevelColors {
     static let emeraldEnd = Color(hex: 0x22C55E)
     static let greenPrimary = Color(hex: 0x3BD671)
     static let bioTeal = Color(hex: 0x38D4B0)
-    static var greenSoftBg: Color { isDarkMode ? Color(hex: 0x1C2E27) : Color(hex: 0xECFDF5) }
-    static var greenSoftBorder: Color { isDarkMode ? Color(hex: 0x2B4C3E) : Color(hex: 0xA7F3D0) }
+    static var greenSoftBg: Color { isDarkMode ? Color(hex: 0x1C2E27) : Color(hex: 0xD4E4D8) }
+    static var greenSoftBorder: Color { isDarkMode ? Color(hex: 0x2B4C3E) : Color(hex: 0x9BC7A9) }
 
     // Strain / Effort
     static let amberStart = Color(hex: 0xF5B942)
     static let orangeEnd = Color(hex: 0xEC7D42)
-    static var orangeSoftBg: Color { isDarkMode ? Color(hex: 0x33241B) : Color(hex: 0xFFF7ED) }
+    static var orangeSoftBg: Color { isDarkMode ? Color(hex: 0x33241B) : Color(hex: 0xEAE0D0) }
     static var amberSoftBg: Color { orangeSoftBg }
-    static var strainHatchBg: Color { isDarkMode ? Color(hex: 0x423528) : Color(hex: 0xEADBC8) }
-    static var strainHatchLine: Color { isDarkMode ? Color(hex: 0x997954) : Color(hex: 0xC8B29A) }
+    static var strainHatchBg: Color { isDarkMode ? Color(hex: 0x423528) : Color(hex: 0xDFD3C2) }
+    static var strainHatchLine: Color { isDarkMode ? Color(hex: 0x997954) : Color(hex: 0xB89F84) }
 
     // Sleep
     static let periwinkleStart = Color(hex: 0xA5B8FC)
     static let indigoEnd = Color(hex: 0x6C7AE0)
-    static var indigoSoftBg: Color { isDarkMode ? Color(hex: 0x232740) : Color(hex: 0xEEF2FF) }
+    static var indigoSoftBg: Color { isDarkMode ? Color(hex: 0x232740) : Color(hex: 0xD8DFEC) }
 
     // Stress & Alerts
     static let tealLow = Color(hex: 0x56D5C6)
     static let coralHigh = Color(hex: 0xDE6B48)
-    static var coralSoftBg: Color { isDarkMode ? Color(hex: 0x38201E) : Color(hex: 0xFEF2F2) }
+    static var coralSoftBg: Color { isDarkMode ? Color(hex: 0x38201E) : Color(hex: 0xEAD7D6) }
     static let redAlert = Color(hex: 0xDC2626)
 
     // Biology & Cardio
     static let skyBlue = Color(hex: 0x4DA6FF)
     static let cyanBright = Color(hex: 0x49D5F2)
     static let strengthPink = Color(hex: 0xEE6D88)
-    static var skySoftBg: Color { isDarkMode ? Color(hex: 0x1A293B) : Color(hex: 0xF0F9FF) }
+    static var skySoftBg: Color { isDarkMode ? Color(hex: 0x1A293B) : Color(hex: 0xD5E0EB) }
 
     // Floating Chrome
-    static var floatingDarkButton: Color { isDarkMode ? Color(hex: 0x3C404D) : Color(hex: 0x181C24) }
-    static var journalNeutralBg: Color { isDarkMode ? Color(hex: 0x343844) : Color(hex: 0xFFFFFF) }
+    static var floatingDarkButton: Color { isDarkMode ? Color(hex: 0x3C404D) : Color(hex: 0x24231F) }
+    static var journalNeutralBg: Color { isDarkMode ? Color(hex: 0x343844) : Color(hex: 0xEAE7E0) }
 }
 
 // MARK: - Modern Clean Typography (Plus Jakarta Sans)

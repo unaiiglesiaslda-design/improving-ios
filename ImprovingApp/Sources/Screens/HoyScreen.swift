@@ -12,24 +12,24 @@ private enum HomeRedesignPalette {
     static var cardShadow: Color { AiRedesignPalette.cardShadow }
     static var nestedTile: Color { AiRedesignPalette.nestedTile }
     static var nestedBorder: Color { AiRedesignPalette.nestedBorder }
-    static var pillFill: Color { isDark ? Color(hex: 0x0E1218) : Color(hex: 0xF5F8FB) }
+    static var pillFill: Color { isDark ? Color(hex: 0x0E1218) : Color(hex: 0xECE9E2) }
     static var divider: Color { AiRedesignPalette.divider }
-    static var ringTrack: Color { isDark ? Color(hex: 0x13171F) : Color(hex: 0xD8E0E6) }
-    static var rangeTrack: Color { isDark ? Color(hex: 0x151A22) : Color(hex: 0xD9E1E7) }
-    static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.12) }
+    static var ringTrack: Color { isDark ? Color(hex: 0x13171F) : Color(hex: 0xCECAC1) }
+    static var rangeTrack: Color { isDark ? Color(hex: 0x151A22) : Color(hex: 0xCFCCC3) }
+    static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.18) : Color(hex: 0x26231D, alpha: 0.14) }
 
     // Typography
     static var textPrimary: Color { AiRedesignPalette.textPrimary }
     static var textSecondary: Color { AiRedesignPalette.textSecondary }
     static var textMuted: Color { AiRedesignPalette.textMuted }
 
-    // Organic Refined Accents (bioluminescent liquid palette)
-    static var strainAccent: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xC68A57) }
-    static var recoveryAccent: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x4A9666) }
-    static var sleepAccent: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x527DA6) }
-    static var hrLine: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB35E5E) }
-    static var workoutAccent: Color { isDark ? Color(hex: 0xECA358) : Color(hex: 0xC98245) }
-    static var sleepBandFill: Color { isDark ? Color.white.opacity(0.055) : Color(hex: 0x8AA0B2, alpha: 0.16) }
+    // Organic Refined Accents (Dark bioluminescent · Light enriched jewel-toned on Warm Stone)
+    static var strainAccent: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xB86B2B) }
+    static var recoveryAccent: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x2F7D4E) }
+    static var sleepAccent: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x3F6C99) }
+    static var hrLine: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB24646) }
+    static var workoutAccent: Color { isDark ? Color(hex: 0xECA358) : Color(hex: 0xBC6A26) }
+    static var sleepBandFill: Color { isDark ? Color.white.opacity(0.055) : Color(hex: 0x3F6C99, alpha: 0.14) }
 
     // Soft Badges
     static var emeraldPillBg: Color { AiRedesignPalette.emeraldPillBg }
@@ -42,14 +42,14 @@ private enum HomeRedesignPalette {
     static var bluePillFg: Color { AiRedesignPalette.bluePillFg }
 
     // 4-Zone Stress Bar Tints (Inactive & Active)
-    static var stressRestInactive: Color { isDark ? Color(hex: 0x1A2736) : Color(hex: 0xCBD6E0) }
-    static var stressRestActive: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x5E87AD) }
-    static var stressLowInactive: Color { isDark ? Color(hex: 0x152B20) : Color(hex: 0xCBE0D2) }
-    static var stressLowActive: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x4E9869) }
-    static var stressMedInactive: Color { isDark ? Color(hex: 0x33261C) : Color(hex: 0xE3D0BE) }
-    static var stressMedActive: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xC68A57) }
-    static var stressHighInactive: Color { isDark ? Color(hex: 0x371D20) : Color(hex: 0xE2C7C7) }
-    static var stressHighActive: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB85C5C) }
+    static var stressRestInactive: Color { isDark ? Color(hex: 0x1A2736) : Color(hex: 0xC8CFD6) }
+    static var stressRestActive: Color { isDark ? Color(hex: 0x73ACFF) : Color(hex: 0x46739E) }
+    static var stressLowInactive: Color { isDark ? Color(hex: 0x152B20) : Color(hex: 0xC5D6C9) }
+    static var stressLowActive: Color { isDark ? Color(hex: 0x62D98A) : Color(hex: 0x338252) }
+    static var stressMedInactive: Color { isDark ? Color(hex: 0x33261C) : Color(hex: 0xDDD0BF) }
+    static var stressMedActive: Color { isDark ? Color(hex: 0xE69E5B) : Color(hex: 0xB86B2B) }
+    static var stressHighInactive: Color { isDark ? Color(hex: 0x371D20) : Color(hex: 0xDEC8C6) }
+    static var stressHighActive: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xB24646) }
 }
 
 private struct HomeSurfaceCard<Content: View>: View {
@@ -82,14 +82,14 @@ private struct HomeNestedTile<Content: View>: View {
                         LinearGradient(
                             colors: dark
                                 ? [Color(hex: 0x11151C), Color(hex: 0x0B0E13)]
-                                : [Color(hex: 0xF2F6F9), Color(hex: 0xE8EEF3)],
+                                : [Color(hex: 0xE4E1DA), Color(hex: 0xDCD9D1)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(dark ? 0.038 : 0.65), Color.clear],
+                            colors: [dark ? Color.white.opacity(0.038) : Color(hex: 0xFAF8F4, alpha: 0.38), Color.clear],
                             startPoint: .top,
                             endPoint: .center
                         )
@@ -100,7 +100,7 @@ private struct HomeNestedTile<Content: View>: View {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(dark ? 0.14 : 0.85),
+                            dark ? Color.white.opacity(0.14) : Color(hex: 0xFAF8F4, alpha: 0.62),
                             HomeRedesignPalette.nestedBorder
                         ],
                         startPoint: .topLeading,

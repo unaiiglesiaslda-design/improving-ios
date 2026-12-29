@@ -212,11 +212,11 @@ struct MetricMethodologyInfoSheet: View {
 
 enum DetailSemanticColors {
     static var isDark: Bool { AiRedesignPalette.isDark }
-    static var ringTrack: Color { isDark ? Color(hex: 0x1E2228) : Color(hex: 0xDCE1E4) }
-    static var strainWarm: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
-    static var recoveryGreen: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5D9E73) }
-    static var sleepBlue: Color { isDark ? Color(hex: 0x6BA3F4) : Color(hex: 0x6F8EAE) }
-    static var hrCoral: Color { isDark ? Color(hex: 0xDC6B6B) : Color(hex: 0xA84A4A) }
+    static var ringTrack: Color { isDark ? Color(hex: 0x1E2228) : Color(hex: 0xCECAC1) }
+    static var strainWarm: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xB86B2B) }
+    static var recoveryGreen: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x2F7D4E) }
+    static var sleepBlue: Color { isDark ? Color(hex: 0x6BA3F4) : Color(hex: 0x3F6C99) }
+    static var hrCoral: Color { isDark ? Color(hex: 0xDC6B6B) : Color(hex: 0xB24646) }
 
     /// Dynamic 3-zone semantic color for Recovery (Red <34%, Amber 34-66%, Green >=67%).
     static func recoveryColor(pct: Int, hasData: Bool) -> Color {

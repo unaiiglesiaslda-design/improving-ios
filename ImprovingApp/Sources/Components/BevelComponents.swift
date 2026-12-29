@@ -937,15 +937,15 @@ struct FloatingPillBottomBar: View {
     private var isDark: Bool { colorScheme == .dark }
 
     private var islandTintOverlay: Color {
-        isDark ? Color(hex: 0x0B1017, alpha: 0.48) : Color(hex: 0xF7FBFE, alpha: 0.56)
+        isDark ? Color(hex: 0x0B1017, alpha: 0.48) : Color(hex: 0xE6E3DC, alpha: 0.72)
     }
 
     private var islandRimGradient: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color.white.opacity(isDark ? 0.34 : 0.96), location: 0.0),
-                .init(color: Color.white.opacity(isDark ? 0.12 : 0.42), location: 0.45),
-                .init(color: Color.white.opacity(isDark ? 0.06 : 0.20), location: 1.0)
+                .init(color: isDark ? Color.white.opacity(0.34) : Color(hex: 0xFAF8F4, alpha: 0.78), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.12) : Color(hex: 0x7A766C, alpha: 0.34), location: 0.45),
+                .init(color: isDark ? Color.white.opacity(0.06) : Color(hex: 0x625E55, alpha: 0.22), location: 1.0)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -955,7 +955,7 @@ struct FloatingPillBottomBar: View {
     private var islandTopSheen: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color.white.opacity(isDark ? 0.16 : 0.80), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.16) : Color(hex: 0xFAF8F4, alpha: 0.55), location: 0.0),
                 .init(color: Color.clear, location: 0.52)
             ],
             startPoint: .top,
@@ -967,18 +967,18 @@ struct FloatingPillBottomBar: View {
         LinearGradient(
             colors: isDark
                 ? [Color.white.opacity(0.20), Color.white.opacity(0.09)]
-                : [Color.white.opacity(0.92), Color(hex: 0xE6EEF4, alpha: 0.78)],
+                : [Color(hex: 0xF3F0EA, alpha: 0.90), Color(hex: 0xE1DDD5, alpha: 0.80)],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
     private var islandInk: Color {
-        isDark ? Color(hex: 0xF5F8FB) : Color(hex: 0x131B20)
+        isDark ? Color(hex: 0xF5F8FB) : Color(hex: 0x1C1B18)
     }
 
     private var secondaryInk: Color {
-        isDark ? Color(hex: 0xD6DEE7) : Color(hex: 0x26323A)
+        isDark ? Color(hex: 0xD6DEE7) : Color(hex: 0x3E3C36)
     }
 
     var body: some View {
@@ -1108,11 +1108,11 @@ struct FloatingPillBottomBar: View {
                         .background(
                             ZStack {
                                 Circle().fill(.ultraThinMaterial)
-                                Circle().fill(isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xFFFFFF, alpha: 0.65))
+                                Circle().fill(isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xECE9E2, alpha: 0.76))
                                 Circle()
                                     .fill(
                                         LinearGradient(
-                                            colors: [Color.white.opacity(isDark ? 0.24 : 0.90), Color.clear],
+                                            colors: [isDark ? Color.white.opacity(0.24) : Color(hex: 0xFAF8F4, alpha: 0.58), Color.clear],
                                             startPoint: .top,
                                             endPoint: .center
                                         )

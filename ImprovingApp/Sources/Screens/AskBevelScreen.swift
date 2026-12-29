@@ -717,7 +717,7 @@ struct AskBevelScreen: View {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(.ultraThinMaterial)
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(AiRedesignPalette.isDark ? Color(hex: 0x0D1219, alpha: 0.62) : Color(hex: 0xF8FBFE, alpha: 0.68))
+                    .fill(AiRedesignPalette.isDark ? Color(hex: 0x0D1219, alpha: 0.62) : Color(hex: 0xEBE8E1, alpha: 0.78))
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(AiRedesignPalette.glassTopSheen)
             }
