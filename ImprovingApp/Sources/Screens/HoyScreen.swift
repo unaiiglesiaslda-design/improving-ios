@@ -1,6 +1,96 @@
 import SwiftUI
 
+// MARK: - Scoped Home Redesign Palette (Light & Dark — Leaves All Other Screens Intact!)
+
+private enum HomeRedesignPalette {
+    static var isDark: Bool { BevelColors.isDarkMode }
+
+    // Surfaces
+    static var canvas: Color { isDark ? Color(hex: 0x050607) : Color(hex: 0xEAEEF0) }
+    static var card: Color { isDark ? Color(hex: 0x111316) : Color(hex: 0xF7F9FA) }
+    static var cardBorder: Color { isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
+    static var cardShadow: Color { isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.045) }
+    static var nestedTile: Color { isDark ? Color(hex: 0x181B20) : Color(hex: 0xEEF2F4) }
+    static var nestedBorder: Color { isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045) }
+    static var pillFill: Color { isDark ? Color(hex: 0x121519) : Color(hex: 0xF5F8F9) }
+    static var divider: Color { isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06) }
+    static var ringTrack: Color { isDark ? Color(hex: 0x1E2228) : Color(hex: 0xDCE1E4) }
+    static var rangeTrack: Color { isDark ? Color(hex: 0x252A32) : Color(hex: 0xDCE1E4) }
+    static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.11) }
+
+    // Typography
+    static var textPrimary: Color { isDark ? Color(hex: 0xF3F5F7) : Color(hex: 0x151B1E) }
+    static var textSecondary: Color { isDark ? Color(hex: 0x9199A3) : Color(hex: 0x5B666D) }
+    static var textMuted: Color { isDark ? Color(hex: 0x676F79) : Color(hex: 0x89949B) }
+
+    // Organic Refined Accents
+    static var strainAccent: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
+    static var recoveryAccent: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5D9E73) }
+    static var sleepAccent: Color { isDark ? Color(hex: 0x6DA3F4) : Color(hex: 0x6F8EAE) }
+    static var hrLine: Color { isDark ? Color(hex: 0xDA7674) : Color(hex: 0xB35E5E) }
+    static var workoutAccent: Color { isDark ? Color(hex: 0xE59A52) : Color(hex: 0xC98245) }
+    static var sleepBandFill: Color { isDark ? Color.white.opacity(0.055) : Color(hex: 0x8AA0B2, alpha: 0.16) }
+
+    // Soft Badges
+    static var emeraldPillBg: Color { isDark ? Color(hex: 0x142A1F) : Color(hex: 0xDDEBE2) }
+    static var emeraldPillFg: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x3A7A50) }
+    static var amberPillBg: Color { isDark ? Color(hex: 0x2F2317) : Color(hex: 0xEFE3D5) }
+    static var amberPillFg: Color { isDark ? Color(hex: 0xE5A058) : Color(hex: 0x9F642B) }
+    static var coralPillBg: Color { isDark ? Color(hex: 0x331B1C) : Color(hex: 0xF1DFDF) }
+    static var coralPillFg: Color { isDark ? Color(hex: 0xE27978) : Color(hex: 0xA84A4A) }
+    static var bluePillBg: Color { isDark ? Color(hex: 0x162233) : Color(hex: 0xDFE8F0) }
+    static var bluePillFg: Color { isDark ? Color(hex: 0x79AEF8) : Color(hex: 0x4A6E91) }
+
+    // 4-Zone Stress Bar Tints (Inactive & Active)
+    static var stressRestInactive: Color { isDark ? Color(hex: 0x1C2836) : Color(hex: 0xCBD6E0) }
+    static var stressRestActive: Color { isDark ? Color(hex: 0x6DA3F4) : Color(hex: 0x6A8EAE) }
+    static var stressLowInactive: Color { isDark ? Color(hex: 0x162B20) : Color(hex: 0xCBE0D2) }
+    static var stressLowActive: Color { isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5D9E73) }
+    static var stressMedInactive: Color { isDark ? Color(hex: 0x33271D) : Color(hex: 0xE3D0BE) }
+    static var stressMedActive: Color { isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
+    static var stressHighInactive: Color { isDark ? Color(hex: 0x361E20) : Color(hex: 0xE2C7C7) }
+    static var stressHighActive: Color { isDark ? Color(hex: 0xDA7674) : Color(hex: 0xB85C5C) }
+}
+
+private struct HomeSurfaceCard<Content: View>: View {
+    var cornerRadius: CGFloat = 22
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(HomeRedesignPalette.card)
+                    .shadow(color: HomeRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9)
+            )
+    }
+}
+
+private struct HomeNestedTile<Content: View>: View {
+    var cornerRadius: CGFloat = 15
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(HomeRedesignPalette.nestedTile)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(HomeRedesignPalette.nestedBorder, lineWidth: 0.8)
+            )
+    }
+}
+
+// MARK: - Redesigned HoyScreen (100% Interactive & Functional)
+
 struct HoyScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
     let onSelectHealthMetric: (HealthMetricKind) -> Void
@@ -19,6 +109,7 @@ struct HoyScreen: View {
     private let deepPullThreshold: CGFloat = 135.0
 
     var body: some View {
+        let _ = colorScheme
         let avail = store.dataAvailability
         let respBand = store.personalVitalNormalBand(for: .respiratoryRate)
         let rhrBand = store.personalVitalNormalBand(for: .restingHeartRate)
@@ -60,18 +151,17 @@ struct HoyScreen: View {
         let outOfRangeCount = recordedVitals.filter { $0.severity == .borderlineWarning || $0.severity == .alertOutOfRange }.count
 
         let initials = store.userProfile.initials
-
         let compact = store.homeLayout.isCompactMode
+        let hrFallbackBpm = store.intradayHeartRateSummary().latestBpm ?? store.currentDaySummary?.liveHrBpm
 
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: compact ? 12 : 18) {
-                // Deep deliberate pull-down overscroll sensor (>= 135 pt required — zero accidental reloads or vibration!)
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: compact ? 12 : 16) {
+                // Deep deliberate pull-down overscroll sensor (>= 135 pt — zero accidental reloads!)
                 GeometryReader { geo in
                     let minY = geo.frame(in: .named("hoyScrollSpace")).minY
                     Color.clear
                         .onChange(of: minY) { _, newY in
                             let clamped = max(newY, 0)
-                            // Quantize pull indicator & stay at 0 during normal scrolling so HoyScreen.body never re-evaluates at 120 FPS!
                             let quantized: CGFloat = clamped > 40 ? (floor(clamped / 6.0) * 6.0) : 0
                             if quantized != deepPullOffset {
                                 deepPullOffset = quantized
@@ -94,91 +184,48 @@ struct HoyScreen: View {
                     HStack(spacing: 8) {
                         Image(systemName: progress >= 1 ? "checkmark.circle.fill" : "arrow.down.circle")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(progress >= 1 ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                            .foregroundColor(progress >= 1 ? HomeRedesignPalette.recoveryAccent : HomeRedesignPalette.textSecondary)
                         Text(progress >= 1 ? "Sincronizando…" : "Desliza más para sincronizar")
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
                     .opacity(Double(min(progress * 1.4, 1.0)))
                 }
 
-                // 1. Top Bar with Calendar + Briefing + < Date > (+ compact WHOOP live HR/charging pill) + Share & Avatar
+                // 1. Minimalist Top Bar: < Hoy > on left · [♡ 75 ppm] + [AG] on right
                 let vitalAlert = store.healthMonitorAlert(for: store.selectedDateIso)
-                let hasBriefingAlert = vitalAlert.isCritical || store.overtrainingAssessment.riskLevel >= 2
-                let whoopOn = store.whoopConnected || store.helioConnected
-                let navBtnSize: CGFloat = whoopOn ? 34 : 40
-                let chevronSize: CGFloat = whoopOn ? 24 : 28
                 let headerDateText: String = {
-                    guard whoopOn else { return store.dateLabel }
                     if store.dayOffset == 0 { return "Hoy" }
                     if store.dayOffset == 1 { return "Ayer" }
                     return AppFormatters.dMMM.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
                 }()
-                HStack(spacing: whoopOn ? 4 : 6) {
-                    HStack(spacing: whoopOn ? 4 : 6) {
-                        CalendarAnchorButton(store: store) {
-                            Image(systemName: "calendar")
-                                .font(.system(size: whoopOn ? 14 : 16, weight: .medium))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: navBtnSize, height: navBtnSize)
-                                .background(Circle().fill(BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                        }
 
-                        Button {
-                            AppHaptics.selection()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                showBriefingDropdown.toggle()
-                            }
-                        } label: {
-                            Text(store.globalGoalMode.emoji)
-                                .font(.system(size: whoopOn ? 15.5 : 18))
-                                .frame(width: navBtnSize, height: navBtnSize)
-                                .background(Circle().fill(showBriefingDropdown ? BevelColors.indigoEnd.opacity(0.24) : BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(showBriefingDropdown ? BevelColors.indigoEnd.opacity(0.75) : BevelColors.glassChromeBorder, lineWidth: showBriefingDropdown ? 1.2 : 0.8))
-                                .overlay(alignment: .topTrailing) {
-                                    if hasBriefingAlert {
-                                        Circle()
-                                            .fill(BevelColors.coralHigh)
-                                            .frame(width: 8.5, height: 8.5)
-                                            .overlay(Circle().strokeBorder(BevelColors.canvas, lineWidth: 1.5))
-                                            .offset(x: -1, y: 1)
-                                    }
-                                }
-                        }
-                        .accessibilityLabel("Briefing matutino y modo \(store.globalGoalMode.rawValue)")
-                    }
-
-                    Spacer(minLength: 2)
-
-                    HStack(spacing: whoopOn ? 4 : 5) {
+                HStack(spacing: 10) {
+                    // Date Selector Capsule (< Hoy >)
+                    HStack(spacing: 2) {
                         Button {
                             AppHaptics.selection()
                             store.shiftDay(1)
                         } label: {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: whoopOn ? 11 : 12.5, weight: .bold))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: chevronSize, height: chevronSize)
-                                .background(Circle().fill(BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.7))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
+                                .frame(width: 28, height: 34)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
 
                         CalendarAnchorButton(store: store) {
-                            HStack(spacing: 2.5) {
-                                Text(headerDateText)
-                                    .font(ImprovingFont.sectionTitle(whoopOn ? 14.5 : 16))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.78)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: whoopOn ? 8.5 : 9.5, weight: .semibold))
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
+                            Text(headerDateText)
+                                .font(ImprovingFont.cardTitle(14.5))
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .padding(.horizontal, 4)
+                                .frame(height: 34)
                         }
-                        .layoutPriority(1)
 
                         Button {
                             if store.dayOffset > 0 {
@@ -187,63 +234,87 @@ struct HoyScreen: View {
                             }
                         } label: {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: whoopOn ? 11 : 12.5, weight: .bold))
-                                .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                .frame(width: chevronSize, height: chevronSize)
-                                .background(Circle().fill(BevelColors.glassChromeFill.opacity(store.dayOffset > 0 ? 1 : 0.45)))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.7))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(store.dayOffset > 0 ? HomeRedesignPalette.textSecondary : HomeRedesignPalette.textMuted.opacity(0.35))
+                                .frame(width: 28, height: 34)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(store.dayOffset == 0)
-
-                        if store.whoopConnected {
-                            WhoopLiveHeaderPill(
-                                telemetry: store.liveBleTelemetry,
-                                onTap: {
-                                    AppHaptics.lightImpact()
-                                    onNavigate(.dispositivos)
-                                }
-                            )
-                            .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        } else if store.helioConnected {
-                            HelioLiveHeaderPill(
-                                telemetry: store.helioTelemetry,
-                                onTap: {
-                                    AppHaptics.lightImpact()
-                                    onNavigate(.settingsHelio)
-                                }
-                            )
-                            .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        }
                     }
+                    .padding(.horizontal, 5)
+                    .background(Capsule(style: .continuous).fill(HomeRedesignPalette.pillFill))
+                    .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
 
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 6)
 
-                    HStack(spacing: whoopOn ? 6 : 8) {
-                        Button {
+                    // Compact Live / Latest Heart-Rate Pill (isolated telemetry observer -> zero HoyScreen redraws!)
+                    HomeHeaderHeartRatePill(
+                        whoopTelemetry: store.liveBleTelemetry,
+                        helioTelemetry: store.helioTelemetry,
+                        whoopConnected: store.whoopConnected,
+                        helioConnected: store.helioConnected,
+                        fallbackBpm: hrFallbackBpm,
+                        onTap: {
                             AppHaptics.lightImpact()
-                            showShareDailySheet = true
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: whoopOn ? 13 : 14, weight: .medium))
-                                .foregroundColor(BevelColors.textPrimary)
+                            onNavigate(store.helioConnected && !store.whoopConnected ? .settingsHelio : .dispositivos)
                         }
-                        Button { onNavigate(.dispositivos) } label: {
+                    )
+
+                    // Profile Avatar Circle (tap -> Settings/Devices; hold/menu -> Briefing, Share, Edit Home)
+                    Button {
+                        AppHaptics.lightImpact()
+                        onNavigate(.dispositivos)
+                    } label: {
+                        if store.userProfile.profilePhotoPath != nil {
                             UserProfileAvatarView(
                                 photoPath: store.userProfile.profilePhotoPath,
                                 initials: initials,
-                                size: whoopOn ? 24 : 28,
-                                showGradientRing: store.userProfile.profilePhotoPath != nil,
-                                ringWidth: 1.5
+                                size: 36,
+                                showGradientRing: false,
+                                ringWidth: 0
                             )
+                            .overlay(Circle().strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+                        } else {
+                            Text(initials)
+                                .font(ImprovingFont.microLabel(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(HomeRedesignPalette.pillFill))
+                                .overlay(Circle().strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
                         }
                     }
-                    .padding(.horizontal, whoopOn ? 8 : 10)
-                    .frame(height: navBtnSize)
-                    .background(Capsule().fill(BevelColors.glassChromeFill))
-                    .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                showBriefingDropdown.toggle()
+                            }
+                        } label: {
+                            Label("Briefing matutino (\(store.globalGoalMode.rawValue))", systemImage: "sun.horizon")
+                        }
+                        Button {
+                            showShareDailySheet = true
+                        } label: {
+                            Label("Compartir resumen del día", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            editHomeFocusHealth = false
+                            showEditHomeSheet = true
+                        } label: {
+                            Label("Editar Inicio", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            onNavigate(.dispositivos)
+                        } label: {
+                            Label("Dispositivos y Ajustes", systemImage: "gearshape")
+                        }
+                    }
+                    .accessibilityLabel("Perfil y dispositivos")
                 }
 
-                // Expandable Morning Briefing & Global Goal Mode Dropdown (triggered by the circular emoji button beside the calendar!)
+                // Expandable Morning Briefing & Goal Mode card (accessible from avatar context menu)
                 if showBriefingDropdown {
                     MorningBriefingAndGoalModeCard(
                         store: store,
@@ -260,19 +331,19 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Actividad en vivo (Fuerza funcional / VBT o Cardio Helio BLE) visible siempre que haya un entreno activo
+                // Active live workout banner (VBT / Helio Cardio)
                 LiveWorkoutFloatingBanner(store: store) {
                     store.openLiveWorkout()
                 }
 
-                // Progreso compacto de descarga directa cifrada 0xFEE0 de Amazfit Helio Strap (aislado en subvista)
+                // Helio Strap direct 0xFEE0 sync progress pill (isolated observer)
                 if store.dayOffset == 0 {
                     HelioDirectSyncBanner(telemetry: store.helioTelemetry) {
                         onNavigate(.settingsHelio)
                     }
                 }
 
-                // Aviso directo de nueva actualización disponible en TestFlight
+                // In-app TestFlight update notification
                 if let appUpdate = store.visibleAppUpdateBanner {
                     AppUpdateAvailableHomeCard(
                         manifest: appUpdate,
@@ -290,28 +361,28 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Clean HealthKit connection CTA when no real data has been synced yet (strict zero-fabrication!)
+                // Zero-fabrication onboarding prompt when no sensor has been connected yet
                 if !store.hasImportedOrPairedRealData && store.realHistory.isEmpty {
                     Button { onNavigate(.dispositivos) } label: {
-                        BevelCard {
+                        HomeSurfaceCard(cornerRadius: 20) {
                             HStack(spacing: 12) {
                                 Image(systemName: "heart.text.square.fill")
                                     .font(.system(size: 16, weight: .semibold))
                                     .foregroundColor(.white)
                                     .frame(width: 36, height: 36)
-                                    .background(Circle().fill(BevelColors.emeraldEnd))
+                                    .background(Circle().fill(HomeRedesignPalette.recoveryAccent))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Conecta Apple Salud, WHOOP o Helio Strap")
                                         .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .foregroundColor(HomeRedesignPalette.textPrimary)
                                     Text("Sin datos inventados: conecta tu pulsera o Apple Salud para ver tu sueño, VFC, recuperación y entrenamientos reales.")
                                         .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .foregroundColor(HomeRedesignPalette.textSecondary)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(BevelColors.emeraldEnd)
+                                    .foregroundColor(HomeRedesignPalette.recoveryAccent)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
@@ -320,7 +391,7 @@ struct HoyScreen: View {
                     .buttonStyle(.plain)
                 }
 
-                // Alerta única de posible enfermedad / desviación inmunitaria real (descartable en 1 toque)
+                // Proactive Immunity Radar / Critical Vital Alert (dismissible in 1 tap)
                 if dismissedAlertDateIso != store.selectedDateIso {
                     if store.proactiveImmunityRadarSnapshot.hasActiveWarning {
                         ProactiveImmunityRadarCard(store: store) {
@@ -329,22 +400,22 @@ struct HoyScreen: View {
                             }
                         }
                     } else if vitalAlert.isCritical {
-                        BevelCard(cornerRadius: 18) {
+                        HomeSurfaceCard(cornerRadius: 18) {
                             HStack(alignment: .top, spacing: 11) {
                                 Button { onNavigate(.esfuerzo) } label: {
                                     HStack(alignment: .top, spacing: 11) {
                                         Image(systemName: "exclamationmark.shield.fill")
                                             .font(.system(size: 18, weight: .semibold))
-                                            .foregroundColor(BevelColors.coralHigh)
+                                            .foregroundColor(HomeRedesignPalette.coralPillFg)
                                             .frame(width: 36, height: 36)
-                                            .background(Circle().fill(BevelColors.coralSoftBg))
+                                            .background(Circle().fill(HomeRedesignPalette.coralPillBg))
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(vitalAlert.headline)
                                                 .font(ImprovingFont.cardTitle(14))
-                                                .foregroundColor(BevelColors.coralHigh)
+                                                .foregroundColor(HomeRedesignPalette.coralPillFg)
                                             Text(vitalAlert.advice)
                                                 .font(ImprovingFont.caption(11.5))
-                                                .foregroundColor(BevelColors.textSecondary)
+                                                .foregroundColor(HomeRedesignPalette.textSecondary)
                                                 .multilineTextAlignment(.leading)
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
@@ -360,9 +431,9 @@ struct HoyScreen: View {
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(BevelColors.textMuted)
+                                        .foregroundColor(HomeRedesignPalette.textMuted)
                                         .frame(width: 26, height: 26)
-                                        .background(Circle().fill(BevelColors.cardSubtle))
+                                        .background(Circle().fill(HomeRedesignPalette.nestedTile))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Quitar aviso")
@@ -371,19 +442,18 @@ struct HoyScreen: View {
                         }
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(BevelColors.coralHigh.opacity(0.38), lineWidth: 1.0)
+                                .strokeBorder(HomeRedesignPalette.coralPillFg.opacity(0.35), lineWidth: 1.0)
                         )
                     }
                 }
 
-                // Live WHOOP download progress bar right on Hoy while actively draining flash history
+                // Live WHOOP flash offload bar or provisional Morning Lock pill
                 if store.dayOffset == 0 && store.whoopOffloadingHistory {
                     WhoopOffloadProgressCard(telemetry: store.liveBleTelemetry, compact: true) {
                         AppHaptics.selection()
                         onNavigate(.dispositivos)
                     }
                 } else if store.dayOffset == 0, let lockStatus = store.morningLockDisplayStatus, lockStatus.isProvisional {
-                    // Discreet provisional Morning Lock / WHOOP overnight sync pill (auto-hides once morning HRV is final!)
                     Button {
                         AppHaptics.selection()
                         onNavigate(.dispositivos)
@@ -391,46 +461,46 @@ struct HoyScreen: View {
                         HStack(spacing: 8) {
                             Image(systemName: store.whoopOffloadingHistory ? "arrow.triangle.2.circlepath" : "clock.arrow.circlepath")
                                 .font(.system(size: 11.5, weight: .bold))
-                                .foregroundColor(BevelColors.amberStart)
+                                .foregroundColor(HomeRedesignPalette.amberPillFg)
                             Text(lockStatus.summary)
                                 .font(ImprovingFont.caption(11.5))
                                 .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textPrimary)
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Text("Ver")
                                 .font(ImprovingFont.microLabel(10))
-                                .foregroundColor(BevelColors.amberStart)
+                                .foregroundColor(HomeRedesignPalette.amberPillFg)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(BevelColors.amberStart)
+                                .foregroundColor(HomeRedesignPalette.amberPillFg)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.amberSoftBg))
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(HomeRedesignPalette.amberPillBg))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(BevelColors.amberStart.opacity(0.32), lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(HomeRedesignPalette.amberPillFg.opacity(0.28), lineWidth: 0.8)
                         )
                     }
                     .buttonStyle(.plain)
                 }
 
-                // Passive Optical Strap Fit Guard Banner (shown ONLY when WHOOP signal_quality degraded!)
+                // Passive Optical Strap Fit Guard Banner
                 if let fitReport = store.activePoorStrapFitBannerReport {
                     HStack(alignment: .top, spacing: 9) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(BevelColors.amberStart)
+                            .foregroundColor(HomeRedesignPalette.amberPillFg)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(fitReport.headline)
                                 .font(ImprovingFont.caption(12))
                                 .fontWeight(.bold)
-                                .foregroundColor(BevelColors.textPrimary)
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
                             Text(fitReport.advice)
                                 .font(ImprovingFont.caption(11))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
@@ -440,20 +510,20 @@ struct HoyScreen: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(HomeRedesignPalette.textMuted)
                                 .padding(5)
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.amberSoftBg))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(HomeRedesignPalette.amberPillBg))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(BevelColors.amberStart.opacity(0.32), lineWidth: 0.8)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(HomeRedesignPalette.amberPillFg.opacity(0.28), lineWidth: 0.8)
                     )
                 }
 
-                // Customizable Ordered Home Sections (including Reloj biológico & Agenda del día — reorderable & toggleable!)
+                // Customizable Ordered Home Sections
                 let visibleOrderedSections = store.homeLayout.normalizedOrder.filter { store.homeLayout.isSectionVisible($0) }
                 let stressIdx = visibleOrderedSections.firstIndex(of: .stressEnergy)
                 let mentalIdx = visibleOrderedSections.firstIndex(of: .mentalPhysicalStress)
@@ -473,49 +543,42 @@ struct HoyScreen: View {
                     )
                 }
 
-                // Signature Bevel Bottom Action Pills: "Editar Inicio" + "Ver todas las categorías" (Screenshot 1 & N2!)
-                VStack(spacing: 12) {
-                    Divider()
-                        .background(BevelColors.divider)
-                        .padding(.vertical, 4)
-
+                // Subtle Minimalist Footer Links (matches redesign mockups!)
+                HStack(spacing: 24) {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AppHaptics.lightImpact()
                         editHomeFocusHealth = false
                         showEditHomeSheet = true
                     } label: {
                         Text("Editar Inicio")
-                            .font(ImprovingFont.cardTitle(15.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(Capsule().fill(BevelColors.card))
-                            .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
+                            .font(ImprovingFont.caption(13.5))
+                            .fontWeight(.medium)
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                            .padding(.vertical, 8)
                     }
                     .buttonStyle(.plain)
 
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AppHaptics.lightImpact()
                         onNavigate(.allCategories)
                     } label: {
                         Text("Ver todas las categorías")
-                            .font(ImprovingFont.cardTitle(15.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(Capsule().fill(BevelColors.card))
-                            .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
+                            .font(ImprovingFont.caption(13.5))
+                            .fontWeight(.medium)
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                            .padding(.vertical, 8)
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.top, 4)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 6)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 155)
+            .padding(.bottom, 130)
         }
         .coordinateSpace(name: "hoyScrollSpace")
-        .background(BevelColors.canvas)
+        .background(HomeRedesignPalette.canvas.ignoresSafeArea())
         .overlay(alignment: .top) {
             SyncStatusBubbleOverlay(state: store.syncBannerState) {
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -560,76 +623,77 @@ struct HoyScreen: View {
                let calSnap = store.calendarContextSnapshot,
                (calSnap.todayBrief.eventCount > 0 || calSnap.todayBrief.bestWorkoutWindow != nil) {
                 let effPrivacy = store.effectiveCalendarPrivacyMode
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        AppHaptics.selection()
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            showAgendaSummaryExpanded.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "calendar.badge.clock")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundColor(BevelColors.skyBlue)
-                            Text(agendaPillSummaryText(brief: calSnap.todayBrief))
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textPrimary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Image(systemName: showAgendaSummaryExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(BevelColors.skyBlue)
-                        }
-                    }
-                    .buttonStyle(.plain)
+                HomeSurfaceCard(cornerRadius: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                showAgendaSummaryExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: "calendar.badge.clock")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(HomeRedesignPalette.sleepAccent)
 
-                    if showAgendaSummaryExpanded {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Carga cognitiva: \(calSnap.todayBrief.cognitiveLoadIndex)/100")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Spacer()
-                                if let early = store.upcomingEarlyWakeWarning() {
-                                    Text("Mañana: \(early.label)")
-                                        .font(ImprovingFont.caption(10.5))
-                                        .foregroundColor(BevelColors.amberStart)
-                                }
-                            }
-                            ForEach(calSnap.todayBrief.events.prefix(3)) { ev in
-                                let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
-                                Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                agendaAttributedSummary(brief: calSnap.todayBrief)
+                                    .font(ImprovingFont.caption(13))
                                     .lineLimit(1)
+
+                                Spacer(minLength: 4)
+
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(HomeRedesignPalette.textMuted)
+                                    .rotationEffect(.degrees(showAgendaSummaryExpanded ? 180 : 0))
                             }
-                            if store.isAIEnabled {
-                                Button {
-                                    AppHaptics.lightImpact()
-                                    onNavigate(.askBevel)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "sparkles")
-                                        Text("Preguntar al Coach cómo encajar mi día")
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if showAgendaSummaryExpanded {
+                            Divider().background(HomeRedesignPalette.divider)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Carga cognitiva: \(calSnap.todayBrief.cognitiveLoadIndex)/100")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                                    Spacer()
+                                    if let early = store.upcomingEarlyWakeWarning() {
+                                        Text("Mañana: \(early.label)")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(HomeRedesignPalette.amberPillFg)
                                     }
-                                    .font(ImprovingFont.caption(11))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.skyBlue)
                                 }
-                                .buttonStyle(.plain)
-                                .padding(.top, 2)
+                                ForEach(calSnap.todayBrief.events.prefix(3)) { ev in
+                                    let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                                    Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                if store.isAIEnabled {
+                                    Button {
+                                        AppHaptics.lightImpact()
+                                        onNavigate(.askBevel)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "sparkles")
+                                            Text("Preguntar al Coach cómo encajar mi día")
+                                        }
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(HomeRedesignPalette.sleepAccent)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 2)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.skySoftBg))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(BevelColors.skyBlue.opacity(0.28), lineWidth: 0.8)
-                )
             }
 
         case .circadianClock:
@@ -638,178 +702,165 @@ struct HoyScreen: View {
                     AppHaptics.lightImpact()
                     showCircadianTwinSheet = true
                 } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
-                            Image(systemName: circadian.prcZone == .delay ? "moon.stars.fill" : (circadian.prcZone == .advance ? "sun.max.fill" : "clock.badge.checkmark.fill"))
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(BevelColors.periwinkleStart)
-                            Text("RELOJ BIOLÓGICO · DLMO \(circadian.dlmoLabel)")
-                                .font(ImprovingFont.microLabel(10))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.periwinkleStart)
-                            Spacer()
-                            if let dl = circadian.watchDaylightMinutes, dl > 0 {
-                                Text("☀ \(dl) min")
-                                    .font(ImprovingFont.microLabel(9.5))
+                    HomeSurfaceCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 6) {
+                                Image(systemName: circadian.prcZone == .delay ? "moon.stars.fill" : (circadian.prcZone == .advance ? "sun.max.fill" : "clock.badge.checkmark.fill"))
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(HomeRedesignPalette.sleepAccent)
+                                Text("RELOJ BIOLÓGICO · DLMO \(circadian.dlmoLabel)")
+                                    .font(ImprovingFont.microLabel(10))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.amberStart)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                                    .foregroundColor(HomeRedesignPalette.sleepAccent)
+                                Spacer()
+                                if let dl = circadian.watchDaylightMinutes, dl > 0 {
+                                    Text("☀ \(dl) min")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(HomeRedesignPalette.strainAccent)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(HomeRedesignPalette.nestedTile))
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(HomeRedesignPalette.textMuted)
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(BevelColors.textMuted)
-                        }
 
-                        HStack(spacing: 12) {
-                            Label("Pico VBT \(circadian.peakStrengthLabel)", systemImage: "bolt.fill")
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.emeraldEnd)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Spacer()
-                            Text(circadian.prcZone.spanishLabel)
-                                .font(ImprovingFont.caption(10.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .lineLimit(1)
-                        }
+                            HStack(spacing: 12) {
+                                Label("Pico VBT \(circadian.peakStrengthLabel)", systemImage: "bolt.fill")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .monospacedDigit()
+                                    .foregroundColor(HomeRedesignPalette.recoveryAccent)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer()
+                                Text(circadian.prcZone.spanishLabel)
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(HomeRedesignPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
 
-                        if let calAligned = circadian.calendarAlignedSummary {
-                            Text(calAligned)
-                                .font(ImprovingFont.caption(10.5))
-                                .foregroundColor(BevelColors.skyBlue)
-                                .lineLimit(1)
+                            if let calAligned = circadian.calendarAlignedSummary {
+                                Text(calAligned)
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(HomeRedesignPalette.sleepAccent)
+                                    .lineLimit(1)
+                            }
                         }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 12)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(BevelColors.periwinkleStart.opacity(0.28), lineWidth: 0.8)
-                    )
                 }
                 .buttonStyle(.plain)
             }
 
         case .heroRings:
             let compact = store.homeLayout.isCompactMode
-            let ringSz: CGFloat = compact ? 82 : 92
-            BevelCard(cornerRadius: 24) {
-                VStack(spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        Button { onNavigate(.esfuerzo) } label: {
-                            BevelRecessedRingGauge(
-                                progress: store.displayEffortProgress,
-                                centerText: store.displayEffortCenterText,
-                                label: "Esfuerzo",
-                                kind: .strain,
-                                size: ringSz,
-                                strokeWidth: compact ? 8.5 : 9.5,
-                                targetRange: store.optimalEffortRange,
-                                hasData: avail.hasStrainData,
-                                showZeroBaselineArc: true
-                            )
-                        }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel("Esfuerzo")
-                        .accessibilityValue(avail.hasStrainData ? "\(store.strainPercent) por ciento" : "Sin esfuerzo")
-
-                        Rectangle()
-                            .fill(BevelColors.divider)
-                            .frame(width: 1, height: ringSz)
-                            .padding(.top, 8)
-
-                        Button { onNavigate(.recuperacion) } label: {
-                            BevelRecessedRingGauge(
-                                progress: avail.hasRecoveryData ? Double(store.recoveryPercent) / 100.0 : 0.0,
-                                centerText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--",
-                                label: "Recuperación",
-                                kind: .recovery,
-                                size: ringSz,
-                                strokeWidth: compact ? 8.5 : 9.5,
-                                hasData: avail.hasRecoveryData
-                            )
-                        }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel("Recuperación")
-                        .accessibilityValue(avail.hasRecoveryData ? "\(store.recoveryPercent) por ciento" : "Sin sueño registrado")
-
-                        Rectangle()
-                            .fill(BevelColors.divider)
-                            .frame(width: 1, height: ringSz)
-                            .padding(.top, 8)
-
-                        Button { onNavigate(.suenoDetail) } label: {
-                            BevelRecessedRingGauge(
-                                progress: avail.hasSleepData ? Double(store.displaySleepPercent) / 100.0 : 0.0,
-                                centerText: avail.hasSleepData ? "\(store.displaySleepPercent)%" : "--",
-                                label: "Sueño",
-                                kind: .sleep,
-                                size: ringSz,
-                                strokeWidth: compact ? 8.5 : 9.5,
-                                hasData: avail.hasSleepData
-                            )
-                        }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel("Sueño")
-                        .accessibilityValue(avail.hasSleepData ? "\(store.displaySleepPercent) por ciento" : "Sin sueño registrado")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, compact ? 12 : 18)
-
-                    if store.shouldShowEmbeddedAiMessages && !store.isCoachingMessageDismissed(for: .hoy) {
-                        Divider().background(BevelColors.divider)
-
-                        LiveAiCoachingCard(
-                            section: .hoy,
-                            store: store,
-                            embedded: true,
-                            onAskMore: {
-                                store.startNewCleanChat()
-                                onNavigate(.askBevel)
-                            }
+            let ringSz: CGFloat = compact ? 78 : 86
+            VStack(spacing: 18) {
+                // Open, breathable 3-ring row directly on the canvas (matches redesign!)
+                HStack(alignment: .top, spacing: 12) {
+                    Button {
+                        AppHaptics.lightImpact()
+                        onNavigate(.esfuerzo)
+                    } label: {
+                        HomeHeroRingGauge(
+                            progress: store.displayEffortProgress,
+                            centerText: store.displayEffortCenterText,
+                            label: "Esfuerzo",
+                            accentColor: HomeRedesignPalette.strainAccent,
+                            diameter: ringSz,
+                            hasData: avail.hasStrainData,
+                            showSubtleZeroTick: true
                         )
                     }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Esfuerzo")
+                    .accessibilityValue(avail.hasStrainData ? "\(store.strainPercent) por ciento" : "Sin esfuerzo")
 
-            // M1: Compact 1-tap pending nap confirmation banner (never shifts hero rings when empty!)
-            let pendingNaps = store.pendingNapSessionsToday
-            if !pendingNaps.isEmpty {
-                VStack(spacing: 10) {
-                    ForEach(pendingNaps) { nap in
-                        PendingNapConfirmationCard(
-                            nap: nap,
-                            onConfirm: {
-                                AppHaptics.success()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    store.confirmNapSession(id: nap.id)
-                                }
-                            },
-                            onDismiss: {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    store.dismissNapSession(id: nap.id)
-                                }
-                            }
+                    Button {
+                        AppHaptics.lightImpact()
+                        onNavigate(.recuperacion)
+                    } label: {
+                        HomeHeroRingGauge(
+                            progress: avail.hasRecoveryData ? Double(store.recoveryPercent) / 100.0 : 0.0,
+                            centerText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--",
+                            label: "Recuperación",
+                            accentColor: HomeRedesignPalette.recoveryAccent,
+                            diameter: ringSz,
+                            hasData: avail.hasRecoveryData,
+                            showSubtleZeroTick: false
                         )
                     }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Recuperación")
+                    .accessibilityValue(avail.hasRecoveryData ? "\(store.recoveryPercent) por ciento" : "Sin sueño registrado")
+
+                    Button {
+                        AppHaptics.lightImpact()
+                        onNavigate(.suenoDetail)
+                    } label: {
+                        HomeHeroRingGauge(
+                            progress: avail.hasSleepData ? Double(store.displaySleepPercent) / 100.0 : 0.0,
+                            centerText: avail.hasSleepData ? "\(store.displaySleepPercent)%" : "--",
+                            label: "Sueño",
+                            accentColor: HomeRedesignPalette.sleepAccent,
+                            diameter: ringSz,
+                            hasData: avail.hasSleepData,
+                            showSubtleZeroTick: false
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Sueño")
+                    .accessibilityValue(avail.hasSleepData ? "\(store.displaySleepPercent) por ciento" : "Sin sueño registrado")
                 }
-                .padding(.top, 2)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .padding(.top, 4)
+                .padding(.horizontal, 4)
+
+                // Separate Floating AI Coaching Card directly below the 3 rings
+                if store.shouldShowEmbeddedAiMessages && !store.isCoachingMessageDismissed(for: .hoy) {
+                    HomeRedesignedAiCoachingCard(
+                        store: store,
+                        onAskMore: {
+                            store.startNewCleanChat()
+                            onNavigate(.askBevel)
+                        }
+                    )
+                }
+
+                // Pending 1-tap Nap Confirmation cards (zero layout shift when empty)
+                let pendingNaps = store.pendingNapSessionsToday
+                if !pendingNaps.isEmpty {
+                    VStack(spacing: 10) {
+                        ForEach(pendingNaps) { nap in
+                            PendingNapConfirmationCard(
+                                nap: nap,
+                                onConfirm: {
+                                    AppHaptics.success()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        store.confirmNapSession(id: nap.id)
+                                    }
+                                },
+                                onDismiss: {
+                                    AppHaptics.selection()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        store.dismissNapSession(id: nap.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
 
         case .stressEnergy:
             VStack(alignment: .leading, spacing: 14) {
-                Text("Estrés y Energía")
-                    .font(ImprovingFont.sectionTitle(18.5))
-                    .foregroundColor(BevelColors.textPrimary)
-
                 if mentalBeforeClassicStress {
                     MentalPhysicalStressHomeCard(
                         store: store,
@@ -818,67 +869,19 @@ struct HoyScreen: View {
                     )
                 }
 
-                Button { onNavigate(.estres) } label: {
-                    BevelCard(cornerRadius: 22) {
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 7) {
-                                        Circle()
-                                            .fill(avail.hasStressData ? BevelColors.greenPrimary : BevelColors.textMuted)
-                                            .frame(width: 8, height: 8)
-                                        Text("Estrés de hoy")
-                                            .font(ImprovingFont.cardTitle(15.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                    }
-                                    Text(
-                                        store.dayOffset == 0
-                                            ? (store.lastStressSampleTimeLabel.map { "Última lectura a las \($0)" } ?? "Sin mediciones este día")
-                                            : (avail.hasStressData ? "Media diaria · \(store.stressSamplesToday.count) lecturas" : "Sin mediciones este día")
-                                    )
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textMuted)
-                                }
-
-                                HStack(spacing: 14) {
-                                    stressStatColumn(
-                                        val: store.stressMax.map { store.formatStressScore($0) } ?? "--",
-                                        label: "Máximo",
-                                        color: store.stressMax != nil ? BevelColors.coralHigh : BevelColors.textMuted
-                                    )
-                                    Rectangle().fill(BevelColors.divider).frame(width: 1, height: 34)
-                                    stressStatColumn(
-                                        val: store.stressMin.map { store.formatStressScore($0) } ?? "--",
-                                        label: "Mínimo",
-                                        color: store.stressMin != nil ? BevelColors.tealLow : BevelColors.textMuted
-                                    )
-                                    Rectangle().fill(BevelColors.divider).frame(width: 1, height: 34)
-                                    stressStatColumn(
-                                        val: store.stressAvg.map { store.formatStressScore($0) } ?? "--",
-                                        label: "Media",
-                                        color: store.stressAvg != nil ? BevelColors.tealLow : BevelColors.textMuted
-                                    )
-                                }
-                            }
-                            Spacer()
-                            ZStack(alignment: .topTrailing) {
-                                StressRadialDial(
-                                    score: store.displayStressScore,
-                                    statusLabel: store.stressStatusLabel,
-                                    size: 96,
-                                    isHeroGauge: false,
-                                    hasData: avail.hasStressData,
-                                    useWhoopScale: store.usesWhoopStressScale
-                                )
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(BevelColors.textMuted)
-                                    .offset(x: 4, y: -6)
-                            }
-                        }
-                        .padding(16)
+                HomeUnifiedStressAndBatteryCard(
+                    store: store,
+                    hasStressData: avail.hasStressData,
+                    hasEnergyData: avail.hasEnergyData,
+                    onTapStress: {
+                        AppHaptics.lightImpact()
+                        onNavigate(.estres)
+                    },
+                    onTapBattery: {
+                        AppHaptics.lightImpact()
+                        onNavigate(.energia)
                     }
-                }
+                )
 
                 if pairMentalInsideStressBlock && !mentalBeforeClassicStress {
                     MentalPhysicalStressHomeCard(
@@ -887,8 +890,6 @@ struct HoyScreen: View {
                         onTap: { onNavigate(.estresMentalFisico) }
                     )
                 }
-
-                EnergyBankBatteryBar(percent: store.energyPercent, hasData: avail.hasEnergyData, onClick: { onNavigate(.energia) })
             }
 
         case .mentalPhysicalStress:
@@ -904,351 +905,1112 @@ struct HoyScreen: View {
             DaytimeHeartRateHomeCard(store: store)
 
         case .healthMonitor:
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Monitor de salud")
-                        .font(ImprovingFont.sectionTitle(18.5))
-                        .foregroundColor(BevelColors.textPrimary)
-                    Spacer()
-                    Button("Editar >") {
-                        editHomeFocusHealth = true
-                        showEditHomeSheet = true
-                    }
-                    .font(ImprovingFont.caption(13))
-                    .foregroundColor(BevelColors.textSecondary)
-                }
-
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    ForEach(visibleHealthKinds) { kind in
-                        healthMonitorTile(kind: kind, avail: avail, eval: evalMap[kind] ?? WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: 0, bandHigh: 1, hasData: false))
-                    }
-                }
-
-                if recordedVitals.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundColor(BevelColors.textMuted)
-                        Text("No se recopilaron métricas de salud en esta fecha.")
-                            .font(ImprovingFont.body(13))
-                            .foregroundColor(BevelColors.textSecondary)
+            HomeSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center) {
+                        Text("Monitor de salud")
+                            .font(ImprovingFont.cardTitle(16.5))
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
                         Spacer()
+                        Button("Editar") {
+                            AppHaptics.selection()
+                            editHomeFocusHealth = true
+                            showEditHomeSheet = true
+                        }
+                        .font(ImprovingFont.caption(13))
+                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
-                } else {
-                    let allNormal = outOfRangeCount == 0
-                    let bannerColor = allNormal ? BevelColors.greenPrimary : BevelColors.amberStart
-                    let bannerBg = allNormal ? BevelColors.greenSoftBg : BevelColors.amberSoftBg
-                    HStack(spacing: 10) {
-                        Image(systemName: allNormal ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.system(size: 15))
-                            .foregroundColor(bannerColor)
-                        Text(allNormal
-                            ? (recordedVitals.count == visibleHealthKinds.count ? "Todas las métricas están dentro del rango normal." : "\(recordedVitals.count) de \(visibleHealthKinds.count) métricas registradas, todas en rango normal.")
-                            : "\(outOfRangeCount) métrica(s) fuera de tu rango habitual hoy.")
-                            .font(ImprovingFont.body(13))
-                            .foregroundColor(bannerColor)
-                        Spacer()
+
+                    // Crisp 3x2 minimalist grid matching the redesign screenshots!
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8)
+                        ],
+                        spacing: 8
+                    ) {
+                        ForEach(visibleHealthKinds) { kind in
+                            homeHealthMiniTile(
+                                kind: kind,
+                                avail: avail,
+                                eval: evalMap[kind] ?? WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: 0, bandHigh: 1, hasData: false)
+                            )
+                        }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(bannerBg))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(bannerColor.opacity(0.3), lineWidth: 0.8))
+
+                    // Compact summary pill footer
+                    healthMonitorSummaryPill(
+                        recordedCount: recordedVitals.count,
+                        totalVisibleCount: visibleHealthKinds.count,
+                        outOfRangeCount: outOfRangeCount
+                    )
                 }
+                .padding(16)
             }
 
         case .cardioLoad:
             let cardioAnalysis = store.trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
-            let cardioSeries: [Double?] = cardioAnalysis.points.map { $0.load }
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Carga cardíaca")
-                    .font(ImprovingFont.sectionTitle(18.5))
-                    .foregroundColor(BevelColors.textPrimary)
-
-                Button { onNavigate(.trainingLoad) } label: {
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "figure.run")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(BevelColors.textMuted)
-                                    Text("Carga cardíaca")
-                                        .font(ImprovingFont.caption(13.5))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-                            HStack(alignment: .bottom) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(cardioAnalysis.hasAnyData ? "\(cardioAnalysis.currentLoad)" : "Sin datos")
-                                        .font(ImprovingFont.metricHero(cardioAnalysis.hasAnyData ? 26 : 20))
-                                        .monospacedDigit()
-                                        .foregroundColor(cardioAnalysis.hasAnyData ? BevelColors.textPrimary : BevelColors.textMuted)
-                                    Text(cardioAnalysis.hasAnyData ? cardioAnalysis.currentState.rawValue : "Sin registros de esfuerzo")
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(cardioAnalysis.hasAnyData ? cardioAnalysis.currentState.accentColor : BevelColors.textMuted)
-                                }
-                                Spacer()
-                                if cardioAnalysis.hasAnyData && cardioSeries.compactMap({ $0 }).count >= 2 {
-                                    TrendSparklineWithBand(
-                                        optionalPoints: cardioSeries,
-                                        bandLow: Double(cardioAnalysis.optimalLow),
-                                        bandHigh: Double(cardioAnalysis.optimalHigh),
-                                        rollingBandLow: cardioAnalysis.points.map(\.optLow),
-                                        rollingBandHigh: cardioAnalysis.points.map(\.optHigh),
-                                        lineColor: BevelColors.periwinkleStart,
-                                        showBand: true,
-                                        showGlowDot: true
-                                    )
-                                    .frame(width: 132, height: 50)
-                                }
-                            }
-                        }
-                        .padding(16)
-                    }
+            HomeCardioLoadCard(
+                analysis: cardioAnalysis,
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onNavigate(.trainingLoad)
                 }
-                .buttonStyle(.plain)
-            }
+            )
 
         case .nutrition:
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Nutrición")
-                    .font(ImprovingFont.sectionTitle(18.5))
-                    .foregroundColor(BevelColors.textPrimary)
-
-                NutritionHomeSummaryCard(store: store) {
+            HomeNutritionRedesignCard(
+                store: store,
+                onTap: {
+                    AppHaptics.lightImpact()
                     onNavigate(.nutricion)
                 }
-            }
+            )
 
         case .weeklyReview:
             let weeklySummary = store.computeWeeklyReview()
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Resumen semanal")
-                    .font(ImprovingFont.sectionTitle(18.5))
-                    .foregroundColor(BevelColors.textPrimary)
-
-                Button { onNavigate(.weeklyReview) } label: {
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "calendar.badge.checkmark")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundColor(BevelColors.periwinkleStart)
-                                    Text("Últimos 7 días · \(weeklySummary.dateRangeLabel)")
-                                        .font(ImprovingFont.caption(13))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-
-                            HStack(spacing: 10) {
-                                weeklyMiniStat(
-                                    label: "Recup.",
-                                    value: weeklySummary.avgRecovery.map { "\($0)%" } ?? "--",
-                                    delta: weeklySummary.recoveryDelta.map { ($0 >= 0 ? "+\($0)" : "\($0)") },
-                                    positive: (weeklySummary.recoveryDelta ?? 0) >= 0
-                                )
-                                weeklyMiniStat(
-                                    label: "Entrenos",
-                                    value: "\(weeklySummary.workoutsCount)",
-                                    delta: "\(weeklySummary.totalWorkoutMinutes)m",
-                                    positive: true
-                                )
-                                weeklyMiniStat(
-                                    label: "Nutrición",
-                                    value: weeklySummary.avgNutritionScore.map { "\($0)" } ?? "--",
-                                    delta: weeklySummary.nutritionScoreDelta.map { ($0 >= 0 ? "+\($0)" : "\($0)") } ?? "--",
-                                    positive: (weeklySummary.nutritionScoreDelta ?? 0) >= 0
-                                )
-                            }
-                        }
-                        .padding(16)
-                    }
+            HomeWeeklyReviewRedesignCard(
+                summary: weeklySummary,
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onNavigate(.weeklyReview)
                 }
-                .buttonStyle(.plain)
-            }
+            )
 
         case .recentActivity:
             if let w = store.workoutsToday.first {
                 let st = WorkoutSportStyle.resolve(title: w.title, category: w.categoryLabel)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Actividad reciente")
-                        .font(ImprovingFont.sectionTitle(18.5))
-                        .foregroundColor(BevelColors.textPrimary)
-
-                    Button {
-                        if let onOpenWorkout {
-                            onOpenWorkout(w)
-                        } else {
-                            onNavigate(.esfuerzo)
-                        }
-                    } label: {
-                        BevelCard(cornerRadius: 20) {
-                            HStack(spacing: 12) {
-                                Image(systemName: st.icon)
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundColor(st.fg)
-                                    .frame(width: 42, height: 42)
-                                    .background(Circle().fill(st.bg))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(w.title)
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    let meta = [
-                                        w.timeRange,
-                                        w.kcal > 0 ? "\(w.kcal) kcal" : nil,
-                                        w.avgHrBpm > 0 ? "\(w.avgHrBpm) ppm" : nil
-                                    ].compactMap { $0 }.joined(separator: " · ")
-                                    Text(meta)
-                                        .font(ImprovingFont.caption(12))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                                Spacer()
-                                Text("\(w.strainPct)%")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.orangeEnd)
-                            }
-                            .padding(16)
-                        }
+                Button {
+                    AppHaptics.lightImpact()
+                    if let onOpenWorkout {
+                        onOpenWorkout(w)
+                    } else {
+                        onNavigate(.esfuerzo)
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    HomeSurfaceCard(cornerRadius: 22) {
+                        HStack(spacing: 12) {
+                            Image(systemName: st.icon)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(st.fg)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(st.bg))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(w.title)
+                                    .font(ImprovingFont.cardTitle(14.5))
+                                    .foregroundColor(HomeRedesignPalette.textPrimary)
+                                let meta = [
+                                    w.timeRange,
+                                    w.kcal > 0 ? "\(w.kcal) kcal" : nil,
+                                    w.avgHrBpm > 0 ? "\(w.avgHrBpm) ppm" : nil
+                                ].compactMap { $0 }.joined(separator: " · ")
+                                Text(meta)
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(HomeRedesignPalette.textSecondary)
+                            }
+                            Spacer()
+                            Text("\(w.strainPct)%")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.bold)
+                                .foregroundColor(HomeRedesignPalette.strainAccent)
+                        }
+                        .padding(16)
+                    }
                 }
+                .buttonStyle(.plain)
             }
         }
     }
 
     @ViewBuilder
-    private func healthMonitorTile(
+    private func homeHealthMiniTile(
         kind: HealthMetricKind,
         avail: DataAvailabilitySnapshot,
         eval: VitalEvaluation
     ) -> some View {
         switch kind {
         case .respiratoryRate:
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "FR",
                 value: avail.hasRespData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.respRateRpm) : "--",
                 unit: "rpm",
                 systemIcon: "lungs.fill",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.respiratoryRate) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.respiratoryRate)
+                }
             )
         case .restingHeartRate:
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "FCR",
                 value: avail.hasRestingHrData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.restingHrBpm) : "--",
                 unit: "ppm",
                 systemIcon: "heart.fill",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.restingHeartRate) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.restingHeartRate)
+                }
             )
         case .hrv:
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "VFC",
                 value: avail.hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--",
                 unit: "ms",
                 systemIcon: "waveform.path.ecg",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.hrv) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.hrv)
+                }
             )
         case .oxygenSaturation:
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "SpO₂",
                 value: avail.hasSpo2Data ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.spo2DisplayDouble) : "--",
                 unit: "%",
                 systemIcon: "drop.fill",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.oxygenSaturation) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.oxygenSaturation)
+                }
             )
         case .wristTemperature:
             let tempValText: String = {
                 guard let tDelta = store.resolvedWristTempDeltaCToday else { return "--" }
                 return ImprovingStore.formatTempDelta(tDelta, includeUnit: false)
             }()
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "Temp.",
                 value: tempValText,
                 unit: "°C",
                 systemIcon: "thermometer.medium",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.wristTemperature) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.wristTemperature)
+                }
             )
         case .sleepDuration:
-            HealthMonitorRangeCard(
+            HomeHealthMiniTileView(
                 title: "Sueño",
-                value: store.sleepDurationText,
+                value: compactSleepDurationText(store.sleepDurationText),
                 unit: "",
                 systemIcon: "bed.double.fill",
                 evaluation: eval,
-                onClick: { onSelectHealthMetric(.sleepDuration) }
+                onTap: {
+                    AppHaptics.lightImpact()
+                    onSelectHealthMetric(.sleepDuration)
+                }
             )
         }
     }
 
-    private func weeklyMiniStat(label: String, value: String, delta: String?, positive: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(ImprovingFont.caption(11))
-                .foregroundColor(BevelColors.textMuted)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value)
-                    .font(ImprovingFont.metricTile(17))
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textPrimary)
-                if let d = delta {
-                    Text(d)
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .foregroundColor(positive ? BevelColors.greenPrimary : BevelColors.amberStart)
-                }
+    private func compactSleepDurationText(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " h ", with: "h ").replacingOccurrences(of: " min", with: "m")
+    }
+
+    @ViewBuilder
+    private func healthMonitorSummaryPill(recordedCount: Int, totalVisibleCount: Int, outOfRangeCount: Int) -> some View {
+        let isEmpty = recordedCount == 0
+        let allNormal = !isEmpty && outOfRangeCount == 0
+        let fg: Color = isEmpty ? HomeRedesignPalette.textSecondary : (allNormal ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.amberPillFg)
+        let bg: Color = isEmpty ? HomeRedesignPalette.nestedTile : (allNormal ? HomeRedesignPalette.emeraldPillBg : HomeRedesignPalette.amberPillBg)
+        let icon: String = isEmpty ? "info.circle" : (allNormal ? "checkmark.circle" : "exclamationmark.triangle")
+        let label: String = {
+            if isEmpty { return "Sin métricas registradas hoy" }
+            if allNormal {
+                return recordedCount == totalVisibleCount
+                    ? "Todas las métricas en rango normal"
+                    : "\(recordedCount) de \(totalVisibleCount) métricas en rango normal"
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
-    }
+            return "\(outOfRangeCount) métrica\(outOfRangeCount == 1 ? "" : "s") fuera de rango hoy"
+        }()
 
-    private func stressStatColumn(val: String, label: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(val)
-                .font(ImprovingFont.metricHero(22))
-                .monospacedDigit()
-                .foregroundColor(color)
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(fg)
             Text(label)
-                .font(ImprovingFont.caption(11.5))
-                .foregroundColor(BevelColors.textSecondary)
+                .font(ImprovingFont.caption(12))
+                .fontWeight(.medium)
+                .foregroundColor(fg)
+                .lineLimit(1)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule(style: .continuous).fill(bg))
     }
 
-    private func agendaPillSummaryText(brief: CalendarDayBrief) -> String {
-        var parts: [String] = []
+    private func agendaAttributedSummary(brief: CalendarDayBrief) -> Text {
+        var result = Text("")
         if brief.eventCount > 0 {
-            parts.append("Agenda: \(brief.eventCount) evento(s)")
+            let evWord = brief.eventCount == 1 ? "evento" : "eventos"
+            result = Text("Agenda: ")
+                .foregroundColor(HomeRedesignPalette.textSecondary)
+                + Text("\(brief.eventCount) \(evWord)")
+                    .fontWeight(.semibold)
+                    .foregroundColor(HomeRedesignPalette.textPrimary)
         }
         if let win = brief.bestWorkoutWindow {
             let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
             let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
-            parts.append("hueco \(ws)–\(we)")
+            let sep = brief.eventCount > 0 ? " · " : ""
+            result = result + Text("\(sep)hueco \(ws)–\(we)")
+                .foregroundColor(HomeRedesignPalette.textSecondary)
         }
-        return parts.isEmpty ? "Agenda sincronizada" : parts.joined(separator: " · ")
+        if brief.eventCount == 0 && brief.bestWorkoutWindow == nil {
+            return Text("Agenda sincronizada").foregroundColor(HomeRedesignPalette.textSecondary)
+        }
+        return result
     }
 }
 
-// MARK: - Top Floating Sync Status Bubble (Slides from Top Edge Over the Date & Vanishes Cleanly)
+// MARK: - Redesigned Home Subcomponents
+
+/// Custom crisp vector miniature of the WHOOP band (woven strap + brushed clasp + LED / charging indicator).
+private struct WhoopStrapMicroIcon: View {
+    let isCharging: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2.0, style: .continuous)
+                .fill(HomeRedesignPalette.textSecondary.opacity(0.45))
+                .frame(width: 15, height: 5.5)
+
+            RoundedRectangle(cornerRadius: 2.4, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: isCharging
+                            ? [HomeRedesignPalette.recoveryAccent, Color(hex: 0x0F5132)]
+                            : [Color(hex: 0x3D434F), Color(hex: 0x1D2027)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 9, height: 11)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2.4, style: .continuous)
+                        .strokeBorder(
+                            isCharging ? HomeRedesignPalette.recoveryAccent.opacity(0.9) : Color.white.opacity(0.38),
+                            lineWidth: 0.75
+                        )
+                )
+
+            if isCharging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 6.5, weight: .black))
+                    .foregroundColor(.white)
+            } else {
+                VStack(spacing: 1.5) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.42))
+                        .frame(width: 4.5, height: 1.0)
+                    Circle()
+                        .fill(HomeRedesignPalette.recoveryAccent)
+                        .frame(width: 2.2, height: 2.2)
+                }
+            }
+        }
+        .frame(width: 15, height: 12)
+    }
+}
+
+/// Isolated Top-Right Heart-Rate Pill preserving Improving's authentic WHOOP strap / Helio waveform + heart icons!
+private struct HomeHeaderHeartRatePill: View {
+    var whoopTelemetry: LiveBleTelemetryState
+    var helioTelemetry: HelioLiveTelemetryState
+    let whoopConnected: Bool
+    let helioConnected: Bool
+    let fallbackBpm: Int?
+    let onTap: () -> Void
+
+    var body: some View {
+        let liveBpm: Int? = (whoopConnected ? whoopTelemetry.liveHrBpm : nil) ?? (helioConnected ? helioTelemetry.liveHrBpm : nil)
+        let shownBpm = liveBpm ?? fallbackBpm
+        let isCharging = (whoopConnected && whoopTelemetry.isCharging) || (helioConnected && helioTelemetry.directBatteryCharging == true)
+
+        Button(action: onTap) {
+            HStack(spacing: 5.5) {
+                if whoopConnected {
+                    WhoopStrapMicroIcon(isCharging: isCharging)
+                } else if helioConnected {
+                    if helioTelemetry.isSyncingDirectHistory {
+                        ProgressView()
+                            .scaleEffect(0.58)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(HomeRedesignPalette.sleepAccent)
+                    }
+                }
+
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(HomeRedesignPalette.hrLine)
+
+                Text(shownBpm.map { "\($0) ppm" } ?? "-- ppm")
+                    .font(ImprovingFont.caption(12.5))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundColor(HomeRedesignPalette.textPrimary)
+                    .contentTransition(.numericText())
+
+                if isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(HomeRedesignPalette.recoveryAccent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Capsule(style: .continuous).fill(HomeRedesignPalette.pillFill))
+            .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(shownBpm.map { "Frecuencia cardíaca \($0) pulsaciones por minuto" } ?? "Sin frecuencia cardíaca")
+    }
+}
+
+/// Open, refined circular gauge for Esfuerzo, Recuperación & Sueño matching the Light & Dark mockups.
+private struct HomeHeroRingGauge: View {
+    let progress: Double
+    let centerText: String
+    let label: String
+    let accentColor: Color
+    let diameter: CGFloat
+    let hasData: Bool
+    let showSubtleZeroTick: Bool
+
+    var body: some View {
+        let clamped = min(max(progress, 0.0), 1.0)
+        let drawnProgress: Double = {
+            if !hasData { return 0.0 }
+            if clamped <= 0.0 && showSubtleZeroTick { return 0.03 }
+            return max(clamped, 0.04)
+        }()
+
+        VStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .stroke(HomeRedesignPalette.ringTrack, lineWidth: 8.5)
+                    .frame(width: diameter, height: diameter)
+
+                if hasData && drawnProgress > 0 {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(drawnProgress))
+                        .stroke(
+                            accentColor,
+                            style: StrokeStyle(lineWidth: 8.5, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: diameter, height: diameter)
+                        .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
+                }
+
+                Text(centerText)
+                    .font(ImprovingFont.metricTile(20))
+                    .monospacedDigit()
+                    .foregroundColor(hasData ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(width: diameter, height: diameter)
+
+            Text(label)
+                .font(ImprovingFont.caption(12.5))
+                .foregroundColor(HomeRedesignPalette.textSecondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// Serene AI Coaching summary card matching the redesign (sparkles badge, headline, body, metadata + "Hablar con IA >" pill).
+private struct HomeRedesignedAiCoachingCard: View {
+    var store: ImprovingStore
+    let onAskMore: () -> Void
+
+    @State private var clockTick: Int = 0
+    @State private var lastShownCard: SectionCoachingCard? = nil
+
+    var body: some View {
+        let freshCard = store.coachingCard(for: .hoy)
+        let card = freshCard ?? lastShownCard
+        let loading = store.isLoadingCoaching(for: .hoy)
+        let taskKey = "\(store.coachingSlotKey(for: .hoy))_\(clockTick)"
+
+        HomeSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    BevelMascotOrb(size: 28)
+
+                    if let c = card {
+                        Text("\(c.emoji) \(c.headline)")
+                            .font(ImprovingFont.cardTitle(15.5))
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
+                            .lineLimit(2)
+                    } else {
+                        Text("Resumen inteligente de hoy")
+                            .font(ImprovingFont.cardTitle(15))
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if loading {
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(HomeRedesignPalette.sleepAccent)
+                    }
+                }
+
+                if let c = card {
+                    Text(c.body)
+                        .font(ImprovingFont.body(13.5))
+                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(alignment: .center, spacing: 8) {
+                        Button {
+                            AppHaptics.selection()
+                            store.refreshCoachingIfNeeded(for: .hoy, force: true)
+                        } label: {
+                            Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel)")
+                                .font(ImprovingFont.caption(11.5))
+                                .monospacedDigit()
+                                .foregroundColor(HomeRedesignPalette.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Actualizar resumen de IA")
+
+                        Spacer(minLength: 4)
+
+                        if store.isAIEnabled {
+                            Button {
+                                AppHaptics.lightImpact()
+                                onAskMore()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("Hablar con IA")
+                                        .font(ImprovingFont.caption(12.5))
+                                        .fontWeight(.semibold)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                .foregroundColor(HomeRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(Capsule(style: .continuous).fill(HomeRedesignPalette.bluePillBg.opacity(HomeRedesignPalette.isDark ? 0.65 : 0.72)))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(HomeRedesignPalette.bluePillFg.opacity(0.22), lineWidth: 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 2)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.78)
+                        Text("Preparando tu lectura diaria personalizada…")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .padding(18)
+        }
+        .task(id: taskKey) {
+            if let existing = store.coachingCard(for: .hoy) {
+                lastShownCard = existing
+                return
+            }
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            store.refreshCoachingIfNeeded(for: .hoy)
+        }
+        .onChange(of: store.coachingCard(for: .hoy)?.headline) { _, _ in
+            if let latest = store.coachingCard(for: .hoy) {
+                lastShownCard = latest
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            clockTick += 1
+        }
+    }
+}
+
+/// Unified "Estrés de hoy" (4-zone segmented bar with live indicator dot) + embedded "Batería" capsule!
+private struct HomeUnifiedStressAndBatteryCard: View {
+    var store: ImprovingStore
+    let hasStressData: Bool
+    let hasEnergyData: Bool
+    let onTapStress: () -> Void
+    let onTapBattery: () -> Void
+
+    private var activeZoneIndex: Int {
+        let score = min(max(store.displayStressScore, 0), 100)
+        if score < 25 { return 0 }
+        if score < 50 { return 1 }
+        if score < 75 { return 2 }
+        return 3
+    }
+
+    private var zoneBadgeColors: (bg: Color, fg: Color) {
+        guard hasStressData else { return (HomeRedesignPalette.nestedTile, HomeRedesignPalette.textMuted) }
+        switch activeZoneIndex {
+        case 0: return (HomeRedesignPalette.bluePillBg, HomeRedesignPalette.bluePillFg)
+        case 1: return (HomeRedesignPalette.emeraldPillBg, HomeRedesignPalette.emeraldPillFg)
+        case 2: return (HomeRedesignPalette.amberPillBg, HomeRedesignPalette.amberPillFg)
+        default: return (HomeRedesignPalette.coralPillBg, HomeRedesignPalette.coralPillFg)
+        }
+    }
+
+    private var activeZoneThumbColor: Color {
+        switch activeZoneIndex {
+        case 0: return HomeRedesignPalette.stressRestActive
+        case 1: return HomeRedesignPalette.stressLowActive
+        case 2: return HomeRedesignPalette.stressMedActive
+        default: return HomeRedesignPalette.stressHighActive
+        }
+    }
+
+    private var batteryTint: Color {
+        guard hasEnergyData else { return HomeRedesignPalette.textMuted }
+        let p = store.energyPercent
+        if p >= 50 { return HomeRedesignPalette.recoveryAccent }
+        if p >= 25 { return HomeRedesignPalette.strainAccent }
+        return HomeRedesignPalette.hrLine
+    }
+
+    var body: some View {
+        let badgeCols = zoneBadgeColors
+        let scoreNorm = min(max(Double(store.displayStressScore) / 100.0, 0.02), 0.98)
+        let stressDisplayText: String = {
+            guard hasStressData else { return "--" }
+            let val = store.formatStressScore(store.displayStressScore)
+            return "\(val) · \(store.stressStatusLabel)"
+        }()
+        let minTxt = store.stressMin.map { store.formatStressScore($0) } ?? "--"
+        let avgTxt = store.stressAvg.map { store.formatStressScore($0) } ?? "--"
+        let maxTxt = store.stressMax.map { store.formatStressScore($0) } ?? "--"
+
+        HomeSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Upper Stress Interactive Section -> .estres
+                Button(action: onTapStress) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("Estrés de hoy")
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                                .lineLimit(1)
+
+                            Text(stressDisplayText)
+                                .font(ImprovingFont.microLabel(11))
+                                .monospacedDigit()
+                                .foregroundColor(badgeCols.fg)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(Capsule(style: .continuous).fill(badgeCols.bg))
+                                .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            Text("Mín \(minTxt) · Med \(avgTxt) · Máx \(maxTxt)")
+                                .font(ImprovingFont.caption(11))
+                                .monospacedDigit()
+                                .foregroundColor(HomeRedesignPalette.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+
+                        // 4-Segment Stress Track with Live Position Thumb
+                        VStack(spacing: 7) {
+                            GeometryReader { geo in
+                                let w = max(geo.size.width, 1)
+                                let segGap: CGFloat = 6
+                                let segW = max((w - segGap * 3) / 4.0, 4)
+
+                                ZStack(alignment: .leading) {
+                                    HStack(spacing: segGap) {
+                                        zoneSegment(index: 0, width: segW)
+                                        zoneSegment(index: 1, width: segW)
+                                        zoneSegment(index: 2, width: segW)
+                                        zoneSegment(index: 3, width: segW)
+                                    }
+
+                                    if hasStressData {
+                                        let thumbX = min(max(CGFloat(scoreNorm) * w, 8), w - 8)
+                                        Circle()
+                                            .fill(Color.white)
+                                            .frame(width: 14, height: 14)
+                                            .overlay(
+                                                Circle()
+                                                    .strokeBorder(activeZoneThumbColor, lineWidth: 2.5)
+                                            )
+                                            .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
+                                            .position(x: thumbX, y: 7)
+                                    }
+                                }
+                            }
+                            .frame(height: 14)
+
+                            HStack(spacing: 6) {
+                                zoneLabel("Descanso", index: 0)
+                                zoneLabel("Bajo", index: 1)
+                                zoneLabel("Medio", index: 2)
+                                zoneLabel("Alto", index: 3)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // Embedded Nested Battery Row -> .energia
+                Button(action: onTapBattery) {
+                    HomeNestedTile(cornerRadius: 14) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(batteryTint)
+
+                            Text("Batería")
+                                .font(ImprovingFont.caption(13.5))
+                                .fontWeight(.medium)
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+
+                            GeometryReader { geo in
+                                let frac = hasEnergyData ? min(max(Double(store.energyPercent) / 100.0, 0.0), 1.0) : 0.0
+                                ZStack(alignment: .leading) {
+                                    Capsule(style: .continuous)
+                                        .fill(HomeRedesignPalette.ringTrack)
+                                    if frac > 0 {
+                                        Capsule(style: .continuous)
+                                            .fill(batteryTint)
+                                            .frame(width: max(geo.size.width * CGFloat(frac), 6))
+                                    }
+                                }
+                            }
+                            .frame(height: 6.5)
+
+                            Text(hasEnergyData ? "\(store.energyPercent)%" : "--")
+                                .font(ImprovingFont.cardTitle(14.5))
+                                .monospacedDigit()
+                                .foregroundColor(hasEnergyData ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                                .frame(minWidth: 38, alignment: .trailing)
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 11)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(16)
+        }
+    }
+
+    private func zoneSegment(index: Int, width: CGFloat) -> some View {
+        let isActive = hasStressData && activeZoneIndex == index
+        let fill: Color = {
+            switch index {
+            case 0: return isActive ? HomeRedesignPalette.stressRestActive : HomeRedesignPalette.stressRestInactive
+            case 1: return isActive ? HomeRedesignPalette.stressLowActive : HomeRedesignPalette.stressLowInactive
+            case 2: return isActive ? HomeRedesignPalette.stressMedActive : HomeRedesignPalette.stressMedInactive
+            default: return isActive ? HomeRedesignPalette.stressHighActive : HomeRedesignPalette.stressHighInactive
+            }
+        }()
+        return Capsule(style: .continuous)
+            .fill(fill)
+            .frame(width: width, height: 7)
+    }
+
+    private func zoneLabel(_ title: String, index: Int) -> some View {
+        let isActive = hasStressData && activeZoneIndex == index
+        return Text(title)
+            .font(ImprovingFont.caption(11))
+            .fontWeight(isActive ? .semibold : .regular)
+            .foregroundColor(isActive ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+            .frame(maxWidth: .infinity)
+            .lineLimit(1)
+    }
+}
+
+/// Compact 3x2 Monitor de salud mini-tile with personal baseline range bar & dot!
+private struct HomeHealthMiniTileView: View {
+    let title: String
+    let value: String
+    let unit: String
+    let systemIcon: String
+    let evaluation: VitalEvaluation
+    let onTap: () -> Void
+
+    private var statusColor: Color {
+        switch evaluation.severity {
+        case .noData: return HomeRedesignPalette.textMuted
+        case .optimalExcellent, .normal: return HomeRedesignPalette.emeraldPillFg
+        case .borderlineWarning: return HomeRedesignPalette.amberPillFg
+        case .alertOutOfRange: return HomeRedesignPalette.coralPillFg
+        }
+    }
+
+    private var shortStatusLabel: String {
+        switch evaluation.severity {
+        case .noData: return "Sin datos"
+        case .optimalExcellent, .normal: return "Normal"
+        case .borderlineWarning:
+            return evaluation.isAboveBand ? "Alto" : (evaluation.isBelowBand ? "Bajo" : "Límite")
+        case .alertOutOfRange:
+            return evaluation.isAboveBand ? "Alto" : (evaluation.isBelowBand ? "Bajo" : "Fuera")
+        }
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HomeNestedTile(cornerRadius: 15) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: systemIcon)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(HomeRedesignPalette.textMuted)
+                        Text(title)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                        Text(value)
+                            .font(ImprovingFont.cardTitle(16))
+                            .fontWeight(.bold)
+                            .monospacedDigit()
+                            .foregroundColor(evaluation.severity == .noData ? HomeRedesignPalette.textMuted : HomeRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.68)
+
+                        if !unit.isEmpty && evaluation.severity != .noData {
+                            Text(unit)
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(HomeRedesignPalette.textMuted)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    // Mini horizontal range bar with center normal band & live colored dot
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        let pos = min(max(evaluation.normalizedPosition, 0.08), 0.92)
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(HomeRedesignPalette.rangeTrack)
+                                .frame(height: 4.5)
+
+                            // Personal normal band highlight (24% ... 76%)
+                            Capsule(style: .continuous)
+                                .fill(HomeRedesignPalette.rangeNormalZone)
+                                .frame(width: w * 0.52, height: 4.5)
+                                .offset(x: w * 0.24)
+
+                            if evaluation.severity != .noData {
+                                Circle()
+                                    .fill(statusColor)
+                                    .frame(width: 8.5, height: 8.5)
+                                    .position(x: w * CGFloat(pos), y: 4.25)
+                            }
+                        }
+                    }
+                    .frame(height: 8.5)
+
+                    Text(shortStatusLabel)
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.medium)
+                        .foregroundColor(evaluation.severity == .normal || evaluation.severity == .optimalExcellent
+                                         ? (HomeRedesignPalette.isDark ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.textSecondary)
+                                         : statusColor)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 11)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Redesigned Carga cardíaca card with 4-segment zone bar (Desentr., Mant., Prod., Sobrec.)
+private struct HomeCardioLoadCard: View {
+    let analysis: TrainingLoadAnalysis
+    let onTap: () -> Void
+
+    private var activeSegmentIndex: Int {
+        switch analysis.currentState {
+        case .calibrating, .detraining: return 0
+        case .maintaining, .peaking: return 1
+        case .productive: return 2
+        case .fatigued, .overtraining: return 3
+        }
+    }
+
+    private var activeSegmentColor: Color {
+        switch analysis.currentState {
+        case .calibrating, .detraining: return HomeRedesignPalette.sleepAccent
+        case .maintaining, .peaking, .productive: return HomeRedesignPalette.recoveryAccent
+        case .fatigued: return HomeRedesignPalette.strainAccent
+        case .overtraining: return HomeRedesignPalette.hrLine
+        }
+    }
+
+    var body: some View {
+        let labels = ["Desentr.", "Mant.", "Prod.", "Sobrec."]
+        Button(action: onTap) {
+            HomeSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "figure.run")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
+                            Text("Carga cardíaca")
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                        }
+
+                        Text(analysis.hasAnyData ? analysis.currentState.rawValue : "Sin datos")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule(style: .continuous).fill(HomeRedesignPalette.nestedTile))
+                            .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.nestedBorder, lineWidth: 0.7))
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Text(analysis.hasAnyData ? "\(analysis.currentLoad)" : "--")
+                            .font(ImprovingFont.metricTile(22))
+                            .monospacedDigit()
+                            .foregroundColor(analysis.hasAnyData ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(0..<4, id: \.self) { idx in
+                            let isActive = analysis.hasAnyData && idx == activeSegmentIndex
+                            VStack(alignment: .leading, spacing: 6) {
+                                Capsule(style: .continuous)
+                                    .fill(isActive ? activeSegmentColor : HomeRedesignPalette.ringTrack)
+                                    .frame(height: 6.5)
+                                Text(labels[idx])
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(isActive ? .semibold : .regular)
+                                    .foregroundColor(isActive ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Redesigned Alimentos de hoy card with calorie progress bar + 3 nested macro pills (Prot / Carbs / Grasas).
+private struct HomeNutritionRedesignCard: View {
+    var store: ImprovingStore
+    let onTap: () -> Void
+
+    var body: some View {
+        let goals = store.effectiveNutritionGoals
+        let kcal = store.totalCaloriesToday
+        let protG = store.totalProteinToday
+        let carbsG = store.totalCarbsToday
+        let fatG = store.totalFatToday
+        let kcalFrac = min(max(Double(kcal) / Double(max(goals.kcal, 1)), 0.0), 1.0)
+        let protFrac = min(max(Double(protG) / Double(max(goals.proteinG, 1)), 0.0), 1.0)
+        let carbsFrac = min(max(Double(carbsG) / Double(max(goals.carbsG, 1)), 0.0), 1.0)
+        let fatFrac = min(max(Double(fatG) / Double(max(goals.fatG, 1)), 0.0), 1.0)
+
+        Button(action: onTap) {
+            HomeSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(alignment: .center) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "fork.knife")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
+                            Text("Alimentos de hoy")
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                        }
+                        Spacer()
+                        Text(kcal > 0 ? "\(kcal) kcal" : "- - kcal")
+                            .font(ImprovingFont.caption(13))
+                            .monospacedDigit()
+                            .foregroundColor(kcal > 0 ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                    }
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(HomeRedesignPalette.ringTrack)
+                            if kcalFrac > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(HomeRedesignPalette.recoveryAccent)
+                                    .frame(width: max(geo.size.width * CGFloat(kcalFrac), 6))
+                            }
+                        }
+                    }
+                    .frame(height: 6)
+
+                    HStack(spacing: 8) {
+                        macroNestedPill(label: "Prot", grams: protG, frac: protFrac, tint: HomeRedesignPalette.sleepAccent)
+                        macroNestedPill(label: "Carbs", grams: carbsG, frac: carbsFrac, tint: HomeRedesignPalette.strainAccent)
+                        macroNestedPill(label: "Grasas", grams: fatG, frac: fatFrac, tint: HomeRedesignPalette.recoveryAccent)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func macroNestedPill(label: String, grams: Int, frac: Double, tint: Color) -> some View {
+        HomeNestedTile(cornerRadius: 13) {
+            VStack(spacing: 7) {
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text("\(grams)g")
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(HomeRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous)
+                            .fill(HomeRedesignPalette.ringTrack)
+                        if frac > 0 {
+                            Capsule(style: .continuous)
+                                .fill(tint)
+                                .frame(width: max(geo.size.width * CGFloat(frac), 4))
+                        }
+                    }
+                }
+                .frame(height: 3)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Redesigned Últimos 7 días card matching both screenshots (Recup, Entrenos, Nutrición).
+private struct HomeWeeklyReviewRedesignCard: View {
+    let summary: WeeklyReviewReport
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HomeSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(alignment: .center) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "calendar.badge.checkmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(HomeRedesignPalette.sleepAccent)
+                            Text("Últimos 7 días")
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                        }
+                        Spacer()
+                        Text(summary.dateRangeLabel)
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(HomeRedesignPalette.textMuted)
+                    }
+
+                    HStack(spacing: 8) {
+                        weeklyTile(
+                            label: "Recup",
+                            mainValue: summary.avgRecovery.map { "\($0)%" } ?? "--",
+                            subValue: summary.recoveryDelta.map { $0 >= 0 ? "+\($0)" : "\($0)" },
+                            subColor: (summary.recoveryDelta ?? 0) >= 0 ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.coralPillFg
+                        )
+                        weeklyTile(
+                            label: "Entrenos",
+                            mainValue: "\(summary.workoutsCount)",
+                            subValue: "(\(summary.totalWorkoutMinutes)m)",
+                            subColor: HomeRedesignPalette.textMuted
+                        )
+                        weeklyTile(
+                            label: "Nutrición",
+                            mainValue: summary.avgNutritionScore.map { "\($0)" } ?? "--",
+                            subValue: summary.nutritionScoreDelta.map { $0 >= 0 ? "+\($0)" : "\($0)" },
+                            subColor: (summary.nutritionScoreDelta ?? 0) >= 0 ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.amberPillFg
+                        )
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func weeklyTile(label: String, mainValue: String, subValue: String?, subColor: Color) -> some View {
+        HomeNestedTile(cornerRadius: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(label)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(HomeRedesignPalette.textSecondary)
+                    .lineLimit(1)
+
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(mainValue)
+                        .font(ImprovingFont.cardTitle(17))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(mainValue == "--" ? HomeRedesignPalette.textMuted : HomeRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+
+                    if let sub = subValue, mainValue != "--" {
+                        Text(sub)
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundColor(subColor)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 11)
+        }
+    }
+}
+
+// MARK: - Top Floating Sync Status Bubble
 
 private struct SyncStatusBubbleOverlay: View {
     let state: SyncBannerState
@@ -1343,7 +2105,7 @@ private struct SyncStatusBubbleOverlay: View {
     }
 }
 
-// MARK: - Morning Briefing Check-In & Global Goal Mode Dropdown Card (Triggered by Circular Emoji Button)
+// MARK: - Morning Briefing Check-In & Global Goal Mode Dropdown Card
 
 struct MorningBriefingAndGoalModeCard: View {
     var store: ImprovingStore
@@ -1353,44 +2115,43 @@ struct MorningBriefingAndGoalModeCard: View {
     var body: some View {
         let brief = store.morningBriefingSnapshot
 
-        BevelCard(cornerRadius: 20) {
+        HomeSurfaceCard(cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 10) {
                     Text(brief.goalMode.emoji)
                         .font(.system(size: 19))
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(BevelColors.skySoftBg))
+                        .background(Circle().fill(HomeRedesignPalette.bluePillBg))
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("BRIEFING MATUTINO")
                                 .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(HomeRedesignPalette.textMuted)
                             Text(brief.recoveryBadge)
                                 .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.greenPrimary)
+                                .foregroundColor(HomeRedesignPalette.emeraldPillFg)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                                .background(Capsule().fill(HomeRedesignPalette.emeraldPillBg))
                         }
                         Text(brief.greetingTitle)
                             .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
                     }
                     Spacer()
                     if let onClose {
                         Button(action: onClose) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11.5, weight: .bold))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
                                 .frame(width: 28, height: 28)
-                                .background(Circle().fill(BevelColors.cardSubtle))
+                                .background(Circle().fill(HomeRedesignPalette.nestedTile))
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
-                // 5-Mode Global Goal Selector with Dynamic Emojis (synchronizes top bar emoji + Macros + Strain + Sleep Coach + AI Coach)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(GlobalGoalMode.allCases) { mode in
@@ -1406,34 +2167,34 @@ struct MorningBriefingAndGoalModeCard: View {
                                         .font(ImprovingFont.caption(12))
                                         .fontWeight(.bold)
                                 }
-                                .foregroundColor(sel ? .white : BevelColors.textSecondary)
+                                .foregroundColor(sel ? .white : HomeRedesignPalette.textSecondary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(sel ? BevelColors.indigoEnd : BevelColors.cardSubtle))
+                                .background(Capsule().fill(sel ? HomeRedesignPalette.sleepAccent : HomeRedesignPalette.nestedTile))
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
 
-                Divider().background(BevelColors.divider)
+                Divider().background(HomeRedesignPalette.divider)
 
                 VStack(alignment: .leading, spacing: 7) {
                     Label(brief.sleepSummary, systemImage: "moon.stars.fill")
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(HomeRedesignPalette.textPrimary)
                     Label(brief.effortPlanText, systemImage: "flame.fill")
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.amberStart)
+                        .foregroundColor(HomeRedesignPalette.strainAccent)
                     Label(brief.nutritionPlanText, systemImage: "fork.knife")
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.greenPrimary)
+                        .foregroundColor(HomeRedesignPalette.recoveryAccent)
 
                     if store.hasCustomNutritionGoalOverrides {
                         HStack(spacing: 8) {
                             Label("Metas manuales activas", systemImage: "slider.horizontal.3")
                                 .font(ImprovingFont.caption(11))
-                                .foregroundColor(BevelColors.amberStart)
+                                .foregroundColor(HomeRedesignPalette.amberPillFg)
                             Spacer(minLength: 4)
                             Button {
                                 AppHaptics.selection()
@@ -1442,28 +2203,28 @@ struct MorningBriefingAndGoalModeCard: View {
                                 Text("Aplicar metas del modo")
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.indigoEnd)
+                                    .foregroundColor(HomeRedesignPalette.bluePillFg)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
-                                    .background(Capsule().fill(BevelColors.indigoEnd.opacity(0.14)))
+                                    .background(Capsule().fill(HomeRedesignPalette.bluePillBg))
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.amberSoftBg.opacity(0.55)))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(HomeRedesignPalette.amberPillBg.opacity(0.6)))
                     }
 
                     if let deloadTxt = brief.deloadAlertText {
                         Label(deloadTxt, systemImage: "bolt.shield.fill")
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.coralHigh)
+                            .foregroundColor(HomeRedesignPalette.coralPillFg)
                     }
 
                     HStack {
                         Text(brief.goalMode.shortSubtitle)
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         if store.isAIEnabled {
@@ -1479,7 +2240,7 @@ struct MorningBriefingAndGoalModeCard: View {
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(BevelColors.indigoEnd))
+                                .background(Capsule().fill(HomeRedesignPalette.sleepAccent))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1489,345 +2250,10 @@ struct MorningBriefingAndGoalModeCard: View {
             }
             .padding(15)
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(BevelColors.indigoEnd.opacity(0.32), lineWidth: 0.9)
-        )
     }
 }
 
-// MARK: - Isolated Miniature WHOOP Live Heart-Rate & Charging Pill (1 Hz GPU-Animated, Zero HoyScreen Redraws!)
-
-/// Custom crisp vector miniature of the WHOOP band (woven strap + sleek brushed clasp + charging/status indicator).
-private struct WhoopStrapMicroIcon: View {
-    let isCharging: Bool
-    let isPulsing: Bool
-
-    var body: some View {
-        ZStack {
-            // Knit strap wings
-            RoundedRectangle(cornerRadius: 2.0, style: .continuous)
-                .fill(BevelColors.textSecondary.opacity(0.45))
-                .frame(width: 15, height: 5.5)
-
-            // Iconic WHOOP metallic sensor clasp
-            RoundedRectangle(cornerRadius: 2.4, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: isCharging
-                            ? [BevelColors.emeraldEnd.opacity(0.95), Color(hex: 0x0F5132)]
-                            : [Color(hex: 0x3D434F), Color(hex: 0x1D2027)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 9, height: 11)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 2.4, style: .continuous)
-                        .strokeBorder(
-                            isCharging ? BevelColors.emeraldEnd.opacity(0.9) : Color.white.opacity(0.38),
-                            lineWidth: 0.75
-                        )
-                )
-
-            if isCharging {
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 6.5, weight: .black))
-                    .foregroundColor(.white)
-                    .opacity(isPulsing ? 1.0 : 0.45)
-            } else {
-                // Subtle signature clasp seam + live LED dot
-                VStack(spacing: 1.5) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.42))
-                        .frame(width: 4.5, height: 1.0)
-                    Circle()
-                        .fill(BevelColors.emeraldEnd)
-                        .frame(width: 2.2, height: 2.2)
-                }
-            }
-        }
-        .frame(width: 15, height: 12)
-    }
-}
-
-/// Observes ONLY `LiveBleTelemetryState` so 1 Hz live HR ticks and charging state updates
-/// NEVER invalidate `HoyScreen` or its rings/charts!
-private struct WhoopLiveHeaderPill: View {
-    var telemetry: LiveBleTelemetryState
-    let onTap: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isTabActive) private var isTabActive
-    @State private var beatExpanded: Bool = false
-    @State private var chargeGlow: Bool = false
-    @State private var activeBeatBucket: Int = 64
-
-    private var beatBucket: Int {
-        guard let bpm = telemetry.liveHrBpm else { return 64 }
-        return max(40, min(192, (bpm / 8) * 8))
-    }
-
-    private func startHeartPulse(for bucketBpm: Int) {
-        guard !reduceMotion && isTabActive else {
-            withAnimation(.easeOut(duration: 0.15)) { beatExpanded = false }
-            return
-        }
-        let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
-        beatExpanded = false
-        withAnimation(.easeInOut(duration: halfBeat).repeatForever(autoreverses: true)) {
-            beatExpanded = true
-        }
-    }
-
-    private func startChargePulse() {
-        guard !reduceMotion && isTabActive else {
-            withAnimation(.easeOut(duration: 0.15)) { chargeGlow = false }
-            return
-        }
-        chargeGlow = false
-        withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
-            chargeGlow = true
-        }
-    }
-
-    var body: some View {
-        let bpm = telemetry.liveHrBpm
-        let isCharging = telemetry.isCharging
-        let battPct = telemetry.batteryPercent
-
-        Button(action: onTap) {
-            HStack(spacing: 4) {
-                WhoopStrapMicroIcon(isCharging: isCharging, isPulsing: chargeGlow)
-
-                if let bpm {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundColor(BevelColors.coralHigh)
-                        .scaleEffect(beatExpanded ? 1.24 : 0.88)
-                        .shadow(color: BevelColors.coralHigh.opacity(beatExpanded ? 0.55 : 0.12), radius: 2.5)
-
-                    Text("\(bpm)")
-                        .font(ImprovingFont.caption(11.5))
-                        .fontWeight(.bold)
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textPrimary)
-                        .contentTransition(.numericText())
-
-                    if isCharging {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundColor(BevelColors.emeraldEnd)
-                            .opacity(chargeGlow ? 1.0 : 0.45)
-                    }
-                } else if isCharging {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(BevelColors.emeraldEnd)
-                        .opacity(chargeGlow ? 1.0 : 0.45)
-
-                    Text(battPct.map { "\($0)%" } ?? "Carga")
-                        .font(ImprovingFont.caption(11))
-                        .fontWeight(.bold)
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.emeraldEnd)
-                } else {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundColor(BevelColors.coralHigh.opacity(0.65))
-                        .scaleEffect(beatExpanded ? 1.12 : 0.92)
-                    Text("--")
-                        .font(ImprovingFont.caption(11))
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textMuted)
-                }
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 26)
-            .background(
-                Capsule().fill(
-                    isCharging
-                        ? BevelColors.emeraldEnd.opacity(0.14)
-                        : BevelColors.glassChromeFill
-                )
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    isCharging
-                        ? BevelColors.emeraldEnd.opacity(chargeGlow ? 0.72 : 0.34)
-                        : BevelColors.glassChromeBorder,
-                    lineWidth: isCharging ? 1.0 : 0.75
-                )
-            )
-        }
-        .buttonStyle(.plain)
-        .layoutPriority(1)
-        .accessibilityLabel(
-            isCharging
-                ? "WHOOP cargando\(bpm.map { ", \($0) pulsaciones por minuto" } ?? "")\(battPct.map { ", batería \($0) por ciento" } ?? "")"
-                : "WHOOP conectada\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
-        )
-        .onAppear {
-            activeBeatBucket = beatBucket
-            startHeartPulse(for: activeBeatBucket)
-            if isCharging { startChargePulse() }
-        }
-        .onChange(of: beatBucket) { _, newBucket in
-            if newBucket != activeBeatBucket {
-                activeBeatBucket = newBucket
-                startHeartPulse(for: newBucket)
-            }
-        }
-        .onChange(of: isCharging) { _, nowCharging in
-            if nowCharging && isTabActive {
-                startChargePulse()
-            } else {
-                chargeGlow = false
-            }
-        }
-        .onChange(of: isTabActive) { _, active in
-            if active {
-                activeBeatBucket = beatBucket
-                startHeartPulse(for: activeBeatBucket)
-                if isCharging { startChargePulse() }
-            } else {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    beatExpanded = false
-                    chargeGlow = false
-                }
-            }
-        }
-    }
-}
-
-/// Observes ONLY `HelioLiveTelemetryState` so 1 Hz Amazfit Helio Strap HR ticks NEVER redraw `HoyScreen`.
-private struct HelioLiveHeaderPill: View {
-    var telemetry: HelioLiveTelemetryState
-    let onTap: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isTabActive) private var isTabActive
-    @State private var beatExpanded: Bool = false
-    @State private var activeBeatBucket: Int = 64
-
-    private var beatBucket: Int {
-        guard let bpm = telemetry.liveHrBpm else { return 64 }
-        return max(40, min(192, (bpm / 8) * 8))
-    }
-
-    private func startHeartPulse(for bucketBpm: Int) {
-        guard !reduceMotion && isTabActive else {
-            withAnimation(.easeOut(duration: 0.15)) { beatExpanded = false }
-            return
-        }
-        let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
-        beatExpanded = false
-        withAnimation(.easeInOut(duration: halfBeat).repeatForever(autoreverses: true)) {
-            beatExpanded = true
-        }
-    }
-
-    var body: some View {
-        let bpm = telemetry.liveHrBpm
-        let isCharging = (telemetry.directBatteryCharging == true)
-        Button(action: onTap) {
-            HStack(spacing: 4) {
-                if telemetry.isSyncingDirectHistory {
-                    ProgressView()
-                        .scaleEffect(0.55)
-                        .frame(width: 10, height: 10)
-                } else if isCharging {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(BevelColors.emeraldEnd)
-                } else {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(BevelColors.skyBlue)
-                }
-
-                if telemetry.isSyncingDirectHistory {
-                    Text("Sync")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.skyBlue)
-                } else if isCharging {
-                    Text(telemetry.batteryPercent.map { "\($0)%" } ?? "Carg.")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.bold)
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.emeraldEnd)
-                } else if let bpm {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundColor(BevelColors.coralHigh)
-                        .scaleEffect(beatExpanded ? 1.24 : 0.88)
-                        .shadow(color: BevelColors.coralHigh.opacity(beatExpanded ? 0.55 : 0.12), radius: 2.5)
-
-                    Text("\(bpm)")
-                        .font(ImprovingFont.caption(11.5))
-                        .fontWeight(.bold)
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textPrimary)
-                        .contentTransition(.numericText())
-                } else if telemetry.skinContactLost {
-                    Text("Quitada")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.amberStart)
-                } else if telemetry.hrServiceMissing {
-                    Text("Sin FC")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.amberStart)
-                } else if let batt = telemetry.batteryPercent {
-                    Text("Helio \(batt)%")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .foregroundColor(batt <= 20 ? BevelColors.coralHigh : BevelColors.textSecondary)
-                } else {
-                    Text("Helio")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.textSecondary)
-                }
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 26)
-            .background(Capsule().fill(isCharging ? BevelColors.emeraldEnd.opacity(0.14) : BevelColors.glassChromeFill))
-            .overlay(Capsule().strokeBorder((isCharging ? BevelColors.emeraldEnd : BevelColors.skyBlue).opacity(0.45), lineWidth: 0.8))
-        }
-        .buttonStyle(.plain)
-        .layoutPriority(1)
-        .accessibilityLabel(
-            "Amazfit Helio Strap conectada\(isCharging ? ", cargando" : "")\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
-        )
-        .onAppear {
-            activeBeatBucket = beatBucket
-            startHeartPulse(for: activeBeatBucket)
-        }
-        .onChange(of: beatBucket) { _, newBucket in
-            if newBucket != activeBeatBucket {
-                activeBeatBucket = newBucket
-                startHeartPulse(for: newBucket)
-            }
-        }
-        .onChange(of: isTabActive) { _, active in
-            if active {
-                activeBeatBucket = beatBucket
-                startHeartPulse(for: activeBeatBucket)
-            } else {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    beatExpanded = false
-                }
-            }
-        }
-    }
-}
-
-/// Isolated direct-history sync pill for Amazfit Helio Strap so progress updates never trigger full `HoyScreen` redraws.
+/// Isolated direct-history sync pill for Amazfit Helio Strap.
 private struct HelioDirectSyncBanner: View {
     var telemetry: HelioLiveTelemetryState
     let onTap: () -> Void
@@ -1835,29 +2261,29 @@ private struct HelioDirectSyncBanner: View {
     var body: some View {
         if telemetry.isSyncingDirectHistory {
             Button(action: onTap) {
-                HStack(spacing: 9) {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                        .tint(BevelColors.skyBlue)
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text("Sincronizando Amazfit Helio Strap")
-                            .font(ImprovingFont.caption(12))
-                            .fontWeight(.bold)
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(telemetry.directSyncStatusText ?? "Descargando sueño, VFC nocturna y actividad directa (0xFEE0)…")
-                            .font(ImprovingFont.caption(10.5))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineLimit(1)
+                HomeSurfaceCard(cornerRadius: 16) {
+                    HStack(spacing: 9) {
+                        ProgressView()
+                            .scaleEffect(0.75)
+                            .tint(HomeRedesignPalette.sleepAccent)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Sincronizando Amazfit Helio Strap")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(HomeRedesignPalette.textPrimary)
+                            Text(telemetry.directSyncStatusText ?? "Descargando sueño, VFC nocturna y actividad directa…")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                     }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(BevelColors.textMuted)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -1865,47 +2291,41 @@ private struct HelioDirectSyncBanner: View {
     }
 }
 
-/// Clean in-app TestFlight update notification card displayed directly at the top of `HoyScreen`.
+/// Clean in-app TestFlight update notification card.
 private struct AppUpdateAvailableHomeCard: View {
     let manifest: AppUpdateManifest
     let onUpdate: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        BevelCard(cornerRadius: 20) {
+        HomeSurfaceCard(cornerRadius: 20) {
             HStack(alignment: .center, spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [BevelColors.skyBlue, BevelColors.indigoEnd],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .fill(HomeRedesignPalette.bluePillBg)
                         .frame(width: 38, height: 38)
                     Image(systemName: "arrow.down.app.fill")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(HomeRedesignPalette.bluePillFg)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text("Actualización disponible")
                             .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
                         Text("v\(manifest.version)")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.skyBlue)
+                            .foregroundColor(HomeRedesignPalette.bluePillFg)
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(BevelColors.skyBlue.opacity(0.16)))
+                            .background(Capsule().fill(HomeRedesignPalette.bluePillBg))
                     }
                     if let notes = manifest.notes, !notes.isEmpty {
                         Text(notes)
                             .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(HomeRedesignPalette.textSecondary)
                             .lineLimit(2)
                     }
                     Text(
@@ -1915,7 +2335,7 @@ private struct AppUpdateAvailableHomeCard: View {
                     )
                     .font(ImprovingFont.caption(10.5))
                     .monospacedDigit()
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(HomeRedesignPalette.textMuted)
                 }
 
                 Spacer(minLength: 4)
@@ -1924,9 +2344,9 @@ private struct AppUpdateAvailableHomeCard: View {
                     Button(action: onDismiss) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                             .frame(width: 22, height: 22)
-                            .background(Circle().fill(BevelColors.cardSubtle))
+                            .background(Circle().fill(HomeRedesignPalette.nestedTile))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Descartar aviso de actualización")
@@ -1938,40 +2358,23 @@ private struct AppUpdateAvailableHomeCard: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(
-                                    LinearGradient(
-                                        colors: [BevelColors.skyBlue, BevelColors.indigoEnd],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                            )
+                            .background(Capsule().fill(HomeRedesignPalette.sleepAccent))
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(14)
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 1)
-        )
         .accessibilityElement(children: .contain)
     }
 }
 
-// MARK: - Compact Zepp-Style Daytime Heart Rate Home Card (Matched to Body Battery & Bevel Aesthetic)
+// MARK: - Redesigned Daytime Heart Rate Home Card (100% Interactive Scrubbing + Sleep & Workout Shading)
 
 private struct DaytimeHeartRateHomeCard: View {
     var store: ImprovingStore
 
     @State private var scrubbedIndex: Int? = nil
-
-    private static let hrRose = Color(hex: 0xF06498)
-    private static let hrCoral = Color(hex: 0xFF6B7D)
-    private static let sleepTint = Color(hex: 0x7A90EE)
-    private static let workoutTint = Color(hex: 0xFF8A3D)
 
     private func formatMinute(_ minOfDay: Int) -> String {
         String(format: "%02d:%02d", (minOfDay / 60) % 24, minOfDay % 60)
@@ -1987,120 +2390,111 @@ private struct DaytimeHeartRateHomeCard: View {
         }
 
         if !summary.hasData {
-            // Ultra-compact empty state matching EnergyBankBatteryBar's footprint
-            BevelCard(cornerRadius: 18) {
+            HomeSurfaceCard(cornerRadius: 22) {
                 HStack(spacing: 10) {
                     Image(systemName: "heart.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(BevelColors.textMuted)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(BevelColors.cardSubtle))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(HomeRedesignPalette.textMuted)
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Frecuencia cardíaca")
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(ImprovingFont.cardTitle(15.5))
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
                         Text("Sin lecturas este día")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                     }
 
                     Spacer()
 
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text("--")
-                            .font(ImprovingFont.cardTitle(16))
+                            .font(ImprovingFont.metricTile(20))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                         Text("ppm")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(HomeRedesignPalette.textMuted)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(16)
             }
         } else {
             let displayBpm: Int? = activePt.map { Int($0.value.rounded()) } ?? summary.latestBpm
             let vals = samples.map(\.value)
             let rawMin = min(vals.min() ?? 45, Double(summary.restingHrBpm ?? 60))
             let rawMax = max(vals.max() ?? 110, rawMin + 24)
-            let yPad = max((rawMax - rawMin) * 0.12, 4.0)
+            let yPad = max((rawMax - rawMin) * 0.14, 5.0)
             let yMin = max(30.0, floor((rawMin - yPad) / 5.0) * 5.0)
             let yMax = min(230.0, ceil((rawMax + yPad) / 5.0) * 5.0)
             let ySpan = max(yMax - yMin, 10.0)
+            let hrStroke = HomeRedesignPalette.hrLine
 
-            BevelCard(cornerRadius: 18) {
-                VStack(alignment: .leading, spacing: 8) {
-                    // Compact Top Row: Heart icon + Title + Live/Scrubbed time pill + Hero BPM
+            HomeSurfaceCard(cornerRadius: 22) {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Header row: Heart icon + Title + Live/Scrubbed pill + Hero BPM
                     HStack(alignment: .center, spacing: 8) {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(Self.hrRose)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(Self.hrRose.opacity(0.16)))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(hrStroke)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 6) {
-                                Text("Frecuencia cardíaca")
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
+                        Text("Frecuencia cardíaca")
+                            .font(ImprovingFont.cardTitle(16))
+                            .foregroundColor(HomeRedesignPalette.textPrimary)
+                            .lineLimit(1)
 
-                                if let pt = activePt {
-                                    let activeBand = summary.workoutBands.first { $0.range.contains(pt.minuteOfDay) }
-                                    let pillTint = (activeBand != nil && activeBand?.isNap == false) ? Self.workoutTint : Self.hrRose
-                                    HStack(spacing: 4) {
-                                        Text(formatMinute(pt.minuteOfDay))
-                                        if let band = activeBand {
-                                            Text("· \(band.title)")
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .monospacedDigit()
-                                    .foregroundColor(pillTint)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(pillTint.opacity(0.16)))
-                                } else if summary.isLive && isToday {
-                                    HStack(spacing: 3.5) {
-                                        Circle()
-                                            .fill(BevelColors.emeraldEnd)
-                                            .frame(width: 5.5, height: 5.5)
-                                        Text("En directo")
-                                            .font(ImprovingFont.microLabel(9))
-                                            .foregroundColor(BevelColors.emeraldEnd)
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(BevelColors.greenSoftBg))
-                                } else if let tLbl = summary.latestTimeLabel {
-                                    Text(tLbl)
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textMuted)
+                        if let pt = activePt {
+                            let activeBand = summary.workoutBands.first { $0.range.contains(pt.minuteOfDay) }
+                            let pillTint = (activeBand != nil && activeBand?.isNap == false) ? HomeRedesignPalette.workoutAccent : hrStroke
+                            HStack(spacing: 4) {
+                                Text(formatMinute(pt.minuteOfDay))
+                                if let band = activeBand {
+                                    Text("· \(band.title)")
+                                        .lineLimit(1)
                                 }
                             }
+                            .font(ImprovingFont.microLabel(10))
+                            .monospacedDigit()
+                            .foregroundColor(pillTint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(pillTint.opacity(0.15)))
+                        } else if summary.isLive && isToday {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(HomeRedesignPalette.emeraldPillFg)
+                                    .frame(width: 5.5, height: 5.5)
+                                Text("En directo")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(HomeRedesignPalette.emeraldPillFg)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule(style: .continuous).fill(HomeRedesignPalette.emeraldPillBg))
+                        } else if let tLbl = summary.latestTimeLabel {
+                            Text(tLbl)
+                                .font(ImprovingFont.microLabel(10))
+                                .monospacedDigit()
+                                .foregroundColor(HomeRedesignPalette.textMuted)
                         }
 
                         Spacer(minLength: 4)
 
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text(displayBpm.map { "\($0)" } ?? "--")
-                                .font(ImprovingFont.metricTile(21))
+                                .font(ImprovingFont.metricTile(22))
                                 .monospacedDigit()
-                                .foregroundColor(activePt != nil ? Self.hrRose : BevelColors.textPrimary)
+                                .foregroundColor(activePt != nil ? hrStroke : HomeRedesignPalette.textPrimary)
                             Text("ppm")
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(BevelColors.textMuted)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
                         }
                     }
 
-                    // Compact Zepp-Style 24h Daytime Curve (00:00 -> 24:00) with Touch Scrubbing
+                    // Clean 24h Intraday HR Line Chart (00:00 -> 24:00) with Touch Scrubbing
                     if !samples.isEmpty {
-                        VStack(spacing: 3) {
-                            HStack(spacing: 5) {
+                        VStack(spacing: 6) {
+                            HStack(spacing: 6) {
                                 GeometryReader { geo in
                                     let w = max(geo.size.width, 1)
                                     let h = max(geo.size.height, 1)
@@ -2114,57 +2508,47 @@ private struct DaytimeHeartRateHomeCard: View {
                                     }
 
                                     Canvas { ctx, size in
-                                        // Subtle sleep window tint band
+                                        // Sleep window subtle band
                                         if let sw = sleepWindowMinutes {
                                             let sx = CGFloat(min(max(Double(sw.lowerBound), 0), 1440) / 1440.0) * size.width
                                             let ex = CGFloat(min(max(Double(sw.upperBound), 0), 1440) / 1440.0) * size.width
                                             if ex > sx {
+                                                let rect = CGRect(x: sx, y: 0, width: ex - sx, height: size.height)
                                                 ctx.fill(
-                                                    Path(CGRect(x: sx, y: 0, width: ex - sx, height: size.height)),
-                                                    with: .color(Self.sleepTint.opacity(0.10))
-                                                )
-                                                ctx.fill(
-                                                    Path(CGRect(x: sx, y: 0, width: ex - sx, height: 1.8)),
-                                                    with: .color(Self.sleepTint.opacity(0.55))
+                                                    Path(roundedRect: rect, cornerRadius: 6),
+                                                    with: .color(HomeRedesignPalette.sleepBandFill)
                                                 )
                                             }
                                         }
 
-                                        // Workout & nap tint bands (warm amber for workouts, indigo for naps)
+                                        // Workout & nap shading bands
                                         for band in summary.workoutBands {
                                             let bx = CGFloat(min(max(Double(band.range.lowerBound), 0), 1440) / 1440.0) * size.width
                                             let bex = CGFloat(min(max(Double(band.range.upperBound), 0), 1440) / 1440.0) * size.width
                                             let bw = max(bex - bx, 3.0)
-                                            let tint = band.isNap ? Self.sleepTint : Self.workoutTint
-                                            ctx.fill(
-                                                Path(CGRect(x: bx, y: 0, width: bw, height: size.height)),
-                                                with: .color(tint.opacity(band.isNap ? 0.10 : 0.17))
-                                            )
-                                            ctx.fill(
-                                                Path(CGRect(x: bx, y: 0, width: bw, height: 2.0)),
-                                                with: .color(tint.opacity(band.isNap ? 0.55 : 0.80))
-                                            )
+                                            let rect = CGRect(x: bx, y: 0, width: bw, height: size.height)
+                                            if band.isNap {
+                                                ctx.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(HomeRedesignPalette.sleepBandFill))
+                                            } else {
+                                                ctx.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(HomeRedesignPalette.workoutAccent.opacity(0.16)))
+                                                ctx.fill(Path(CGRect(x: bx, y: 0, width: bw, height: 2.0)), with: .color(HomeRedesignPalette.workoutAccent.opacity(0.75)))
+                                            }
                                         }
 
-                                        // 3 subtle horizontal gridlines
-                                        for frac in [0.05, 0.5, 0.95] as [CGFloat] {
+                                        // Subtle dashed horizontal gridlines
+                                        for frac in [0.06, 0.5, 0.94] as [CGFloat] {
                                             let y = size.height * frac
                                             var gp = Path()
                                             gp.move(to: CGPoint(x: 0, y: y))
                                             gp.addLine(to: CGPoint(x: size.width, y: y))
-                                            ctx.stroke(gp, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 0.8, dash: [2.5, 3.5]))
+                                            ctx.stroke(
+                                                gp,
+                                                with: .color(HomeRedesignPalette.divider),
+                                                style: StrokeStyle(lineWidth: 0.85, dash: [2.5, 3.5])
+                                            )
                                         }
 
-                                        // Optional subtle RHR baseline reference
-                                        if let rhr = summary.restingHrBpm, Double(rhr) > yMin && Double(rhr) < yMax {
-                                            let ry = yForVal(Double(rhr))
-                                            var rp = Path()
-                                            rp.move(to: CGPoint(x: 0, y: ry))
-                                            rp.addLine(to: CGPoint(x: size.width, y: ry))
-                                            ctx.stroke(rp, with: .color(BevelColors.textMuted.opacity(0.35)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 4]))
-                                        }
-
-                                        // Split continuous segments across gaps > 40 min so missing hours never fabricate bridges
+                                        // Split continuous segments across gaps > 40 min
                                         var segments: [[TimedBiometricPoint]] = []
                                         var cur: [TimedBiometricPoint] = []
                                         for pt in samples {
@@ -2177,60 +2561,38 @@ private struct DaytimeHeartRateHomeCard: View {
                                         }
                                         if !cur.isEmpty { segments.append(cur) }
 
-                                        let strokeGradient = GraphicsContext.Shading.linearGradient(
-                                            Gradient(colors: [Self.hrRose, Self.hrCoral]),
-                                            startPoint: .zero,
-                                            endPoint: CGPoint(x: size.width, y: 0)
-                                        )
-                                        let areaGradient = GraphicsContext.Shading.linearGradient(
-                                            Gradient(colors: [Self.hrRose.opacity(0.26), Self.hrRose.opacity(0.02)]),
-                                            startPoint: .zero,
-                                            endPoint: CGPoint(x: 0, y: size.height)
-                                        )
-
                                         for seg in segments {
                                             if seg.count == 1, let only = seg.first {
                                                 let p = CGPoint(x: xForMod(only.minuteOfDay), y: yForVal(only.value))
-                                                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)), with: .color(Self.hrRose))
+                                                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)), with: .color(hrStroke))
                                                 continue
                                             }
                                             var line = Path()
-                                            var area = Path()
-                                            var prevPt = CGPoint.zero
                                             for (idx, pt) in seg.enumerated() {
                                                 let p = CGPoint(x: xForMod(pt.minuteOfDay), y: yForVal(pt.value))
                                                 if idx == 0 {
                                                     line.move(to: p)
-                                                    area.move(to: CGPoint(x: p.x, y: size.height))
-                                                    area.addLine(to: p)
                                                 } else {
-                                                    let midX = (prevPt.x + p.x) * 0.5
-                                                    line.addCurve(to: p, control1: CGPoint(x: midX, y: prevPt.y), control2: CGPoint(x: midX, y: p.y))
-                                                    area.addCurve(to: p, control1: CGPoint(x: midX, y: prevPt.y), control2: CGPoint(x: midX, y: p.y))
+                                                    line.addLine(to: p)
                                                 }
-                                                prevPt = p
                                             }
-                                            area.addLine(to: CGPoint(x: prevPt.x, y: size.height))
-                                            area.closeSubpath()
-                                            ctx.fill(area, with: areaGradient)
-                                            ctx.stroke(line, with: strokeGradient, style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round))
+                                            ctx.stroke(line, with: .color(hrStroke), style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
                                         }
 
-                                        // Active scrubbed marker OR latest glowing terminal point
+                                        // Active scrubbed marker OR latest terminal dot
                                         if let pt = activePt {
                                             let sx = xForMod(pt.minuteOfDay)
                                             let sy = yForVal(pt.value)
                                             var vLine = Path()
                                             vLine.move(to: CGPoint(x: sx, y: 0))
                                             vLine.addLine(to: CGPoint(x: sx, y: size.height))
-                                            ctx.stroke(vLine, with: .color(Self.hrRose.opacity(0.65)), style: StrokeStyle(lineWidth: 1.1, dash: [3, 3]))
-                                            ctx.fill(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(BevelColors.card))
-                                            ctx.stroke(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(Self.hrRose), lineWidth: 2.0)
+                                            ctx.stroke(vLine, with: .color(hrStroke.opacity(0.55)), style: StrokeStyle(lineWidth: 1.0, dash: [3, 3]))
+                                            ctx.fill(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(HomeRedesignPalette.card))
+                                            ctx.stroke(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(hrStroke), lineWidth: 2.0)
                                         } else if let last = samples.last {
                                             let lx = xForMod(last.minuteOfDay)
                                             let ly = yForVal(last.value)
-                                            ctx.fill(Path(ellipseIn: CGRect(x: lx - 5.2, y: ly - 5.2, width: 10.4, height: 10.4)), with: .color(Self.hrRose.opacity(0.24)))
-                                            ctx.fill(Path(ellipseIn: CGRect(x: lx - 2.8, y: ly - 2.8, width: 5.6, height: 5.6)), with: .color(Self.hrCoral))
+                                            ctx.fill(Path(ellipseIn: CGRect(x: lx - 3.2, y: ly - 3.2, width: 6.4, height: 6.4)), with: .color(hrStroke))
                                         }
                                     }
                                     .contentShape(Rectangle())
@@ -2255,21 +2617,19 @@ private struct DaytimeHeartRateHomeCard: View {
                                             }
                                     )
                                 }
-                                .frame(height: 54)
+                                .frame(height: 68)
 
-                                // Subtle right-edge micro Y-axis ticks (Max / Min)
                                 VStack(alignment: .trailing) {
                                     Text("\(Int(yMax.rounded()))")
                                     Spacer()
                                     Text("\(Int(yMin.rounded()))")
                                 }
-                                .font(ImprovingFont.microLabel(8.5))
+                                .font(ImprovingFont.microLabel(9.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textMuted)
-                                .frame(width: 22, height: 54)
+                                .foregroundColor(HomeRedesignPalette.textMuted)
+                                .frame(width: 24, height: 68)
                             }
 
-                            // Zepp-style clean 24h time ticks
                             HStack {
                                 Text("00:00")
                                 Spacer()
@@ -2281,37 +2641,37 @@ private struct DaytimeHeartRateHomeCard: View {
                                 Spacer()
                                 Text("24:00")
                             }
-                            .font(ImprovingFont.microLabel(8.5))
+                            .font(ImprovingFont.microLabel(9.5))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textMuted)
-                            .padding(.trailing, 27)
+                            .foregroundColor(HomeRedesignPalette.textMuted)
+                            .padding(.trailing, 30)
                         }
                     }
 
-                    // Compact bottom stats row: Mín · Media · Máx (+ subtle FCR or sensor tag)
-                    HStack(spacing: 10) {
-                        compactHrStat(label: "Mín", value: summary.minBpm.map { "\($0)" } ?? "--", tint: BevelColors.tealLow)
-                        compactHrStat(label: "Media", value: summary.avgBpm.map { "\($0)" } ?? "--", tint: BevelColors.textPrimary)
-                        compactHrStat(label: "Máx", value: summary.maxBpm.map { "\($0)" } ?? "--", tint: Self.hrCoral)
+                    // Bottom Stats Row: Mín 42   Media 63   Máx 121  +  [FCR 48] pill
+                    HStack(spacing: 12) {
+                        hrFooterStat(label: "Mín", value: summary.minBpm.map { "\($0)" } ?? "--")
+                        hrFooterStat(label: "Media", value: summary.avgBpm.map { "\($0)" } ?? "--")
+                        hrFooterStat(label: "Máx", value: summary.maxBpm.map { "\($0)" } ?? "--")
                         Spacer(minLength: 4)
                         if let rhr = summary.restingHrBpm {
                             Text("FCR \(rhr)")
-                                .font(ImprovingFont.microLabel(9.5))
+                                .font(ImprovingFont.caption(11.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2.5)
-                                .background(Capsule().fill(BevelColors.cardSubtle))
+                                .foregroundColor(HomeRedesignPalette.textSecondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule(style: .continuous).fill(HomeRedesignPalette.nestedTile))
+                                .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.nestedBorder, lineWidth: 0.7))
                         } else if let src = summary.sourceLabel {
                             Text(src)
-                                .font(ImprovingFont.microLabel(9))
-                                .foregroundColor(BevelColors.textMuted)
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(HomeRedesignPalette.textMuted)
                                 .lineLimit(1)
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(16)
             }
             .onChange(of: summary.samples) { _, _ in
                 scrubbedIndex = nil
@@ -2319,16 +2679,16 @@ private struct DaytimeHeartRateHomeCard: View {
         }
     }
 
-    private func compactHrStat(label: String, value: String, tint: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3.5) {
+    private func hrFooterStat(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(label)
-                .font(ImprovingFont.caption(10.5))
-                .foregroundColor(BevelColors.textMuted)
-            Text(value)
                 .font(ImprovingFont.caption(12))
+                .foregroundColor(HomeRedesignPalette.textSecondary)
+            Text(value)
+                .font(ImprovingFont.caption(12.5))
                 .fontWeight(.bold)
                 .monospacedDigit()
-                .foregroundColor(tint)
+                .foregroundColor(HomeRedesignPalette.textPrimary)
         }
     }
 }

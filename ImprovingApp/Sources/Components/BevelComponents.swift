@@ -939,7 +939,7 @@ struct BevelTrendLightCard: View {
     }
 }
 
-// MARK: - Scroll-Collapsing Floating Liquid-Glass Bottom Bar
+// MARK: - Compact Floating Island Bottom Bar (v1.17.2 Redesign — Light & Dark Glass)
 
 struct FloatingPillBottomBar: View {
     let selectedTab: MainTab
@@ -952,153 +952,227 @@ struct FloatingPillBottomBar: View {
     let onOpenAskBevel: () -> Void
     let onExpand: () -> Void
 
-    private var effectiveCollapsed: Bool { isCollapsed && !isQuickMenuOpen }
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isTabSwitcherOpen: Bool = false
+
+    private var orderedVisibleTabs: [MainTab] {
+        [MainTab.hoy, .diario, .fitness, .biologia, .amigos].filter { visibleTabs.contains($0) }
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var islandFill: Color {
+        isDark ? Color(hex: 0x14171C, alpha: 0.96) : Color(hex: 0xF7F9FA, alpha: 0.97)
+    }
+
+    private var islandBorder: Color {
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+    }
+
+    private var activeTabPillFill: Color {
+        isDark ? Color(hex: 0x252A32) : Color(hex: 0xE6ECEF)
+    }
+
+    private var islandInk: Color {
+        isDark ? Color(hex: 0xF3F5F7) : Color(hex: 0x161D21)
+    }
+
+    private var secondaryInk: Color {
+        isDark ? Color(hex: 0xCFD6DE) : Color(hex: 0x283238)
+    }
+
+    private var plusCircleBg: Color {
+        isDark ? Color.white : Color(hex: 0x151B1F)
+    }
+
+    private var plusCircleFg: Color {
+        isDark ? Color(hex: 0x0B0D10) : Color.white
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            if isAIEnabled && !effectiveCollapsed && !isQuickMenuOpen {
-                Button(action: onOpenAskBevel) {
-                    HStack(spacing: 10) {
-                        BevelMascotOrb(size: 26)
-                        Text("Pregunta a Improving lo que sea")
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textSecondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(BevelColors.glassChromeFill)
-                            .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+        VStack(spacing: 10) {
+            if isTabSwitcherOpen && !isQuickMenuOpen {
+                tabSwitcherTray
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94, anchor: .bottom)),
+                            removal: .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom))
+                        )
                     )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9)
-                    )
-                }
-                .padding(.horizontal, 20)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            HStack(spacing: 10) {
-                if effectiveCollapsed {
+            HStack(spacing: 12) {
+                // 1. Active Tab Capsule (tap to toggle tab switcher tray; swipe horizontally to cycle tabs!)
+                Button {
+                    AppHaptics.selection()
+                    if isQuickMenuOpen {
+                        onToggleQuickMenu()
+                    }
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        if orderedVisibleTabs.count > 1 {
+                            isTabSwitcherOpen.toggle()
+                        } else {
+                            onSelectTab(selectedTab)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: selectedTab.systemIcon)
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(selectedTab.label)
+                            .font(ImprovingFont.cardTitle(14))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(islandInk)
+                    .padding(.horizontal, 15)
+                    .frame(height: 40)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(activeTabPillFill)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cambiar pestaña, actual \(selectedTab.label)")
+
+                // 2. Compact AI Action (Improving's authentic BevelMascotOrb + "IA")
+                if isAIEnabled {
                     Button {
                         AppHaptics.lightImpact()
-                        onExpand()
+                        if isTabSwitcherOpen {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                isTabSwitcherOpen = false
+                            }
+                        }
+                        onOpenAskBevel()
                     } label: {
-                        Image(systemName: selectedTab.systemIcon)
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 50, height: 50)
-                            .background(
-                                Circle()
-                                    .fill(BevelColors.glassChromeFill)
-                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
-                            )
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9))
-                    }
-                    .accessibilityLabel("Mostrar barra (\(selectedTab.label))")
-
-                    if isAIEnabled {
-                        Button(action: onOpenAskBevel) {
-                            HStack(spacing: 9) {
-                                BevelMascotOrb(size: 26)
-                                Text("Preguntar a Improving")
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 50)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(BevelColors.glassChromeFill)
-                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
-                            )
-                            .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9))
+                        HStack(spacing: 6) {
+                            BevelMascotOrb(size: 21)
+                            Text("IA")
+                                .font(ImprovingFont.cardTitle(14))
                         }
-                    } else {
-                        Spacer()
+                        .foregroundColor(secondaryInk)
+                        .padding(.horizontal, 7)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
                     }
-
-                    plusCircleButton
-                } else {
-                    HStack(spacing: 2) {
-                        ForEach([MainTab.hoy, .diario, .fitness, .biologia, .amigos]) { tab in
-                            if visibleTabs.contains(tab) {
-                                pillTabButton(tab)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(BevelColors.glassChromeFill)
-                            .shadow(color: .black.opacity(0.38), radius: 16, y: 6)
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9)
-                    )
-
-                    plusCircleButton
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Abrir Coach IA")
                 }
-            }
-            .padding(.horizontal, 16)
-        }
-        .padding(.bottom, 8)
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: effectiveCollapsed)
-        .animation(.spring(response: 0.28, dampingFraction: 0.8), value: isQuickMenuOpen)
-    }
 
-    private var plusCircleButton: some View {
-        Button {
-            AppHaptics.lightImpact()
-            onToggleQuickMenu()
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundColor(BevelColors.textPrimary)
-                .rotationEffect(.degrees(isQuickMenuOpen ? 45 : 0))
-                .frame(width: 54, height: 54)
-                .background(
-                    Circle()
-                        .fill(BevelColors.glassChromeFill)
-                        .shadow(color: .black.opacity(0.38), radius: 14, y: 6)
-                )
-                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9))
-        }
-    }
-
-    private func pillTabButton(_ tab: MainTab) -> some View {
-        let isSelected = selectedTab == tab && !isQuickMenuOpen
-        return Button {
-            if !isSelected {
-                AppHaptics.selection()
+                // 3. High-Contrast Circular Quick-Add Button (+)
+                Button {
+                    AppHaptics.lightImpact()
+                    if isTabSwitcherOpen {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                            isTabSwitcherOpen = false
+                        }
+                    }
+                    onToggleQuickMenu()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(plusCircleFg)
+                        .rotationEffect(.degrees(isQuickMenuOpen ? 45 : 0))
+                        .frame(width: 40, height: 40)
+                        .background(
+                            Circle()
+                                .fill(plusCircleBg)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isQuickMenuOpen ? "Cerrar acciones rápidas" : "Acciones rápidas")
             }
-            onSelectTab(tab)
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: tab.systemIcon)
-                    .font(.system(size: 15.5, weight: isSelected ? .bold : .medium))
-                Text(tab.label)
-                    .font(ImprovingFont.caption(9.5))
-                    .fontWeight(isSelected ? .bold : .medium)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-            .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 2)
-            .padding(.vertical, 6)
+            .padding(.leading, 8)
+            .padding(.trailing, 8)
+            .padding(.vertical, 8)
             .background(
                 Capsule(style: .continuous)
-                    .fill(isSelected ? BevelColors.floatingDarkButton : .clear)
+                    .fill(islandFill)
+                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 22, x: 0, y: 8)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(islandBorder, lineWidth: 0.9)
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 28)
+                    .onEnded { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) * 1.3 else { return }
+                        let tabs = orderedVisibleTabs
+                        guard tabs.count > 1, let curIdx = tabs.firstIndex(of: selectedTab) else { return }
+                        let nextIdx = value.translation.width < 0
+                            ? (curIdx + 1) % tabs.count
+                            : (curIdx - 1 + tabs.count) % tabs.count
+                        AppHaptics.selection()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            isTabSwitcherOpen = false
+                        }
+                        onSelectTab(tabs[nextIdx])
+                    }
             )
         }
+        .padding(.bottom, 10)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isTabSwitcherOpen)
+        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isQuickMenuOpen)
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: selectedTab)
+        .onChange(of: isCollapsed) { _, collapsed in
+            if collapsed && isTabSwitcherOpen {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                    isTabSwitcherOpen = false
+                }
+            }
+        }
+        .onChange(of: isQuickMenuOpen) { _, open in
+            if open && isTabSwitcherOpen {
+                isTabSwitcherOpen = false
+            }
+        }
+    }
+
+    private var tabSwitcherTray: some View {
+        HStack(spacing: 4) {
+            ForEach(orderedVisibleTabs) { tab in
+                let active = (selectedTab == tab)
+                Button {
+                    if !active { AppHaptics.selection() }
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                        isTabSwitcherOpen = false
+                    }
+                    onSelectTab(tab)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.systemIcon)
+                            .font(.system(size: 14.5, weight: active ? .bold : .medium))
+                        Text(tab.label)
+                            .font(ImprovingFont.caption(10))
+                            .fontWeight(active ? .bold : .medium)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundColor(active ? islandInk : BevelColors.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 8)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(active ? activeTabPillFill : .clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(
+            Capsule(style: .continuous)
+                .fill(islandFill)
+                .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(islandBorder, lineWidth: 0.9)
+        )
+        .padding(.horizontal, 16)
     }
 }
 
