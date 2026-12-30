@@ -279,7 +279,9 @@ struct BiologiaScreen: View {
         hasData: Bool
     ) -> some View {
         let accent = hasData ? impactColor(diffYears) : AiRedesignPalette.textMuted
-        let pillPalette = hasData ? impactPillColors(diffYears) : (AiRedesignPalette.neutralPillBg, AiRedesignPalette.textSecondary)
+        let pillPalette: (bg: Color, fg: Color) = hasData
+            ? impactPillColors(diffYears)
+            : (bg: AiRedesignPalette.neutralPillBg, fg: AiRedesignPalette.textSecondary)
         let badgeLabel: String = {
             guard hasData else { return "Calibrando" }
             if diffYears <= -0.05 {

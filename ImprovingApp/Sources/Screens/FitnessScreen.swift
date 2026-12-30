@@ -66,19 +66,22 @@ struct FitnessScreen: View {
         let last60 = store.trailingCalendarSummaries(days: 62)
         let cur31 = Array(last60.suffix(31))
 
-        var cumDurSeries: [Double] = []
-        var cumKcalSeries: [Double] = []
-        var runningDur = 0
-        var runningKcal = 0
-        for item in cur31 {
-            let wks = item.summary?.workouts ?? []
-            runningDur += wks.reduce(0) { $0 + $1.durationMin }
-            runningKcal += wks.reduce(0) { $0 + $1.kcal }
-            cumDurSeries.append(Double(runningDur))
-            cumKcalSeries.append(Double(runningKcal))
-        }
-        let totalDurMin30 = runningDur
-        let totalKcal30 = runningKcal
+        let (cumDurSeries, cumKcalSeries, totalDurMin30, totalKcal30): ([Double], [Double], Int, Int) = {
+            var dSeries: [Double] = []
+            var kSeries: [Double] = []
+            dSeries.reserveCapacity(cur31.count)
+            kSeries.reserveCapacity(cur31.count)
+            var runningDur = 0
+            var runningKcal = 0
+            for item in cur31 {
+                let wks = item.summary?.workouts ?? []
+                runningDur += wks.reduce(0) { $0 + $1.durationMin }
+                runningKcal += wks.reduce(0) { $0 + $1.kcal }
+                dSeries.append(Double(runningDur))
+                kSeries.append(Double(runningKcal))
+            }
+            return (dSeries, kSeries, runningDur, runningKcal)
+        }()
 
         // 2. Real EWMA Cardio & Muscular Training Load
         let cardioLoad = store.trainingLoadAnalysis(tab: .cardio, spanDays: 31, windowPageOffset: 0)
@@ -122,24 +125,27 @@ struct FitnessScreen: View {
 
         // 5. Real 30-day Strength Totals & cumulative sparkline series
         let allSetsByDay = store.completedStrengthLogsByDate
-        var cumSetsSeries: [Double] = []
-        var cumVolSeries: [Double] = []
-        var runningSets = 0
-        var runningVol = 0.0
-        for item in cur31 {
-            let loggedSets = allSetsByDay[item.iso]?.count ?? 0
-            let wkSets = (item.summary?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
-            runningSets += max(loggedSets, wkSets)
+        let (cumSetsSeries, cumVolSeries, totalSets30, totalVolKg30): ([Double], [Double], Int, Int) = {
+            var sSeries: [Double] = []
+            var vSeries: [Double] = []
+            sSeries.reserveCapacity(cur31.count)
+            vSeries.reserveCapacity(cur31.count)
+            var runningSets = 0
+            var runningVol = 0.0
+            for item in cur31 {
+                let loggedSets = allSetsByDay[item.iso]?.count ?? 0
+                let wkSets = (item.summary?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
+                runningSets += max(loggedSets, wkSets)
 
-            let loggedVol = (allSetsByDay[item.iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
-            let wkVol = (item.summary?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
-            runningVol += max(loggedVol, wkVol)
+                let loggedVol = (allSetsByDay[item.iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
+                let wkVol = (item.summary?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
+                runningVol += max(loggedVol, wkVol)
 
-            cumSetsSeries.append(Double(runningSets))
-            cumVolSeries.append(runningVol)
-        }
-        let totalSets30 = runningSets
-        let totalVolKg30 = Int(runningVol.rounded())
+                sSeries.append(Double(runningSets))
+                vSeries.append(runningVol)
+            }
+            return (sSeries, vSeries, runningSets, Int(runningVol.rounded()))
+        }()
 
         let muscleSnaps = store.muscleGroupSnapshots()
         let recoveredMusclesCount = muscleSnaps.filter { $0.state == .recovered }.count
