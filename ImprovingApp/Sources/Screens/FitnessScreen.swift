@@ -901,6 +901,7 @@ struct FitnessScreen: View {
         @ViewBuilder chart: () -> Chart,
         action: @escaping () -> Void
     ) -> some View {
+        let chartView = chart()
         Button {
             AppHaptics.selection()
             action()
@@ -935,7 +936,7 @@ struct FitnessScreen: View {
 
                     Spacer(minLength: 4)
 
-                    chart()
+                    chartView
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
