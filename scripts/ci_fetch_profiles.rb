@@ -149,7 +149,10 @@ profiles_resp = asc_request(
 existing_profiles = profiles_resp["data"] || []
 
 def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label, app_group_id, required_entitlements = [])
-  profile_name = "Improving AppStore CI #{label}"
+  # Scope profile name by bundle_identifier so Lab TestFlight (com.improving.health.ios) and
+  # Public App Store (com.improving.health.appstore) NEVER collide or delete each other's profiles!
+  profile_name = "Improving CI #{bundle_identifier}"
+  legacy_name = (bundle_identifier.start_with?("com.improving.health.ios")) ? "Improving AppStore CI #{label}" : nil
   matched = existing_profiles.find do |p|
     p_state = p.dig("attributes", "profileState")
     p_bid = p.dig("relationships", "bundleId", "data", "id")
@@ -169,9 +172,11 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
     end
   end
 
-  # Delete ALL stale/invalid/duplicate profiles sharing the CI name (or mismatched active ones)
+  # Delete ONLY stale/invalid/duplicate profiles belonging to THIS bundle_identifier (never touch sibling apps!)
   to_delete = existing_profiles.select do |p|
-    p.dig("attributes", "name") == profile_name || (matched && p["id"] == matched["id"])
+    pname = p.dig("attributes", "name")
+    p_bid = p.dig("relationships", "bundleId", "data", "id")
+    pname == profile_name || (legacy_name && pname == legacy_name && p_bid == bid_id) || (matched && p["id"] == matched["id"])
   end
   to_delete.each do |stale|
     puts ">> Eliminando perfil anterior '#{stale.dig('attributes', 'name')}' (#{stale['id']}, state=#{stale.dig('attributes', 'profileState')})..."
