@@ -48,7 +48,7 @@ enum AppDistributionChannel {
     }
 
     nonisolated static func subtitle(for method: HRVCalculationMethod) -> String {
-        guard isAppStoreBuild else { return method.subtitle }
+        guard isAppStoreBuild else { return method.technicalSubtitle }
         switch method {
         case .bevel:
             return "Calcula RMSSD latido a latido durante todas las fases de sueño y línea base móvil de 60 días."

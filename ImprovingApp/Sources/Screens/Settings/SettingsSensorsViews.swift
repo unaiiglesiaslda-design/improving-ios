@@ -243,9 +243,10 @@ struct SettingsHelioScreen: View {
 
 private struct StandardBleHeartRateCard: View {
     var store: ImprovingStore
-    var telemetry: HelioLiveTelemetry
+    var telemetry: HelioLiveTelemetryState
 
     var body: some View {
+        let isScanning = (telemetry.connectionState == .scanning)
         BevelCard {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
@@ -290,7 +291,7 @@ private struct StandardBleHeartRateCard: View {
 
                     Button {
                         AppHaptics.lightImpact()
-                        store.disconnectHelio()
+                        store.disconnectHelioStrap()
                     } label: {
                         Text("Desconectar sensor")
                             .font(ImprovingFont.caption(13))
@@ -304,20 +305,51 @@ private struct StandardBleHeartRateCard: View {
                 } else {
                     Button {
                         AppHaptics.mediumImpact()
-                        store.startHelioScanAndConnect()
+                        if isScanning {
+                            store.stopHelioScan()
+                        } else {
+                            store.scanForHelioStrap()
+                        }
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                            Text(store.helioScanning ? "Buscando sensores cardíacos…" : "Buscar y conectar sensor BLE")
+                            Image(systemName: isScanning ? "stop.circle.fill" : "dot.radiowaves.left.and.right")
+                            Text(isScanning ? "Detener búsqueda…" : "Buscar sensores cardíacos BLE")
                         }
                         .font(ImprovingFont.caption(13))
                         .fontWeight(.bold)
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.skyBlue))
+                        .background(RoundedRectangle(cornerRadius: 12).fill(isScanning ? BevelColors.amberStart : BevelColors.skyBlue))
                     }
                     .buttonStyle(.plain)
+
+                    if !telemetry.discoveredDevices.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(telemetry.discoveredDevices) { dev in
+                                Button {
+                                    AppHaptics.selection()
+                                    store.connectHelioStrap(id: dev.id)
+                                } label: {
+                                    HStack {
+                                        Text(dev.name)
+                                            .font(ImprovingFont.caption(13))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Spacer()
+                                        Text("Conectar")
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(BevelColors.skyBlue)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
 
                 Text("Usa el perfil abierto Bluetooth SIG Heart Rate Service (0x180D) y Battery Service (0x180F) para registrar tu frecuencia cardíaca e intervalos R-R en entrenamientos y biofeedback.")

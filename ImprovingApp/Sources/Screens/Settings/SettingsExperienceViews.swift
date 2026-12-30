@@ -143,11 +143,11 @@ struct SettingsAIScreen: View {
                                                 if st.isAvailable {
                                                     let ping = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
                                                         prompt: "Responde en una frase breve: motor local listo.",
-                                                        fullContextJson: store.buildBiometricContextJson(),
+                                                        fullContextJson: store.buildBiometricContextJson().json,
                                                         history: [],
                                                         userName: store.userProfile.displayFirstName,
                                                         tone: store.coachPersonalityTone,
-                                                        detailLevel: .concise,
+                                                        detailLevel: .breve,
                                                         memoryNotes: [],
                                                         goalMode: store.globalGoalMode,
                                                         dateIso: store.selectedDateIso,

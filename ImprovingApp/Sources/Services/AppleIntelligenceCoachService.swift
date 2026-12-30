@@ -1233,13 +1233,14 @@ extension AppleIntelligenceCoachService {
             AppleLookupDomainTool(fullContextJson: fullContextJson, userName: userName, memoryNotes: memoryNotes)
         ]
         if let executor {
-            list.append(contentsOf: [
+            let writeTools: [any Tool] = [
                 AppleLogMealTool(defaultDateIso: dateIso, executor: executor, collector: collector),
                 AppleAddHydrationTool(defaultDateIso: dateIso, executor: executor, collector: collector),
                 AppleToggleHabitTool(defaultDateIso: dateIso, executor: executor, collector: collector),
                 AppleSaveMemoryTool(executor: executor, collector: collector),
                 AppleLogJournalNoteTool(defaultDateIso: dateIso, executor: executor, collector: collector)
-            ])
+            ]
+            list.append(contentsOf: writeTools)
         }
         return list
     }
