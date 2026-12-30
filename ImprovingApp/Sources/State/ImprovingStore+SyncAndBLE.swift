@@ -3617,9 +3617,14 @@ extension ImprovingStore {
 
                 let existingPts: [TimedBiometricPoint] = {
                     if let s = targetDay.sleepSession?.startEpochSec, let e = targetDay.sleepSession?.endEpochSec, e > s {
+                        let strict = updatedDirect.filter { pt in
+                            guard let ep = pt.epochSec else { return false }
+                            return ep >= s && ep <= e
+                        }
+                        if !strict.isEmpty { return strict }
                         return updatedDirect.filter { pt in
                             guard let ep = pt.epochSec else { return false }
-                            return ep >= s - 900 && ep <= e + 900
+                            return ep >= s - 300 && ep <= e + 300
                         }
                     }
                     return updatedDirect
@@ -3628,7 +3633,7 @@ extension ImprovingStore {
                 let existingCount = max(targetDay.hrvSampleCount ?? 0, targetDay.sleepSession?.sleepHrvSamples.count ?? 0)
                 if existingPts.count >= 4,
                    existingPts.count >= existingCount,
-                   let aggRmssd = HealthKitReader.aggregateLogNormalGeometricMean(existingPts.map(\.value)) {
+                   let aggRmssd = WhoopPhysiologyEngine.aggregateEntireSleepHrv(existingPts.map(\.value)) {
                     targetDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
                     targetDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
                     targetDay.hrvSampleCount = existingPts.count
@@ -3920,6 +3925,7 @@ extension ImprovingStore {
 
     private static let helioGdspCursorsDefaultsKey = "improving_helio_gdsp_cursors_v1"
     private static let helioTempBackfillV2DefaultsKey = "improving_helio_temp_baseline_backfill_v2"
+    private static let helioHrvBackfillV1DefaultsKey = "improving_helio_hrv_baseline_backfill_v1"
     private static let helioPlacementBicepDefaultsKey = "improving_helio_placement_bicep_v1"
     private static let helioAutoExportHkDefaultsKey = "improving_helio_auto_export_hk_v1"
     private static let helioLastExportHkDefaultsKey = "improving_helio_last_export_hk_epoch_v1"
@@ -4242,8 +4248,9 @@ extension ImprovingStore {
         let hour = cal.component(.hour, from: now)
         let missingMorningSleep = (hour >= 5) && (realHistory[todayIso]?.hasRecordedSleep != true)
         let needsTempBackfill = !UserDefaults.standard.bool(forKey: Self.helioTempBackfillV2DefaultsKey)
+        let needsHrvBackfill = !UserDefaults.standard.bool(forKey: Self.helioHrvBackfillV1DefaultsKey)
         let cooldownSec: TimeInterval = missingMorningSleep ? 180.0 : 900.0
-        if !needsTempBackfill, let last = helioTelemetry.lastDirectSyncDate, now.timeIntervalSince(last) < cooldownSec {
+        if !needsTempBackfill && !needsHrvBackfill, let last = helioTelemetry.lastDirectSyncDate, now.timeIntervalSince(last) < cooldownSec {
             return
         }
         appendHelioBleLog("🔄 Auto-sincronización directa Helio (\(reason))…")
@@ -4265,6 +4272,11 @@ extension ImprovingStore {
         if !UserDefaults.standard.bool(forKey: Self.helioTempBackfillV2DefaultsKey) {
             out.removeValue(forKey: HelioHistoryType.skinTemperature.rawValue)
             out.removeValue(forKey: HelioHistoryType.sleepResult.rawValue)
+        }
+        // One-time clean 30-day backfill of Helio RMSSD (73) / SDNN (78) with raised 512-chunk cap and strict sleep window!
+        if !UserDefaults.standard.bool(forKey: Self.helioHrvBackfillV1DefaultsKey) {
+            out.removeValue(forKey: HelioHistoryType.hrvRmssd.rawValue)
+            out.removeValue(forKey: HelioHistoryType.hrvSdnn.rawValue)
         }
         return out
     }
@@ -4329,6 +4341,9 @@ extension ImprovingStore {
         }
         if customPersistenceURL == nil && !bundle.skinTemp.isEmpty {
             UserDefaults.standard.set(true, forKey: Self.helioTempBackfillV2DefaultsKey)
+        }
+        if customPersistenceURL == nil && (!bundle.hrvRmssd.isEmpty || !bundle.hrvSdnn.isEmpty) {
+            UserDefaults.standard.set(true, forKey: Self.helioHrvBackfillV1DefaultsKey)
         }
         let nowEp = Date().timeIntervalSince1970
         var knownSleepSpans: [String: ClosedRange<Int64>] = [:]

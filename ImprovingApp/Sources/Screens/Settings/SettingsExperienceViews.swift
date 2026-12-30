@@ -1046,6 +1046,64 @@ struct SettingsAppearanceScreen: View {
                         Divider().background(BevelColors.divider)
 
                         VStack(alignment: .leading, spacing: 8) {
+                            Text("ESTILO DE BARRA INFERIOR")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.textMuted)
+                            HStack(spacing: 8) {
+                                ForEach(BottomBarNavigationStyle.allCases) { navStyle in
+                                    let selected = (store.bottomBarStyle == navStyle)
+                                    Button {
+                                        AppHaptics.selection()
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                                            store.setBottomBarStyle(navStyle)
+                                        }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: navStyle.icon)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundColor(selected ? .white : BevelColors.indigoEnd)
+                                                Text(navStyle.title)
+                                                    .font(ImprovingFont.caption(12.5))
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(selected ? .white : BevelColors.textPrimary)
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.85)
+                                                Spacer(minLength: 0)
+                                                if selected {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.system(size: 12.5))
+                                                        .foregroundColor(.white.opacity(0.92))
+                                                }
+                                            }
+                                            Text(navStyle.subtitle)
+                                                .font(ImprovingFont.caption(10.5))
+                                                .foregroundColor(selected ? .white.opacity(0.85) : BevelColors.textSecondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        .padding(11)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .fill(selected ? BevelColors.indigoEnd : BevelColors.cardSubtle)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .strokeBorder(selected ? BevelColors.indigoEnd : BevelColors.cardBorder, lineWidth: 0.8)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            Text("Ambas opciones viven en 1 solo nivel con burbuja Liquid Glass deslizante y arrastre continuo con el dedo.")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+
+                        Divider().background(BevelColors.divider)
+
+                        VStack(alignment: .leading, spacing: 8) {
                             Text("PESTAÑAS VISIBLES")
                                 .font(ImprovingFont.microLabel(10))
                                 .foregroundColor(BevelColors.textMuted)

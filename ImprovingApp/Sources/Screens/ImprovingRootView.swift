@@ -22,6 +22,7 @@ extension EnvironmentValues {
 final class BottomBarChromeState {
     var isCollapsed: Bool = false
     var quickMenuOpen: Bool = false
+    var tabSwitcherExpanded: Bool = false
 }
 
 /// Isolated reference-type router for the 4 persistent tab `NavigationStack`s.
@@ -82,6 +83,7 @@ final class RootTabRouter {
         if route == .askBevel && !store.isAIEnabled { return }
         if chrome.quickMenuOpen { chrome.quickMenuOpen = false }
         if chrome.isCollapsed { chrome.isCollapsed = false }
+        if chrome.tabSwitcherExpanded { chrome.tabSwitcherExpanded = false }
         if activePath.last != route {
             var next = activePath
             next.append(route)
@@ -185,6 +187,9 @@ struct ImprovingRootView: View {
                         }
                     }
                     .onVerticalScrollCollapse {
+                        if chrome.tabSwitcherExpanded {
+                            chrome.tabSwitcherExpanded = false
+                        }
                         if !chrome.quickMenuOpen && router.currentOverlay != .askBevel && !chrome.isCollapsed {
                             chrome.isCollapsed = true
                         }
@@ -330,6 +335,7 @@ struct ImprovingRootView: View {
         showLaunchSplash = false
         chrome.quickMenuOpen = false
         chrome.isCollapsed = false
+        chrome.tabSwitcherExpanded = false
         showQuickNoteSheet = false
         showQuickScaleSheet = false
         showQuickWorkoutSheet = false
@@ -402,6 +408,7 @@ private struct TabVisibilitySlot<Content: View>: View {
     let tab: MainTab
     var router: RootTabRouter
     @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isSelected = (router.selectedTab == tab)
@@ -412,6 +419,7 @@ private struct TabVisibilitySlot<Content: View>: View {
                 .allowsHitTesting(isSelected)
                 .zIndex(isSelected ? 1 : 0)
                 .environment(\.isTabActive, isSelected)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSelected)
         }
     }
 }
@@ -606,22 +614,40 @@ private struct FloatingPillBottomBarHost: View {
 
     var body: some View {
         let overlay = router.currentOverlay
-        Group {
+        ZStack(alignment: .bottom) {
+            if overlay == .none && chrome.tabSwitcherExpanded && store.bottomBarStyle == .morphingIsland {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            chrome.tabSwitcherExpanded = false
+                        }
+                    }
+            }
+
             if overlay == .none {
                 FloatingPillBottomBar(
                     selectedTab: router.selectedTab,
                     visibleTabs: store.visibleTabs,
+                    style: store.bottomBarStyle,
                     isQuickMenuOpen: chrome.quickMenuOpen,
                     isCollapsed: chrome.isCollapsed,
+                    isExpanded: chrome.tabSwitcherExpanded,
                     isAIEnabled: store.isAIEnabled,
                     onSelectTab: { tab in
                         router.selectTab(tab, chrome: chrome, store: store)
                     },
+                    onSetExpanded: { expanded in
+                        chrome.tabSwitcherExpanded = expanded
+                    },
                     onToggleQuickMenu: {
                         chrome.isCollapsed = false
+                        chrome.tabSwitcherExpanded = false
                         withAnimation { chrome.quickMenuOpen.toggle() }
                     },
                     onOpenAskBevel: {
+                        chrome.tabSwitcherExpanded = false
                         store.startNewCleanChat()
                         router.push(.askBevel, chrome: chrome, store: store)
                     },

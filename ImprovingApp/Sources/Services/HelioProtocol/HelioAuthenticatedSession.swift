@@ -1229,7 +1229,7 @@ final class HelioAuthenticatedSession {
             guard !pausedForFastRecharge, !stopped, isAuthenticated, !Task.isCancelled else { break }
             onSyncStateChanged?(true, "Descargando \(hType.label)…")
 
-            let isLongBaselineChannel: Bool = (hType == .skinTemperature || hType == .sleepResult || hType == .restingHr || hType == .restHrRealtime)
+            let isLongBaselineChannel: Bool = (hType == .skinTemperature || hType == .sleepResult || hType == .hrvRmssd || hType == .hrvSdnn || hType == .restingHr || hType == .restHrRealtime)
             let channelLookbackSec: Int64 = isLongBaselineChannel ? longBaselineLookbackSec : defaultLookbackSec
 
             var cursor: Int64 = {
@@ -1251,6 +1251,7 @@ final class HelioAuthenticatedSession {
             let maxChunks: Int = {
                 switch hType {
                 case .skinTemperature: return 2500
+                case .hrvRmssd, .hrvSdnn: return 512
                 case .stressAllDay, .activity: return 256
                 default: return 64
                 }

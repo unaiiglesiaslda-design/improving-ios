@@ -85,6 +85,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
     let rhrBpm: Double?
     let workoutsSummary: [SocialWorkoutPill]
     let wearableLabel: String?
+    var dailyNote: String?
+    var moodTag: String?
     let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -101,6 +103,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
         case rhrBpm = "rhr_bpm"
         case workoutsSummary = "workouts_summary"
         case wearableLabel = "wearable_label"
+        case dailyNote = "daily_note"
+        case moodTag = "mood_tag"
         case updatedAt = "updated_at"
     }
 
@@ -118,6 +122,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
         rhrBpm: Double? = nil,
         workoutsSummary: [SocialWorkoutPill] = [],
         wearableLabel: String? = nil,
+        dailyNote: String? = nil,
+        moodTag: String? = nil,
         updatedAt: String? = nil
     ) {
         self.userId = userId
@@ -133,6 +139,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
         self.rhrBpm = rhrBpm
         self.workoutsSummary = workoutsSummary
         self.wearableLabel = wearableLabel
+        self.dailyNote = dailyNote
+        self.moodTag = moodTag
         self.updatedAt = updatedAt
     }
 
@@ -153,6 +161,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
         try c.encode(rhrBpm, forKey: .rhrBpm)
         try c.encode(workoutsSummary, forKey: .workoutsSummary)
         try c.encode(wearableLabel, forKey: .wearableLabel)
+        try c.encode(dailyNote, forKey: .dailyNote)
+        try c.encode(moodTag, forKey: .moodTag)
         if let updatedAt {
             try c.encode(updatedAt, forKey: .updatedAt)
         }
@@ -173,6 +183,8 @@ struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
         rhrBpm = try c.decodeIfPresent(Double.self, forKey: .rhrBpm)
         workoutsSummary = (try? c.decodeIfPresent([SocialWorkoutPill].self, forKey: .workoutsSummary)) ?? []
         wearableLabel = try c.decodeIfPresent(String.self, forKey: .wearableLabel)
+        dailyNote = try c.decodeIfPresent(String.self, forKey: .dailyNote)
+        moodTag = try c.decodeIfPresent(String.self, forKey: .moodTag)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
     }
 }
@@ -254,6 +266,7 @@ struct SocialChallenge: Codable, Equatable, Identifiable, Sendable {
     let endDateIso: String
     var status: String
     let createdAt: String?
+    var scoringMode: String
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -264,6 +277,46 @@ struct SocialChallenge: Codable, Equatable, Identifiable, Sendable {
         case endDateIso = "end_date_iso"
         case status
         case createdAt = "created_at"
+        case scoringMode = "scoring_mode"
+    }
+
+    init(
+        id: String,
+        challengerId: String,
+        opponentId: String,
+        metric: String,
+        startDateIso: String,
+        endDateIso: String,
+        status: String,
+        createdAt: String? = nil,
+        scoringMode: String = "total"
+    ) {
+        self.id = id
+        self.challengerId = challengerId
+        self.opponentId = opponentId
+        self.metric = metric
+        self.startDateIso = startDateIso
+        self.endDateIso = endDateIso
+        self.status = status
+        self.createdAt = createdAt
+        self.scoringMode = scoringMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        challengerId = try c.decode(String.self, forKey: .challengerId)
+        opponentId = try c.decode(String.self, forKey: .opponentId)
+        metric = try c.decode(String.self, forKey: .metric)
+        startDateIso = try c.decode(String.self, forKey: .startDateIso)
+        endDateIso = try c.decode(String.self, forKey: .endDateIso)
+        status = try c.decode(String.self, forKey: .status)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        scoringMode = (try? c.decodeIfPresent(String.self, forKey: .scoringMode)) ?? "total"
+    }
+
+    var resolvedScoringMode: SocialChallengeScoringMode {
+        SocialChallengeScoringMode(rawValue: scoringMode) ?? .total
     }
 }
 
@@ -347,6 +400,10 @@ struct SocialChallengeProgress: Equatable, Sendable {
     let daysTotal: Int
     let myWinning: Bool
     let isTied: Bool
+    var scoringMode: SocialChallengeScoringMode = .total
+    var myDaysWon: Int = 0
+    var opponentDaysWon: Int = 0
+    var dailyBreakdown: [SocialChallengeDayOutcome] = []
 }
 
 struct PendingFriendRequestItem: Equatable, Identifiable, Sendable {
@@ -406,7 +463,7 @@ final class ImprovingFriendsService {
     private static let pendingEmailDefaultsKey = "improving_friends_pending_email_v1"
     private static let pendingNameDefaultsKey = "improving_friends_pending_name_v1"
 
-    static let allowedReactionEmojis: [String] = ["🔥", "👑", "💪", "😴", "⚡", "👏"]
+    static let allowedReactionEmojis: [String] = ["🔥", "💪", "👑", "⚡", "🫶", "😴", "👏"]
     static let avatarEmojiOptions: [String] = ["🏃", "🏋️", "⚽️", "🚴", "🏊", "🥊", "🧘", "⚡️", "🦁", "🐺", "🦅", "🔥"]
     static let avatarColorOptions: [String] = ["10B981", "3B82F6", "8B5CF6", "F59E0B", "EC4899", "06B6D4", "EF4444", "6366F1"]
 
@@ -425,6 +482,7 @@ final class ImprovingFriendsService {
     var friendships: [SocialFriendship] = []
     var circles: [SocialCircle] = []
     var circleMembers: [SocialCircleMember] = []
+    var circleGoals: [SocialCircleGoal] = []
     var snapshotsByUser: [String: [String: SocialDailySnapshot]] = [:] // userId -> dateIso -> snapshot
     var reactionsToday: [SocialReaction] = []
     var challenges: [SocialChallenge] = []
@@ -703,6 +761,7 @@ final class ImprovingFriendsService {
         let endDate = AppFormatters.parseIsoDay(challenge.endDateIso, calendar: calendar) ?? startDate
         let todayDate = AppFormatters.parseIsoDay(todayIso, calendar: calendar) ?? Date()
         let metric = SocialRankingMetric(rawValue: challenge.metric) ?? .strain
+        let mode = challenge.resolvedScoringMode
         let opponentId = (challenge.challengerId == myUserId) ? challenge.opponentId : challenge.challengerId
 
         var dates: [String] = []
@@ -717,29 +776,87 @@ final class ImprovingFriendsService {
         }
         let elapsed = max(1, min(dates.count, (calendar.dateComponents([.day], from: startDate, to: todayDate).day ?? 0) + 1))
 
-        func sumFor(_ uid: String) -> Double {
-            let map = snapshotsByUser[uid] ?? [:]
-            return dates.reduce(0.0) { acc, iso in
-                guard let snap = map[iso] else { return acc }
-                let v: Double = switch metric {
-                case .strain: Double(snap.strainPct ?? 0)
-                case .recovery: Double(snap.recoveryPct ?? 0)
-                case .sleep: Double(snap.sleepPct ?? 0)
-                case .steps: Double(snap.steps ?? 0)
-                }
-                return acc + v
+        let myMap = snapshotsByUser[myUserId] ?? [:]
+        let oppMap = snapshotsByUser[opponentId] ?? [:]
+        let weekdayLetters = ["D", "L", "M", "X", "J", "V", "S"]
+
+        func metricValue(in map: [String: SocialDailySnapshot], iso: String) -> Double? {
+            guard let snap = map[iso] else { return nil }
+            switch metric {
+            case .strain: return snap.strainPct.map(Double.init)
+            case .recovery: return snap.recoveryPct.map(Double.init)
+            case .sleep: return snap.sleepPct.map(Double.init)
+            case .steps: return snap.steps.map(Double.init)
             }
         }
 
-        let mySum = sumFor(myUserId)
-        let oppSum = sumFor(opponentId)
+        var mySum = 0.0
+        var oppSum = 0.0
+        var myCount = 0
+        var oppCount = 0
+        var myDaysWon = 0
+        var oppDaysWon = 0
+        var breakdown: [SocialChallengeDayOutcome] = []
+        breakdown.reserveCapacity(dates.count)
+
+        for iso in dates {
+            let dt = AppFormatters.parseIsoDay(iso, calendar: calendar) ?? todayDate
+            let wdIdx = max(0, min(6, calendar.component(.weekday, from: dt) - 1))
+            let letter = weekdayLetters[wdIdx]
+            let isFuture = (iso > todayIso)
+            if isFuture {
+                breakdown.append(SocialChallengeDayOutcome(dateIso: iso, weekdayInitial: letter, myValue: nil, opponentValue: nil, winner: .future))
+                continue
+            }
+            let mv = metricValue(in: myMap, iso: iso)
+            let ov = metricValue(in: oppMap, iso: iso)
+            if let mv { mySum += mv; myCount += 1 }
+            if let ov { oppSum += ov; oppCount += 1 }
+
+            let winner: SocialChallengeDayWinner
+            if mv == nil && ov == nil {
+                winner = .noData
+            } else {
+                let a = mv ?? 0
+                let b = ov ?? 0
+                if abs(a - b) < 0.01 {
+                    winner = .tie
+                } else if a > b {
+                    winner = .me
+                    myDaysWon += 1
+                } else {
+                    winner = .opponent
+                    oppDaysWon += 1
+                }
+            }
+            breakdown.append(SocialChallengeDayOutcome(dateIso: iso, weekdayInitial: letter, myValue: mv, opponentValue: ov, winner: winner))
+        }
+
+        let myScore: Double
+        let oppScore: Double
+        switch mode {
+        case .total:
+            myScore = mySum
+            oppScore = oppSum
+        case .average:
+            myScore = myCount > 0 ? (mySum / Double(myCount)) : 0
+            oppScore = oppCount > 0 ? (oppSum / Double(oppCount)) : 0
+        case .consistency:
+            myScore = Double(myDaysWon)
+            oppScore = Double(oppDaysWon)
+        }
+
         return SocialChallengeProgress(
-            myTotal: mySum,
-            opponentTotal: oppSum,
+            myTotal: myScore,
+            opponentTotal: oppScore,
             daysElapsed: elapsed,
             daysTotal: max(dates.count, 1),
-            myWinning: mySum > oppSum,
-            isTied: abs(mySum - oppSum) < 0.01
+            myWinning: myScore > oppScore,
+            isTied: abs(myScore - oppScore) < 0.01,
+            scoringMode: mode,
+            myDaysWon: myDaysWon,
+            opponentDaysWon: oppDaysWon,
+            dailyBreakdown: breakdown
         )
     }
 
@@ -1588,6 +1705,7 @@ final class ImprovingFriendsService {
         friendships = []
         circles = []
         circleMembers = []
+        circleGoals = []
         snapshotsByUser = [:]
         reactionsToday = []
         challenges = []
@@ -1762,6 +1880,7 @@ final class ImprovingFriendsService {
                 profile: prof,
                 wearableLabel: wearableLbl
             ) {
+                let existingMoment = snapshotsByUser[uid]?[iso]
                 snap = SocialDailySnapshot(
                     userId: snap.userId,
                     dateIso: snap.dateIso,
@@ -1776,6 +1895,8 @@ final class ImprovingFriendsService {
                     rhrBpm: snap.rhrBpm,
                     workoutsSummary: snap.workoutsSummary,
                     wearableLabel: snap.wearableLabel,
+                    dailyNote: existingMoment?.dailyNote,
+                    moodTag: existingMoment?.moodTag,
                     updatedAt: nowIso
                 )
                 payloads.append(snap)
@@ -1834,12 +1955,13 @@ final class ImprovingFriendsService {
             async let friendsData = authedRequest(path: "/rest/v1/friendships?select=*&order=created_at.desc", method: "GET")
             async let circlesData = authedRequest(path: "/rest/v1/social_circles?select=*&order=created_at.asc", method: "GET")
             async let membersData = authedRequest(path: "/rest/v1/social_circle_members?select=*", method: "GET")
+            async let goalsData = authedRequest(path: "/rest/v1/social_circle_goals?select=*&order=end_date_iso.desc", method: "GET")
             async let snapsData = authedRequest(path: "/rest/v1/social_daily_snapshots?date_iso=gte.\(since30)&select=*", method: "GET")
             async let reactsData = authedRequest(path: "/rest/v1/social_reactions?date_iso=gte.\(since2)&select=*", method: "GET")
             async let challData = authedRequest(path: "/rest/v1/social_challenges?select=*&order=created_at.desc", method: "GET")
 
-            let (pD, fD, cD, mD, sD, rD, chD) = try await (
-                profilesData, friendsData, circlesData, membersData, snapsData, reactsData, challData
+            let (pD, fD, cD, mD, gD, sD, rD, chD) = try await (
+                profilesData, friendsData, circlesData, membersData, goalsData, snapsData, reactsData, challData
             )
 
             let dec = JSONDecoder()
@@ -1847,6 +1969,7 @@ final class ImprovingFriendsService {
             let frs = try dec.decode([SocialFriendship].self, from: fD)
             let circs = try dec.decode([SocialCircle].self, from: cD)
             let mems = try dec.decode([SocialCircleMember].self, from: mD)
+            let goals = (try? dec.decode([SocialCircleGoal].self, from: gD)) ?? []
             let snaps = try dec.decode([SocialDailySnapshot].self, from: sD)
             let reacts = try dec.decode([SocialReaction].self, from: rD)
             let challs = try dec.decode([SocialChallenge].self, from: chD)
@@ -1859,6 +1982,7 @@ final class ImprovingFriendsService {
             friendships = frs
             circles = circs
             circleMembers = mems
+            circleGoals = goals
             reactionsToday = reacts
             challenges = challs
 
@@ -2057,7 +2181,12 @@ final class ImprovingFriendsService {
         }
     }
 
-    func createChallenge(opponentId: String, metric: SocialRankingMetric, store: ImprovingStore) async -> Bool {
+    func createChallenge(
+        opponentId: String,
+        metric: SocialRankingMetric,
+        scoringMode: SocialChallengeScoringMode = .total,
+        store: ImprovingStore
+    ) async -> Bool {
         guard let me = currentUserId, me != opponentId else { return false }
         isLoading = true
         errorMessage = nil
@@ -2071,17 +2200,141 @@ final class ImprovingFriendsService {
                 "challenger_id": me,
                 "opponent_id": opponentId,
                 "metric": metric.rawValue,
+                "scoring_mode": scoringMode.rawValue,
                 "start_date_iso": startIso,
                 "end_date_iso": endIso,
                 "status": "pending"
             ]
             _ = try await authedRequest(path: "/rest/v1/social_challenges", method: "POST", jsonBody: body)
-            statusBanner = "Reto de 7 días enviado."
+            statusBanner = "Reto de 7 días (\(scoringMode.shortBadge)) enviado."
             await refreshAll(store: store)
             return true
         } catch {
             errorMessage = error.localizedDescription
             return false
+        }
+    }
+
+    /// Saves or clears today's short Moment note (<= 90 chars) and mood tag on the user's daily snapshot.
+    func saveDailyMoment(
+        dateIso: String,
+        note: String,
+        moodTag: SocialMoodTag?,
+        store: ImprovingStore
+    ) async -> Bool {
+        guard let uid = currentUserId else { return false }
+        let trimmed = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(90))
+        let cleanNote: String? = trimmed.isEmpty ? nil : trimmed
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        let existing = snapshotsByUser[uid]?[dateIso]
+        let nowIso = AppFormatters.iso8601UTCString(from: Date())
+        let baseSnap: SocialDailySnapshot
+        if var cur = existing {
+            cur.dailyNote = cleanNote
+            cur.moodTag = moodTag?.rawValue
+            baseSnap = SocialDailySnapshot(
+                userId: uid,
+                dateIso: dateIso,
+                recoveryPct: cur.recoveryPct,
+                sleepPct: cur.sleepPct,
+                sleepMinutes: cur.sleepMinutes,
+                strainPct: cur.strainPct,
+                strain21: cur.strain21,
+                energyPct: cur.energyPct,
+                steps: cur.steps,
+                hrvMs: cur.hrvMs,
+                rhrBpm: cur.rhrBpm,
+                workoutsSummary: cur.workoutsSummary,
+                wearableLabel: cur.wearableLabel ?? activeWearableBadge(from: store),
+                dailyNote: cleanNote,
+                moodTag: moodTag?.rawValue,
+                updatedAt: nowIso
+            )
+        } else {
+            baseSnap = SocialDailySnapshot(
+                userId: uid,
+                dateIso: dateIso,
+                wearableLabel: activeWearableBadge(from: store),
+                dailyNote: cleanNote,
+                moodTag: moodTag?.rawValue,
+                updatedAt: nowIso
+            )
+        }
+
+        do {
+            let encoded = try JSONEncoder().encode([baseSnap])
+            _ = try await authedRawBodyRequest(
+                path: "/rest/v1/social_daily_snapshots?on_conflict=user_id,date_iso",
+                method: "POST",
+                bodyData: encoded,
+                extraHeaders: ["Prefer": "resolution=merge-duplicates,return=minimal"]
+            )
+            var myMap = snapshotsByUser[uid] ?? [:]
+            myMap[dateIso] = baseSnap
+            snapshotsByUser[uid] = myMap
+            statusBanner = (cleanNote == nil && moodTag == nil) ? "Momento del día borrado." : "Momento del día publicado."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Creates a shared cooperative goal inside a circle (e.g., 600 active minutes together in 7 days).
+    func createCircleGoal(
+        circleId: String,
+        title: String,
+        metric: SocialCircleGoalMetric,
+        targetValue: Double,
+        durationDays: Int = 7,
+        store: ImprovingStore
+    ) async -> Bool {
+        guard let uid = currentUserId else { return false }
+        let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+        guard !cleanTitle.isEmpty, targetValue > 0 else {
+            errorMessage = "Indica un título y objetivo válido para el reto grupal."
+            return false
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let clampedDays = max(3, min(durationDays, 30))
+        let startIso = store.isoFormatter.string(from: today)
+        let endIso = cal.date(byAdding: .day, value: clampedDays - 1, to: today).map { store.isoFormatter.string(from: $0) } ?? startIso
+        do {
+            let body: [String: Any] = [
+                "circle_id": circleId,
+                "created_by": uid,
+                "title": cleanTitle,
+                "metric": metric.rawValue,
+                "target_value": targetValue,
+                "start_date_iso": startIso,
+                "end_date_iso": endIso
+            ]
+            _ = try await authedRequest(path: "/rest/v1/social_circle_goals", method: "POST", jsonBody: body)
+            statusBanner = "Reto cooperativo «\(cleanTitle)» activado."
+            await refreshAll(store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteCircleGoal(goalId: String, store: ImprovingStore) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(path: "/rest/v1/social_circle_goals?id=eq.\(goalId)", method: "DELETE")
+            await refreshAll(store: store)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

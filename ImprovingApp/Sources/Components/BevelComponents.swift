@@ -914,30 +914,65 @@ struct BevelTrendLightCard: View {
     }
 }
 
-// MARK: - Apple Liquid Glass Floating Island Bottom Bar (Dark Smoked Crystal & Light Frosted Crystal)
+// MARK: - Apple Liquid Glass Single-Level Floating Dock (Morphing Island + Direct 5-Tab Mode)
+
+/// Responsive press-down button style (`0.95` instant tactile response on touch-down, zero wait).
+private struct LiquidDockPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(.easeOut(duration: 0.11), value: configuration.isPressed)
+    }
+}
 
 struct FloatingPillBottomBar: View {
     let selectedTab: MainTab
     let visibleTabs: Set<MainTab>
+    var style: BottomBarNavigationStyle = .morphingIsland
     let isQuickMenuOpen: Bool
     let isCollapsed: Bool
+    var isExpanded: Bool = false
     var isAIEnabled: Bool = true
     let onSelectTab: (MainTab) -> Void
+    let onSetExpanded: (Bool) -> Void
     let onToggleQuickMenu: () -> Void
     let onOpenAskBevel: () -> Void
     let onExpand: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isTabSwitcherOpen: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var dockNamespace
+
+    @State private var scrubbedTab: MainTab? = nil
+    @State private var isScrubbing: Bool = false
+    @State private var bounceToken: Int = 0
+    @State private var delayedCollapseTask: Task<Void, Never>? = nil
 
     private var orderedVisibleTabs: [MainTab] {
         [MainTab.hoy, .diario, .fitness, .biologia, .amigos].filter { visibleTabs.contains($0) }
     }
 
+    private var highlightedTab: MainTab {
+        scrubbedTab ?? selectedTab
+    }
+
     private var isDark: Bool { colorScheme == .dark }
 
+    private var morphSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.15)
+            : .spring(response: 0.36, dampingFraction: 0.82)
+    }
+
+    private var bubbleSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .interactiveSpring(response: 0.28, dampingFraction: 0.78)
+    }
+
     private var islandTintOverlay: Color {
-        isDark ? Color(hex: 0x0B1017, alpha: 0.48) : Color(hex: 0xE6E3DC, alpha: 0.72)
+        isDark ? Color(hex: 0x0B1017, alpha: 0.50) : Color(hex: 0xE6E3DC, alpha: 0.74)
     }
 
     private var islandRimGradient: LinearGradient {
@@ -966,8 +1001,8 @@ struct FloatingPillBottomBar: View {
     private var activeTabPillFill: LinearGradient {
         LinearGradient(
             colors: isDark
-                ? [Color.white.opacity(0.20), Color.white.opacity(0.09)]
-                : [Color(hex: 0xF3F0EA, alpha: 0.90), Color(hex: 0xE1DDD5, alpha: 0.80)],
+                ? [Color.white.opacity(0.22), Color.white.opacity(0.10)]
+                : [Color(hex: 0xF5F2EC, alpha: 0.94), Color(hex: 0xE2DED5, alpha: 0.84)],
             startPoint: .top,
             endPoint: .bottom
         )
@@ -978,67 +1013,139 @@ struct FloatingPillBottomBar: View {
     }
 
     private var secondaryInk: Color {
-        isDark ? Color(hex: 0xD6DEE7) : Color(hex: 0x3E3C36)
+        isDark ? Color(hex: 0xC8D2DE) : Color(hex: 0x45433D)
+    }
+
+    /// Single-layer analytical shadow capsule shell (zero GPU offscreen compositing!).
+    private var glassCapsuleBackground: some View {
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.14), radius: 22, x: 0, y: 8)
+            Capsule(style: .continuous)
+                .fill(islandTintOverlay)
+            Capsule(style: .continuous)
+                .fill(islandTopSheen)
+        }
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(islandRimGradient, lineWidth: 1.0)
+        )
+    }
+
+    private var activeGlassBubble: some View {
+        Capsule(style: .continuous)
+            .fill(activeTabPillFill)
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.24 : 0.90), lineWidth: 0.85)
+            )
+            .scaleEffect(x: isScrubbing ? 1.07 : 1.0, y: isScrubbing ? 0.96 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: isScrubbing)
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            if isTabSwitcherOpen && !isQuickMenuOpen {
-                tabSwitcherTray
-                    .transition(
-                        .asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94, anchor: .bottom)),
-                            removal: .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom))
-                        )
-                    )
+        Group {
+            switch style {
+            case .morphingIsland:
+                morphingSingleLevelRow
+            case .directTabs:
+                directSingleLevelRow
             }
+        }
+        .frame(height: 54)
+        .padding(.bottom, 10)
+        .animation(morphSpring, value: isExpanded)
+        .animation(morphSpring, value: style)
+        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isQuickMenuOpen)
+        .onChange(of: isCollapsed) { _, collapsed in
+            if collapsed && isExpanded {
+                delayedCollapseTask?.cancel()
+                withAnimation(morphSpring) {
+                    onSetExpanded(false)
+                }
+            }
+        }
+        .onChange(of: isQuickMenuOpen) { _, open in
+            if open && isExpanded {
+                delayedCollapseTask?.cancel()
+                withAnimation(morphSpring) {
+                    onSetExpanded(false)
+                }
+            }
+        }
+        .onDisappear {
+            delayedCollapseTask?.cancel()
+        }
+    }
 
-            HStack(spacing: 10) {
-                // Primary Translucent Liquid Glass Nav Dock (`Inicio` + `IA` with 3D CORE mascot)
-                HStack(spacing: 8) {
+    // MARK: - Option 1 (Default): Single-Level Horizontal Morphing Liquid Glass Island
+
+    private var morphingSingleLevelRow: some View {
+        HStack(spacing: 10) {
+            if isExpanded && !isQuickMenuOpen && orderedVisibleTabs.count > 1 {
+                // Expanded state: the SAME capsule widens smoothly horizontally on the SAME single level!
+                scrubbableTabsStrip(compactForDirect: false) { chosen in
+                    commitMorphingTabSelection(chosen)
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 5)
+                .frame(height: 54)
+                .background(
+                    glassCapsuleBackground
+                        .matchedGeometryEffect(id: "dockGlassShell", in: dockNamespace)
+                )
+                .padding(.horizontal, 14)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.97)),
+                    removal: .opacity.combined(with: .scale(scale: 0.97))
+                ))
+            } else {
+                // Compact state: [ (🏠 Inicio ⌄) | (CORE IA) ]   (+)
+                HStack(spacing: 6) {
                     Button {
                         AppHaptics.selection()
                         if isQuickMenuOpen {
                             onToggleQuickMenu()
                         }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            if orderedVisibleTabs.count > 1 {
-                                isTabSwitcherOpen.toggle()
-                            } else {
-                                onSelectTab(selectedTab)
+                        if orderedVisibleTabs.count > 1 {
+                            delayedCollapseTask?.cancel()
+                            withAnimation(morphSpring) {
+                                onSetExpanded(true)
                             }
+                        } else {
+                            bounceToken &+= 1
+                            onSelectTab(selectedTab)
                         }
                     } label: {
-                        HStack(spacing: 7) {
+                        HStack(spacing: 6.5) {
                             Image(systemName: selectedTab.systemIcon)
                                 .font(.system(size: 14, weight: .semibold))
+                                .symbolEffect(.bounce.up.byLayer, value: bounceToken)
                             Text(selectedTab.label)
                                 .font(ImprovingFont.cardTitle(14))
                                 .lineLimit(1)
+                            if orderedVisibleTabs.count > 1 {
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(secondaryInk.opacity(0.75))
+                                    .padding(.leading, 1)
+                            }
                         }
                         .foregroundColor(islandInk)
-                        .padding(.horizontal, 16)
-                        .frame(height: 40)
+                        .padding(.horizontal, 15)
+                        .frame(height: 42)
                         .background(
-                            Capsule(style: .continuous)
-                                .fill(activeTabPillFill)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(isDark ? 0.22 : 0.88), lineWidth: 0.8)
+                            activeGlassBubble
+                                .matchedGeometryEffect(id: "activeTabBubble", in: dockNamespace)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidDockPressStyle())
                     .accessibilityLabel("Cambiar pestaña, actual \(selectedTab.label)")
 
                     if isAIEnabled {
                         Button {
                             AppHaptics.lightImpact()
-                            if isTabSwitcherOpen {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                                    isTabSwitcherOpen = false
-                                }
-                            }
                             onOpenAskBevel()
                         } label: {
                             HStack(spacing: 6) {
@@ -1047,165 +1154,223 @@ struct FloatingPillBottomBar: View {
                                     .font(ImprovingFont.cardTitle(14))
                             }
                             .foregroundColor(secondaryInk)
-                            .padding(.leading, 4)
-                            .padding(.trailing, 12)
-                            .frame(height: 40)
+                            .padding(.leading, 5)
+                            .padding(.trailing, 13)
+                            .frame(height: 42)
                             .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidDockPressStyle())
                         .accessibilityLabel("Abrir Coach IA")
                     }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 6)
+                .frame(height: 54)
                 .background(
-                    ZStack {
-                        Capsule(style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.14), radius: 22, x: 0, y: 8)
-                        Capsule(style: .continuous)
-                            .fill(islandTintOverlay)
-                        Capsule(style: .continuous)
-                            .fill(islandTopSheen)
-                    }
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(islandRimGradient, lineWidth: 1.0)
+                    glassCapsuleBackground
+                        .matchedGeometryEffect(id: "dockGlassShell", in: dockNamespace)
                 )
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 28)
-                        .onEnded { value in
-                            guard abs(value.translation.width) > abs(value.translation.height) * 1.3 else { return }
-                            let tabs = orderedVisibleTabs
-                            guard tabs.count > 1, let curIdx = tabs.firstIndex(of: selectedTab) else { return }
-                            let nextIdx = value.translation.width < 0
-                                ? (curIdx + 1) % tabs.count
-                                : (curIdx - 1 + tabs.count) % tabs.count
-                            AppHaptics.selection()
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                isTabSwitcherOpen = false
+                    DragGesture(minimumDistance: 18)
+                        .onChanged { value in
+                            guard orderedVisibleTabs.count > 1,
+                                  abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
+                            if !isExpanded {
+                                AppHaptics.selection()
+                                withAnimation(morphSpring) {
+                                    onSetExpanded(true)
+                                }
                             }
-                            onSelectTab(tabs[nextIdx])
                         }
                 )
 
-                // Detached Crystalline Liquid Glass Quick-Add Orb (+) — exact match to concept image!
-                Button {
-                    AppHaptics.lightImpact()
-                    if isTabSwitcherOpen {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            isTabSwitcherOpen = false
-                        }
-                    }
-                    onToggleQuickMenu()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundColor(islandInk)
-                        .rotationEffect(.degrees(isQuickMenuOpen ? 45 : 0))
-                        .frame(width: 52, height: 52)
-                        .background(
-                            ZStack {
-                                Circle()
-                                    .fill(.ultraThinMaterial)
-                                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 18, x: 0, y: 7)
-                                Circle().fill(isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xECE9E2, alpha: 0.76))
-                                Circle()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [isDark ? Color.white.opacity(0.24) : Color(hex: 0xFAF8F4, alpha: 0.58), Color.clear],
-                                            startPoint: .top,
-                                            endPoint: .center
-                                        )
-                                    )
-                            }
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(islandRimGradient, lineWidth: 1.0)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isQuickMenuOpen ? "Cerrar acciones rápidas" : "Acciones rápidas")
-            }
-        }
-        .padding(.bottom, 10)
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isTabSwitcherOpen)
-        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isQuickMenuOpen)
-        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: selectedTab)
-        .onChange(of: isCollapsed) { _, collapsed in
-            if collapsed && isTabSwitcherOpen {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                    isTabSwitcherOpen = false
-                }
-            }
-        }
-        .onChange(of: isQuickMenuOpen) { _, open in
-            if open && isTabSwitcherOpen {
-                isTabSwitcherOpen = false
+                quickAddOrb(diameter: 54, iconSize: 19)
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
             }
         }
     }
 
-    private var tabSwitcherTray: some View {
-        HStack(spacing: 4) {
-            ForEach(orderedVisibleTabs) { tab in
-                let active = (selectedTab == tab)
+    // MARK: - Option 2 (Configurable in Settings): Always-Visible Single-Level Direct 5-Tab Bar
+
+    private var directSingleLevelRow: some View {
+        let orbSize: CGFloat = isAIEnabled ? 46 : 52
+        return HStack(spacing: 7) {
+            scrubbableTabsStrip(compactForDirect: true) { chosen in
+                commitDirectTabSelection(chosen)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+            .frame(height: 54)
+            .background(
+                glassCapsuleBackground
+                    .matchedGeometryEffect(id: "dockGlassShell", in: dockNamespace)
+            )
+
+            if isAIEnabled {
                 Button {
-                    if !active { AppHaptics.selection() }
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                        isTabSwitcherOpen = false
-                    }
-                    onSelectTab(tab)
+                    AppHaptics.lightImpact()
+                    onOpenAskBevel()
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.systemIcon)
-                            .font(.system(size: 14.5, weight: active ? .bold : .medium))
-                        Text(tab.label)
-                            .font(ImprovingFont.caption(10))
-                            .fontWeight(active ? .bold : .medium)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .foregroundColor(active ? islandInk : AiRedesignPalette.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 8)
-                    .background(
-                        Group {
-                            if active {
-                                Capsule(style: .continuous)
-                                    .fill(activeTabPillFill)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(isDark ? 0.20 : 0.85), lineWidth: 0.75)
-                                    )
-                            } else {
-                                Color.clear
+                    CoreMascotMiniBadge(size: 25)
+                        .frame(width: orbSize, height: orbSize)
+                        .background(orbGlassBackground(isAccentTint: false))
+                }
+                .buttonStyle(LiquidDockPressStyle())
+                .accessibilityLabel("Abrir Coach IA")
+            }
+
+            quickAddOrb(diameter: orbSize, iconSize: 17.5)
+        }
+        .padding(.horizontal, 10)
+    }
+
+    // MARK: - Shared 1:1 Scrubbable Tab Strip with Gliding Liquid Glass Bubble
+
+    private func scrubbableTabsStrip(
+        compactForDirect: Bool,
+        onCommit: @escaping (MainTab) -> Void
+    ) -> some View {
+        let tabs = orderedVisibleTabs
+        let activeTarget = highlightedTab
+        return GeometryReader { geo in
+            let totalWidth = max(geo.size.width, 1)
+            HStack(spacing: compactForDirect ? 1 : 3) {
+                ForEach(tabs) { tab in
+                    let isActive = (activeTarget == tab)
+                    Button {
+                        onCommit(tab)
+                    } label: {
+                        VStack(spacing: compactForDirect ? 2 : 2.5) {
+                            Image(systemName: tab.systemIcon)
+                                .font(.system(size: compactForDirect ? 14 : 15, weight: isActive ? .bold : .medium))
+                                .symbolEffect(.bounce.up.byLayer, value: isActive ? bounceToken : 0)
+                            Text(tab.label)
+                                .font(.system(size: compactForDirect ? 9.0 : 10.0, weight: isActive ? .bold : .medium, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                        }
+                        .foregroundColor(isActive ? islandInk : secondaryInk.opacity(0.84))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Capsule())
+                        .background {
+                            if isActive {
+                                activeGlassBubble
+                                    .matchedGeometryEffect(id: "activeTabBubble", in: dockNamespace)
                             }
                         }
-                    )
+                    }
+                    .buttonStyle(LiquidDockPressStyle())
+                    .accessibilityLabel(tab.label)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { val in
+                        guard !tabs.isEmpty else { return }
+                        let clampedX = min(max(val.location.x, 0), totalWidth - 0.01)
+                        let idx = min(max(Int((clampedX / totalWidth) * CGFloat(tabs.count)), 0), tabs.count - 1)
+                        let candidate = tabs[idx]
+                        if !isScrubbing {
+                            isScrubbing = true
+                        }
+                        if scrubbedTab != candidate {
+                            AppHaptics.selection()
+                            withAnimation(bubbleSpring) {
+                                scrubbedTab = candidate
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        let finalTab = scrubbedTab
+                        isScrubbing = false
+                        scrubbedTab = nil
+                        if let finalTab {
+                            onCommit(finalTab)
+                        }
+                    }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func commitMorphingTabSelection(_ tab: MainTab) {
+        delayedCollapseTask?.cancel()
+        let changed = (tab != selectedTab)
+        if changed {
+            AppHaptics.selection()
+        }
+        bounceToken &+= 1
+        withAnimation(bubbleSpring) {
+            onSelectTab(tab)
+        }
+        // Let the user watch the liquid bubble glide home (~120 ms) before smoothly folding along X
+        delayedCollapseTask = Task { @MainActor in
+            if changed && !reduceMotion {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(morphSpring) {
+                onSetExpanded(false)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .background(
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
-                Capsule(style: .continuous).fill(islandTintOverlay)
-                Capsule(style: .continuous).fill(islandTopSheen)
+    }
+
+    private func commitDirectTabSelection(_ tab: MainTab) {
+        if tab != selectedTab {
+            AppHaptics.selection()
+        }
+        bounceToken &+= 1
+        withAnimation(bubbleSpring) {
+            onSelectTab(tab)
+        }
+    }
+
+    private func quickAddOrb(diameter: CGFloat, iconSize: CGFloat) -> some View {
+        Button {
+            AppHaptics.lightImpact()
+            if isExpanded {
+                withAnimation(morphSpring) {
+                    onSetExpanded(false)
+                }
             }
-        )
+            onToggleQuickMenu()
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: iconSize, weight: .medium))
+                .foregroundColor(islandInk)
+                .rotationEffect(.degrees(isQuickMenuOpen ? 45 : 0))
+                .frame(width: diameter, height: diameter)
+                .background(orbGlassBackground(isAccentTint: isQuickMenuOpen))
+        }
+        .buttonStyle(LiquidDockPressStyle())
+        .accessibilityLabel(isQuickMenuOpen ? "Cerrar acciones rápidas" : "Acciones rápidas")
+    }
+
+    private func orbGlassBackground(isAccentTint: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
+                .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 18, x: 0, y: 7)
+            Circle().fill(
+                isAccentTint
+                    ? AiRedesignPalette.primaryAccent.opacity(isDark ? 0.28 : 0.20)
+                    : (isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xECE9E2, alpha: 0.76))
+            )
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [isDark ? Color.white.opacity(0.24) : Color(hex: 0xFAF8F4, alpha: 0.58), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+        }
         .overlay(
-            Capsule(style: .continuous)
+            Circle()
                 .strokeBorder(islandRimGradient, lineWidth: 1.0)
         )
-        .padding(.horizontal, 16)
     }
 }
 

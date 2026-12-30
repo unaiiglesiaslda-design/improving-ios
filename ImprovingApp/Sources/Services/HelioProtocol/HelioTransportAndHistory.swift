@@ -1487,6 +1487,65 @@ enum HelioHistoryDayAggregator {
         return (((meanT * 100.0).rounded() / 100.0), cleaned.count)
     }
 
+    /// Aggregates Amazfit Helio Strap overnight HRV (Type 73 RMSSD / Type 78 SDNN) strictly inside `[sleepStart, sleepEnd]`
+    /// to match Zepp & OpenStrap (`FINDINGS.md` F3) 1:1:
+    /// - Keeps samples strictly inside the sleep span (NEVER pulls -15m pre-bed or +30m post-wake upright awake readings!).
+    /// - Rejects `offWristEpochs` and excludes `.awake` sleep stages whenever `>= 10` asleep readings exist.
+    /// - Uses MAD-outlier-protected arithmetic mean (`WhoopPhysiologyEngine.aggregateEntireSleepHrv`) rather than geometric mean,
+    ///   eliminating the systematic -7% to -14% Jensen downward shift vs Zepp's official nocturnal RMSSD!
+    static func computeNocturnalHelioHrv(
+        allRmssd: [HelioHrvRmssdRecord],
+        allSdnn: [HelioHrvSdnnRecord],
+        sleepStart: Int64,
+        sleepEnd: Int64,
+        stages: [SleepStageBlock],
+        offWristEpochs: Set<Int64>,
+        minuteOfDayFor: (Int64) -> Int
+    ) -> (hrvMs: Double, points: [TimedBiometricPoint], isRmssd: Bool)? {
+        guard sleepEnd > sleepStart else { return nil }
+        let awakeSpans: [ClosedRange<Int64>] = stages
+            .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+            .map { $0.startEpochSec...$0.endEpochSec }
+
+        func slicePoints(prePad: Int64, postPad: Int64) -> (pts: [TimedBiometricPoint], isRmssd: Bool) {
+            let lo = sleepStart - prePad
+            let hi = sleepEnd + postPad
+            let rmssd: [TimedBiometricPoint] = allRmssd.compactMap { h in
+                guard h.timestamp >= lo, h.timestamp <= hi, !offWristEpochs.contains(h.timestamp) else { return nil }
+                return TimedBiometricPoint(
+                    minuteOfDay: minuteOfDayFor(h.timestamp),
+                    value: Double(h.rmssdMs),
+                    epochSec: h.timestamp
+                )
+            }
+            if !rmssd.isEmpty { return (rmssd, true) }
+            let sdnn: [TimedBiometricPoint] = allSdnn.compactMap { h in
+                guard h.timestamp >= lo, h.timestamp <= hi, !offWristEpochs.contains(h.timestamp) else { return nil }
+                return TimedBiometricPoint(
+                    minuteOfDay: minuteOfDayFor(h.timestamp),
+                    value: (h.sdnnMs * 10.0).rounded() / 10.0,
+                    epochSec: h.timestamp
+                )
+            }
+            return (sdnn, false)
+        }
+
+        // Strict sleep-window slice first; tight ±5 min fallback ONLY if zero readings landed inside `[sleepStart, sleepEnd]`
+        let strict = slicePoints(prePad: 0, postPad: 0)
+        let chosen = !strict.pts.isEmpty ? strict : slicePoints(prePad: 300, postPad: 300)
+        guard !chosen.pts.isEmpty else { return nil }
+
+        let asleepOnly: [TimedBiometricPoint] = awakeSpans.isEmpty
+            ? chosen.pts
+            : chosen.pts.filter { pt in
+                guard let ep = pt.epochSec else { return true }
+                return !awakeSpans.contains { $0.contains(ep) }
+            }
+        let poolForMean = asleepOnly.count >= 10 ? asleepOnly : chosen.pts
+        guard let agg = WhoopPhysiologyEngine.aggregateEntireSleepHrv(poolForMean.map(\.value)) else { return nil }
+        return (((agg * 10.0).rounded() / 10.0), chosen.pts, chosen.isRmssd)
+    }
+
     /// Converts a raw direct BLE `HelioDirectSyncBundle` into clean per-day `WatchRawDaySnapshot` patches
     /// ready to merge non-regressively into `ImprovingStore.watchRawByDate` and flow through `DualSensorFusionEngine`.
     ///
@@ -1777,32 +1836,25 @@ enum HelioHistoryDayAggregator {
                         snap.sleepingMeanHrBpm = Double(sl.averageHr)
                     }
 
-                    // Slice FULL overnight HRV RMSSD (Type 73) / SDNN (Type 78) inside [sEp - 15m, eEp + 30m]
-                    let nightRmssdPts: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
-                        guard h.timestamp >= sEp - 900, h.timestamp <= eEp + 1800 else { return nil }
-                        return TimedBiometricPoint(
-                            minuteOfDay: minuteOfDayFor(h.timestamp),
-                            value: Double(h.rmssdMs),
-                            epochSec: h.timestamp
-                        )
-                    }
-                    let nightSdnnPts: [TimedBiometricPoint] = nightRmssdPts.isEmpty ? allHrvSdnn.compactMap { h in
-                        guard h.timestamp >= sEp - 900, h.timestamp <= eEp + 1800 else { return nil }
-                        return TimedBiometricPoint(
-                            minuteOfDay: minuteOfDayFor(h.timestamp),
-                            value: (h.sdnnMs * 10.0).rounded() / 10.0,
-                            epochSec: h.timestamp
-                        )
-                    } : []
-                    let chosenHrvPts = !nightRmssdPts.isEmpty ? nightRmssdPts : nightSdnnPts
-                    if !chosenHrvPts.isEmpty,
-                       let aggHrv = HealthKitReader.aggregateLogNormalGeometricMean(chosenHrvPts.map(\.value)) {
-                        snap.hrvMs = (aggHrv * 10.0).rounded() / 10.0
-                        snap.hrvSampleCount = chosenHrvPts.count
-                        snap.hrvMethodLabel = !nightRmssdPts.isEmpty
+                    // Slice FULL overnight HRV RMSSD (Type 73) / SDNN (Type 78) strictly inside [sEp, eEp]
+                    // (excluding off-wrist & .awake stages, using MAD-cleaned arithmetic mean matching Zepp 1:1!)
+                    var chosenHrvPts: [TimedBiometricPoint] = []
+                    if let nightHrv = computeNocturnalHelioHrv(
+                        allRmssd: allHrvRmssd,
+                        allSdnn: allHrvSdnn,
+                        sleepStart: sEp,
+                        sleepEnd: eEp,
+                        stages: mappedStages,
+                        offWristEpochs: offWristEpochs,
+                        minuteOfDayFor: minuteOfDayFor
+                    ) {
+                        chosenHrvPts = nightHrv.points
+                        snap.hrvMs = nightHrv.hrvMs
+                        snap.hrvSampleCount = nightHrv.points.count
+                        snap.hrvMethodLabel = nightHrv.isRmssd
                             ? "RMSSD · Helio BLE (Histórico directo)"
                             : "SDNN · Helio BLE (Histórico directo)"
-                        snap.helioDirectNightHrv5m = chosenHrvPts
+                        snap.helioDirectNightHrv5m = nightHrv.points
                     }
 
                     // Slice FULL overnight SpO₂ (Type 38 + Type 37) inside sleep window
@@ -1960,27 +2012,48 @@ enum HelioHistoryDayAggregator {
                     return nil
                 }()
 
-                if let nw = nightWindow {
-                    let incRmssd: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
-                        guard nw.contains(h.timestamp) else { return nil }
-                        return TimedBiometricPoint(minuteOfDay: minuteOfDayFor(h.timestamp), value: Double(h.rmssdMs), epochSec: h.timestamp)
-                    }
-                    let incSdnn: [TimedBiometricPoint] = incRmssd.isEmpty ? allHrvSdnn.compactMap { h in
-                        guard nw.contains(h.timestamp) else { return nil }
-                        return TimedBiometricPoint(minuteOfDay: minuteOfDayFor(h.timestamp), value: (h.sdnnMs * 10.0).rounded() / 10.0, epochSec: h.timestamp)
-                    } : []
-                    let incHrv = !incRmssd.isEmpty ? incRmssd : incSdnn
-                    if !incHrv.isEmpty {
-                        snap.helioDirectNightHrv5m = incHrv
-                        if let agg = HealthKitReader.aggregateLogNormalGeometricMean(incHrv.map(\.value)) {
-                            snap.hrvMs = (agg * 10.0).rounded() / 10.0
-                            snap.hrvSampleCount = incHrv.count
-                            snap.hrvMethodLabel = !incRmssd.isEmpty
+                if let sp = resolvedSleepSpan {
+                    // Incremental HRV strictly inside `[sp.lowerBound, sp.upperBound]` (ZERO post-wake +30m awake tail!).
+                    // Persist bins into `helioDirectNightHrv5m` always, and ONLY set headline `snap.hrvMs` when >= 6
+                    // sleeping samples exist so a 1–5 point incremental edge never replaces a full night!
+                    if let incHrv = computeNocturnalHelioHrv(
+                        allRmssd: allHrvRmssd,
+                        allSdnn: allHrvSdnn,
+                        sleepStart: sp.lowerBound,
+                        sleepEnd: sp.upperBound,
+                        stages: [],
+                        offWristEpochs: offWristEpochs,
+                        minuteOfDayFor: minuteOfDayFor
+                    ) {
+                        snap.helioDirectNightHrv5m = incHrv.points
+                        if incHrv.points.count >= 6 {
+                            snap.hrvMs = incHrv.hrvMs
+                            snap.hrvSampleCount = incHrv.points.count
+                            snap.hrvMethodLabel = incHrv.isRmssd
                                 ? "RMSSD · Helio BLE (Histórico directo)"
                                 : "SDNN · Helio BLE (Histórico directo)"
                         }
                     }
+                } else if let dayStart = AppFormatters.parseIsoDay(iso, calendar: cal) {
+                    // Sleep span not synced yet: stage nocturnal 22:00–09:00 readings ONLY into `helioDirectNightHrv5m`
+                    // (for exact slicing once `sleepResult` arrives) — NEVER set a bogus 21:00–11:00 awake headline `hrvMs`!
+                    let mid = Int64(dayStart.timeIntervalSince1970)
+                    let stageWin = (mid - 2 * 3600)...(mid + 9 * 3600)
+                    let stagedRmssd: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
+                        guard stageWin.contains(h.timestamp), !offWristEpochs.contains(h.timestamp) else { return nil }
+                        return TimedBiometricPoint(minuteOfDay: minuteOfDayFor(h.timestamp), value: Double(h.rmssdMs), epochSec: h.timestamp)
+                    }
+                    let stagedSdnn: [TimedBiometricPoint] = stagedRmssd.isEmpty ? allHrvSdnn.compactMap { h in
+                        guard stageWin.contains(h.timestamp), !offWristEpochs.contains(h.timestamp) else { return nil }
+                        return TimedBiometricPoint(minuteOfDay: minuteOfDayFor(h.timestamp), value: (h.sdnnMs * 10.0).rounded() / 10.0, epochSec: h.timestamp)
+                    } : []
+                    let staged = !stagedRmssd.isEmpty ? stagedRmssd : stagedSdnn
+                    if !staged.isEmpty {
+                        snap.helioDirectNightHrv5m = staged
+                    }
+                }
 
+                if let nw = nightWindow {
                     let incSpo2 = allSpo2.filter { nw.contains($0.timestamp) }
                     if !incSpo2.isEmpty {
                         let meanSpo2 = Double(incSpo2.map(\.spo2Pct).reduce(0, +)) / Double(incSpo2.count)
@@ -2259,7 +2332,7 @@ enum HelioHistoryDayAggregator {
             //    Check Type 73 RMSSD first; if empty for daytime hours, fall back cleanly to Type 78 SDNN so daytime HRV is never lost!
             func isAllowedAwakeHrvTimestamp(_ ts: Int64) -> Int? {
                 guard isoFor(ts) == iso else { return nil }
-                if isInsideAnySleep(ts, prePadSeconds: 900, postPadSeconds: 900) { return nil }
+                if isInsideAnySleep(ts, prePadSeconds: 300, postPadSeconds: 300) { return nil }
                 let mod = minuteOfDayFor(ts)
                 let hrOfDay = mod / 60
                 if resolvedSleepSpan == nil {

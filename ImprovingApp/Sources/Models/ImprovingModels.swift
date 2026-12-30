@@ -32,6 +32,34 @@ enum MainTab: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum BottomBarNavigationStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case morphingIsland = "morphing_island"
+    case directTabs = "direct_tabs"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .morphingIsland: return "Isla expansible"
+        case .directTabs: return "Barra directa"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .morphingIsland: return "Compacta en reposo; se ensancha en 1 solo nivel al cambiar de pestaña."
+        case .directTabs: return "Todas las pestañas siempre a la vista en 1 sola fila con burbuja deslizante."
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .morphingIsland: return "capsule.fill"
+        case .directTabs: return "rectangle.split.3x1.fill"
+        }
+    }
+}
+
 enum OverlayRoute: String, Equatable, Hashable, Identifiable {
     case none
     case esfuerzo

@@ -627,7 +627,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 9
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 10
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -680,6 +680,15 @@ final class ImprovingStore {
     var voiceReadoutAutoEnabled: Bool = false
     var pendingLaunchRoutine: WorkoutRoutineTemplate? = nil
     var visibleTabs: Set<MainTab> = Set(MainTab.allCases)
+    var bottomBarStyle: BottomBarNavigationStyle = BottomBarNavigationStyle(
+        rawValue: UserDefaults.standard.string(forKey: "improving_bottom_bar_style_v1") ?? ""
+    ) ?? .morphingIsland
+
+    func setBottomBarStyle(_ style: BottomBarNavigationStyle) {
+        guard bottomBarStyle != style else { return }
+        bottomBarStyle = style
+        UserDefaults.standard.set(style.rawValue, forKey: "improving_bottom_bar_style_v1")
+    }
 
     var whoopConnected: Bool = false
     var whoopScanning: Bool = false

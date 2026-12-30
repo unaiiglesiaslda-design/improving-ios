@@ -488,10 +488,18 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             out.healthKitNaps = incoming.healthKitNaps
         }
         if let h = incoming.hrvMs, h > 2.0 {
-            let keepDenserHelioBle = (out.hrvMethodLabel?.contains("Helio BLE") == true)
-                && (out.hrvSampleCount ?? 0) >= (incoming.hrvSampleCount ?? 0)
-                && !(incoming.hrvMethodLabel?.contains("Helio BLE") == true)
+            let existingIsHelioBle = (out.hrvMethodLabel?.contains("Helio BLE") == true)
+            let incomingIsHelioBle = (incoming.hrvMethodLabel?.contains("Helio BLE") == true)
+            let prevCount = out.hrvSampleCount ?? 0
+            let nextCount = incoming.hrvSampleCount ?? 0
+            // Protect fuller direct Helio BLE overnight HRV both against sparse HealthKit/Zepp reads AND
+            // against tiny incremental Helio BLE fragments (e.g. 2–5 post-wake readings overwriting 300+ sleeping readings!).
+            let keepDenserHelioBle = existingIsHelioBle
                 && !allowExplicitClear
+                && (
+                    (!incomingIsHelioBle && prevCount >= nextCount)
+                    || (incomingIsHelioBle && prevCount >= 6 && nextCount < prevCount)
+                )
             if !keepDenserHelioBle {
                 out.hrvMs = h
                 out.hrvMethodLabel = incoming.hrvMethodLabel
@@ -630,9 +638,24 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 out.helioDirectNightHrv5m.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
                 uniquingKeysWith: { _, latest in latest }
             )
+            // Average multiple 1-minute incoming readings falling in the same 5-min bin instead of keeping only the last minute!
+            var groupedIncoming: [Int: [TimedBiometricPoint]] = [:]
             for p in incoming.helioDirectNightHrv5m {
                 let bin = Int((p.epochSec ?? Int64(p.minuteOfDay * 60)) / 300)
-                byBin[bin] = p
+                groupedIncoming[bin, default: []].append(p)
+            }
+            for (bin, pts) in groupedIncoming {
+                if pts.count == 1, let only = pts.first {
+                    byBin[bin] = only
+                } else if !pts.isEmpty {
+                    let meanVal = pts.map(\.value).reduce(0.0, +) / Double(pts.count)
+                    let midPt = pts[pts.count / 2]
+                    byBin[bin] = TimedBiometricPoint(
+                        minuteOfDay: midPt.minuteOfDay,
+                        value: (meanVal * 10.0).rounded() / 10.0,
+                        epochSec: midPt.epochSec
+                    )
+                }
             }
             out.helioDirectNightHrv5m = byBin.keys.sorted().compactMap { byBin[$0] }
         }
@@ -701,21 +724,48 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
            var sess = out.sleepSession,
            let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp,
            !sleepIsAppleWatch {
-            let sliced = out.helioDirectNightHrv5m.filter { pt in
+            let strictSliced = out.helioDirectNightHrv5m.filter { pt in
                 guard let ep = pt.epochSec else { return false }
-                return ep >= sEp - 900 && ep <= eEp + 900
+                return ep >= sEp && ep <= eEp
             }
+            let sliced = strictSliced.count >= 4 ? strictSliced : out.helioDirectNightHrv5m.filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return ep >= sEp - 300 && ep <= eEp + 300
+            }
+            let awakeSpans: [ClosedRange<Int64>] = sess.stages
+                .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+                .map { $0.startEpochSec...$0.endEpochSec }
+            let asleepSliced = awakeSpans.isEmpty ? sliced : sliced.filter { pt in
+                guard let ep = pt.epochSec else { return true }
+                return !awakeSpans.contains { $0.contains(ep) }
+            }
+            let meanPool = asleepSliced.count >= 6 ? asleepSliced : sliced
+            let shouldRepairClobbered = (out.hrvSampleCount ?? 0) < sliced.count
             if sliced.count >= 4,
-               sliced.count > sess.sleepHrvSamples.count,
-               let agg = HealthKitReader.aggregateLogNormalGeometricMean(sliced.map(\.value)) {
-                sess.sleepHrvSamples = sliced
-                sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
-                out.sleepSession = sess
-                out.hrvMs = (agg * 10.0).rounded() / 10.0
-                out.hrvMethodLabel = (out.hrvMethodLabel?.contains("Histórico directo") == true)
-                    ? "RMSSD · Helio BLE (Histórico directo)"
-                    : "RMSSD · Helio BLE (R-R directo)"
-                out.hrvSampleCount = sliced.count
+               (sliced.count > sess.sleepHrvSamples.count || shouldRepairClobbered),
+               let agg = WhoopPhysiologyEngine.aggregateEntireSleepHrv(meanPool.map(\.value)) {
+                if sliced.count > sess.sleepHrvSamples.count {
+                    sess.sleepHrvSamples = sliced
+                    sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
+                    out.sleepSession = sess
+                }
+                if sliced.count >= sess.sleepHrvSamples.count || shouldRepairClobbered {
+                    let cleanSessPts: [TimedBiometricPoint] = sess.sleepHrvSamples.filter { pt in
+                        guard let ep = pt.epochSec else { return true }
+                        return ep >= sEp && ep <= eEp
+                    }
+                    let finalPool = cleanSessPts.count >= sliced.count ? cleanSessPts : sliced
+                    let finalAsleep = awakeSpans.isEmpty ? finalPool : finalPool.filter { pt in
+                        guard let ep = pt.epochSec else { return true }
+                        return !awakeSpans.contains { $0.contains(ep) }
+                    }
+                    let finalAgg = WhoopPhysiologyEngine.aggregateEntireSleepHrv((finalAsleep.count >= 6 ? finalAsleep : finalPool).map(\.value)) ?? agg
+                    out.hrvMs = (finalAgg * 10.0).rounded() / 10.0
+                    out.hrvMethodLabel = (out.hrvMethodLabel?.contains("Histórico directo") == true)
+                        ? "RMSSD · Helio BLE (Histórico directo)"
+                        : "RMSSD · Helio BLE (R-R directo)"
+                    out.hrvSampleCount = finalPool.count
+                }
             }
         }
         if incoming.hrZoneMinutes.reduce(0, +) > 0 {

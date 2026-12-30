@@ -9360,4 +9360,161 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(reconciled["2026-12-28"]?.wristTempDeltaC ?? 99.0, 0.1, accuracy: 0.05)
     }
+
+    func testV1230HelioNocturnalHrvProtectionAndFriendsPhase2Analytics() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let sleepStart: Int64 = 1_798_416_000 // 2026-12-28 00:00:00 UTC
+        let sleepEnd: Int64 = sleepStart + 7 * 3600
+
+        // 1. Pre-bed (-10m) & post-wake (+20m) low awake RMSSD readings (28–32 ms) MUST NOT drag down sleeping RMSSD (80 ms)!
+        var rmssdRecords: [HelioHrvRmssdRecord] = []
+        for m in -15..<0 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: 30))
+        }
+        for m in 0..<420 where m % 5 == 0 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: (m % 10 == 0) ? 70 : 90))
+        }
+        for m in 425..<450 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: 28))
+        }
+        let hrvRes = HelioHistoryDayAggregator.computeNocturnalHelioHrv(
+            allRmssd: rmssdRecords,
+            allSdnn: [],
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            stages: [],
+            offWristEpochs: [],
+            minuteOfDayFor: { Int(($0 - sleepStart) / 60) % 1440 }
+        )
+        XCTAssertNotNil(hrvRes)
+        // Exact arithmetic mean of 70 & 90 = 80.0 ms (not geometric ~79.37, and not dragged down to ~60 ms by post-wake 28 ms!)
+        XCTAssertEqual(hrvRes?.hrvMs ?? 0, 80.0, accuracy: 0.5)
+        XCTAssertEqual(hrvRes?.points.count, 84)
+
+        // 2. Sparse incremental Helio BLE sync (3 post-wake readings) must NEVER overwrite a fuller 84-sample night!
+        let existingFull = WatchRawDaySnapshot(
+            dateIso: "2026-12-28",
+            hrvMs: 80.0,
+            hrvMethodLabel: "RMSSD · Helio BLE (Histórico directo)",
+            hrvSampleCount: 84,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let incomingTiny = WatchRawDaySnapshot(
+            dateIso: "2026-12-28",
+            hrvMs: 31.0,
+            hrvMethodLabel: "RMSSD · Helio BLE (Histórico directo)",
+            hrvSampleCount: 3,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let mergedHrv = WatchRawDaySnapshot.mergeNonRegressively(existing: existingFull, incoming: incomingTiny)
+        XCTAssertEqual(mergedHrv.hrvMs ?? 0, 80.0, accuracy: 0.1)
+        XCTAssertEqual(mergedHrv.hrvSampleCount, 84)
+
+        // 3. Reconciler auto-heals a previously corrupted Helio night whose `hrvMs` was clobbered to 31 ms while
+        //    `sleepSession.sleepHrvSamples` still retains the sleeping readings + old post-wake contamination!
+        var corruptedCurve: [TimedBiometricPoint] = (0..<20).map { i in
+            let ep = sleepStart + Int64(i * 1200)
+            return TimedBiometricPoint(minuteOfDay: (i * 20) % 1440, value: 82.0, epochSec: ep)
+        }
+        corruptedCurve.append(TimedBiometricPoint(minuteOfDay: 440, value: 26.0, epochSec: sleepEnd + 1200))
+        let corruptedRaw = WatchRawDaySnapshot(
+            dateIso: "2026-12-28",
+            asleepMinutes: 420,
+            inBedMinutes: 430,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: sleepStart,
+                endEpochSec: sleepEnd,
+                sourceName: "Amazfit Helio Strap",
+                sleepHrvSamples: corruptedCurve
+            ),
+            hrvMs: 31.0,
+            hrvMethodLabel: "RMSSD · Helio BLE (Histórico directo)",
+            hrvSampleCount: 2,
+            restingHrBpm: 50.0,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let healed = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: ["2026-12-28": corruptedRaw],
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .appleWatchPrimary,
+                hrvMethod: .bevel,
+                calendar: cal,
+                bypassMorningLock: true,
+                nowEpoch: Double(sleepEnd + 3600)
+            )
+        )
+        XCTAssertEqual(healed["2026-12-28"]?.hrvMs ?? 0, 82.0, accuracy: 0.5)
+        XCTAssertEqual(healed["2026-12-28"]?.sleepSession?.sleepHrvSamples.count, 20)
+
+        // 4. Friends Phase 2 analytics: consistency duel scoring + cooperative circle goal progress
+        let snaps: [String: [String: SocialDailySnapshot]] = [
+            "me": [
+                "2026-12-27": SocialDailySnapshot(userId: "me", dateIso: "2026-12-27", recoveryPct: 80, sleepPct: 85, strainPct: 70, steps: 9000),
+                "2026-12-28": SocialDailySnapshot(userId: "me", dateIso: "2026-12-28", recoveryPct: 76, sleepPct: 82, strainPct: 60, steps: 11000)
+            ],
+            "rival": [
+                "2026-12-27": SocialDailySnapshot(userId: "rival", dateIso: "2026-12-27", recoveryPct: 72, sleepPct: 75, strainPct: 80, steps: 6000),
+                "2026-12-28": SocialDailySnapshot(userId: "rival", dateIso: "2026-12-28", recoveryPct: 84, sleepPct: 79, strainPct: 50, steps: 8000)
+            ]
+        ]
+        let consistencyDuel = SocialChallenge(
+            id: "ch-v1230",
+            challengerId: "me",
+            opponentId: "rival",
+            metric: "recovery",
+            startDateIso: "2026-12-27",
+            endDateIso: "2026-12-28",
+            status: "active",
+            scoringMode: SocialChallengeScoringMode.consistency.rawValue
+        )
+        let prog = ImprovingFriendsService.computeChallengeProgress(
+            challenge: consistencyDuel,
+            myUserId: "me",
+            snapshotsByUser: snaps,
+            todayIso: "2026-12-28",
+            calendar: cal
+        )
+        XCTAssertEqual(prog.dailyBreakdown.count, 2)
+        XCTAssertEqual(prog.myDaysWon, 1)
+        XCTAssertEqual(prog.opponentDaysWon, 1)
+        XCTAssertTrue(prog.isTied)
+
+        let pMe = SocialProfile(
+            userId: "me", friendCode: "IMPR-AAAAA", displayName: "Yo",
+            avatarEmoji: "⚡", avatarColorHex: "10B981", wearableBadge: "Helio Strap",
+            stealthMode: false, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: true, updatedAt: nil
+        )
+        let pRival = SocialProfile(
+            userId: "rival", friendCode: "IMPR-BBBBB", displayName: "Rival",
+            avatarEmoji: "🔥", avatarColorHex: "3B82F6", wearableBadge: "WHOOP 4.0",
+            stealthMode: false, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: false, updatedAt: nil
+        )
+        let goal = SocialCircleGoal(
+            id: "g-1",
+            circleId: "c-1",
+            createdBy: "me",
+            title: "30k pasos en equipo",
+            metric: SocialCircleGoalMetric.steps.rawValue,
+            targetValue: 30_000,
+            startDateIso: "2026-12-27",
+            endDateIso: "2026-12-28",
+            createdAt: nil
+        )
+        let goalProg = ImprovingFriendsService.computeCircleGoalProgress(
+            goal: goal,
+            members: [pMe, pRival],
+            snapshotsByUser: snaps,
+            currentUserId: "me",
+            todayIso: "2026-12-28",
+            calendar: cal
+        )
+        XCTAssertEqual(goalProg.currentValue, 34_000, accuracy: 0.1)
+        XCTAssertTrue(goalProg.isCompleted)
+    }
 }

@@ -449,37 +449,111 @@ extension DualSensorFusionEngine {
                             sess.latencySourceLabel = resolvedLat.sourceLabel
                         }
                     }
-                    // If direct overnight Helio BLE R-R readings exist (captured before morning sleep sync),
-                    // splice all bins inside [sleepStart - 15m, sleepEnd + 15m] whenever denser than HealthKit!
-                    if wr.latestWatchWearEpoch == nil,
+                    // Reconcile & self-heal Helio Strap overnight HRV strictly inside [sleepStart, sleepEnd]:
+                    // 1. Unions cross-midnight persisted `helioDirectNightHrv5m` (`prevIso` + `wr`) even on hybrid Watch-day nights.
+                    // 2. Strips any pre-bed (-15m), post-wake (+30m), or `.awake` stage contamination from saved Helio curves.
+                    // 3. Re-aggregates with MAD-cleaned arithmetic mean matching Zepp 1:1 (fixing both post-wake incremental
+                    //    overwrites and the -7% to -14% geometric-mean downward bias automatically on launch!).
+                    let sessSrcLower = (sess.sourceName ?? "").lowercased()
+                    let sleepIsAppleWatch = !sessSrcLower.isEmpty
+                        && !sessSrcLower.contains("helio")
+                        && !sessSrcLower.contains("zepp")
+                        && !sessSrcLower.contains("amazfit")
+                    let sleepIsHelio = sessSrcLower.contains("helio")
+                        || sessSrcLower.contains("zepp")
+                        || sessSrcLower.contains("amazfit")
+                        || (wr.hrvMethodLabel?.uppercased().contains("HELIO") == true)
+                    if !sleepIsAppleWatch,
                        let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp {
+                        let awakeSpans: [ClosedRange<Int64>] = sess.stages
+                            .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+                            .map { $0.startEpochSec...$0.endEpochSec }
                         var combinedDirect = wr.helioDirectNightHrv5m
                         if let pIso = prevIso, let prevDirect = watchRawByDate[pIso]?.helioDirectNightHrv5m, !prevDirect.isEmpty {
                             combinedDirect.append(contentsOf: prevDirect)
                         }
+                        var directSliced: [TimedBiometricPoint] = []
                         if !combinedDirect.isEmpty {
-                            var byBin: [Int: TimedBiometricPoint] = [:]
+                            var byBin: [Int: [TimedBiometricPoint]] = [:]
                             for pt in combinedDirect {
-                                guard let ep = pt.epochSec, ep >= sEp - 900 && ep <= eEp + 900 else { continue }
-                                byBin[Int(ep / 300)] = pt
+                                guard let ep = pt.epochSec, ep >= sEp && ep <= eEp else { continue }
+                                byBin[Int(ep / 300), default: []].append(pt)
                             }
-                            let sliced = byBin.keys.sorted().compactMap { byBin[$0] }
-                            if sliced.count >= 4,
-                               sliced.count > sess.sleepHrvSamples.count,
-                               let agg = HealthKitReader.aggregateLogNormalGeometricMean(sliced.map(\.value)) {
-                                sess.sleepHrvSamples = sliced
+                            if byBin.count < 4 {
+                                byBin.removeAll(keepingCapacity: true)
+                                for pt in combinedDirect {
+                                    guard let ep = pt.epochSec, ep >= sEp - 300 && ep <= eEp + 300 else { continue }
+                                    byBin[Int(ep / 300), default: []].append(pt)
+                                }
+                            }
+                            directSliced = byBin.keys.sorted().compactMap { bin in
+                                guard let pts = byBin[bin], !pts.isEmpty else { return nil }
+                                if pts.count == 1 { return pts[0] }
+                                let meanV = pts.map(\.value).reduce(0.0, +) / Double(pts.count)
+                                let mid = pts[pts.count / 2]
+                                return TimedBiometricPoint(
+                                    minuteOfDay: mid.minuteOfDay,
+                                    value: (meanV * 10.0).rounded() / 10.0,
+                                    epochSec: mid.epochSec
+                                )
+                            }
+                        }
+
+                        // Clean any contaminated pre-bed/post-wake points out of `sess.sleepHrvSamples` on Helio nights
+                        let cleanExistingStrict: [TimedBiometricPoint] = sess.sleepHrvSamples.filter { pt in
+                            guard let ep = pt.epochSec else { return true }
+                            return ep >= sEp && ep <= eEp
+                        }
+                        let cleanExisting: [TimedBiometricPoint] = !cleanExistingStrict.isEmpty
+                            ? cleanExistingStrict
+                            : sess.sleepHrvSamples.filter { pt in
+                                guard let ep = pt.epochSec else { return true }
+                                return ep >= sEp - 300 && ep <= eEp + 300
+                            }
+
+                        let chosenHelioPts: [TimedBiometricPoint]
+                        let usedDirectStream: Bool
+                        if directSliced.count >= 4 && directSliced.count > cleanExisting.count {
+                            chosenHelioPts = directSliced
+                            usedDirectStream = true
+                        } else if sleepIsHelio && cleanExisting.count >= 4 {
+                            // If `cleanExisting` is missing pre-midnight readings present in `directSliced`, prepend them!
+                            let earliestExistingEp = cleanExisting.compactMap(\.epochSec).min() ?? eEp
+                            let missingPre = directSliced.filter { ($0.epochSec ?? eEp) < earliestExistingEp - 600 }
+                            chosenHelioPts = missingPre.isEmpty ? cleanExisting : (missingPre + cleanExisting).sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
+                            usedDirectStream = !missingPre.isEmpty || (wr.hrvMethodLabel?.contains("Helio BLE") == true)
+                        } else {
+                            chosenHelioPts = []
+                            usedDirectStream = false
+                        }
+
+                        if chosenHelioPts.count >= 4 {
+                            let asleepPool: [TimedBiometricPoint] = awakeSpans.isEmpty
+                                ? chosenHelioPts
+                                : chosenHelioPts.filter { pt in
+                                    guard let ep = pt.epochSec else { return true }
+                                    return !awakeSpans.contains { $0.contains(ep) }
+                                }
+                            let aggPool = asleepPool.count >= 10 ? asleepPool : chosenHelioPts
+                            if let agg = WhoopPhysiologyEngine.aggregateEntireSleepHrv(aggPool.map(\.value)) {
+                                sess.sleepHrvSamples = chosenHelioPts
                                 sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
                                 let rounded = (agg * 10.0).rounded() / 10.0
-                                let directLabel = (wr.hrvMethodLabel?.contains("Histórico directo") == true)
-                                    ? "RMSSD · Helio BLE (Histórico directo)"
-                                    : "RMSSD · Helio BLE (R-R directo)"
+                                let resolvedLabel: String = {
+                                    if usedDirectStream {
+                                        return (wr.hrvMethodLabel?.contains("Histórico directo") == true)
+                                            ? "RMSSD · Helio BLE (Histórico directo)"
+                                            : "RMSSD · Helio BLE (R-R directo)"
+                                    }
+                                    return wr.hrvMethodLabel ?? "RMSSD · Helio Strap (Zepp)"
+                                }()
                                 d.hrvMs = rounded
-                                d.hrvMethodLabel = directLabel
-                                d.hrvSampleCount = sliced.count
+                                d.hrvMethodLabel = resolvedLabel
+                                d.hrvSampleCount = chosenHelioPts.count
                                 d.hrvSourceDeviceLabel = "Amazfit Helio Strap"
                                 d.watchBaselineHrvMs = rounded
-                                d.watchBaselineHrvLabel = directLabel
-                                d.watchBaselineHrvSampleCount = sliced.count
+                                d.watchBaselineHrvLabel = resolvedLabel
+                                d.watchBaselineHrvSampleCount = chosenHelioPts.count
                             }
                         }
                     }

@@ -1787,15 +1787,21 @@ public final class HealthKitReader: ObservableObject {
         }
 
         // Zepp / Amazfit Helio Strap computes RMSSD overnight and writes discrete or wake-stamped samples into
-        // Apple Health's SDNN slot across the sleep span (widened to -30m .. +60m to catch delayed wake syncs).
-        // Also automatically picks up denser non-Watch Helio bridges (ZeppSync, LeibFit, iOS Shortcuts) when installed!
+        // Apple Health's SDNN slot. Prefer samples strictly inside `[startDate, endDate]` (excluding awake intervals
+        // when dense) so post-wake +60m awake readings NEVER drag down overnight HRV; fall back to `[-30m, +60m]`
+        // ONLY when the strict in-sleep window is empty (single wake-stamped Zepp nightly summary)!
         func queryZeppSleepSummaryRmssd(for sl: NightlySleepSession, allowNonWatchBridge: Bool) async -> [TimedHealthSample] {
             let winStart = sl.startDate.addingTimeInterval(-30 * 60)
             let winEnd = sl.endDate.addingTimeInterval(60 * 60)
             let tagged = (await querySdnnTagged(from: winStart, to: winEnd)).filter { item in
                 !isDuringBedMindfulness(item.sample.date)
             }
-            return Self.selectDensestHelioOrBridgeHrvPool(from: tagged, allowNonWatchBridge: allowNonWatchBridge)
+            let allPool = Self.selectDensestHelioOrBridgeHrvPool(from: tagged, allowNonWatchBridge: allowNonWatchBridge)
+            guard allPool.count >= 2 else { return allPool }
+            let inSleepStrict = allPool.filter { $0.date >= sl.startDate && $0.date <= sl.endDate }
+            guard !inSleepStrict.isEmpty else { return allPool }
+            let asleepOnly = inSleepStrict.filter { sl.isDuringAsleep($0.date, toleranceSec: 60) }
+            return asleepOnly.count >= 4 ? asleepOnly : inSleepStrict
         }
 
         /// Separates Helio/Zepp/bridge RMSSD samples from Apple Watch SDNN samples so they are NEVER averaged together.
@@ -1860,7 +1866,7 @@ public final class HealthKitReader: ObservableObject {
                     if !helioFull.isEmpty {
                         sleepChartSamples = helioFull
                         anchorSamples = helioFull
-                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(helioFull.map(\.value))
+                        weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(helioFull.map(\.value))
                         methodLabel = "RMSSD · Helio Strap (Zepp)"
                     }
                 }
@@ -1876,7 +1882,7 @@ public final class HealthKitReader: ObservableObject {
                             let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
                             sleepChartSamples = useHelio
                             anchorSamples = useHelio
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(useHelio.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(useHelio.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
                             sleepChartSamples = resolved.samples
@@ -1888,7 +1894,7 @@ public final class HealthKitReader: ObservableObject {
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(zeppSummary.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         }
                     }
@@ -1933,7 +1939,7 @@ public final class HealthKitReader: ObservableObject {
                         sleepChartSamples = helioFull
                         let deepPool = helioFull.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
                         anchorSamples = deepPool.count >= 2 ? deepPool : helioFull
-                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(anchorSamples.map(\.value))
+                        weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(anchorSamples.map(\.value))
                         methodLabel = deepPool.count >= 2 ? "RMSSD · Helio Strap (SWS)" : "RMSSD · Helio Strap (Zepp)"
                     }
                 }
@@ -2012,7 +2018,7 @@ public final class HealthKitReader: ObservableObject {
                             sleepChartSamples = useHelio
                             let deepPool = useHelio.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
                             anchorSamples = deepPool.count >= 2 ? deepPool : useHelio
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(anchorSamples.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(anchorSamples.map(\.value))
                             methodLabel = deepPool.count >= 2 ? "RMSSD · Helio Strap (SWS)" : "RMSSD · Helio Strap (Zepp)"
                         } else {
                             sleepChartSamples = resolved.samples
@@ -2025,7 +2031,7 @@ public final class HealthKitReader: ObservableObject {
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(zeppSummary.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         }
                     }
@@ -2057,7 +2063,7 @@ public final class HealthKitReader: ObservableObject {
                         anchorSamples = resolved.samples
                         sleepChartSamples = resolved.samples
                         if resolved.isHelioRmssd {
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(resolved.samples.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
                             methodLabel = "SDNN · WHOOP (Nocturna)"
@@ -2089,7 +2095,7 @@ public final class HealthKitReader: ObservableObject {
                     if !helioFull.isEmpty {
                         sleepChartSamples = helioFull
                         anchorSamples = helioFull
-                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(helioFull.map(\.value))
+                        weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(helioFull.map(\.value))
                         methodLabel = "RMSSD · Helio Strap (Zepp)"
                     }
                 }
@@ -2120,7 +2126,7 @@ public final class HealthKitReader: ObservableObject {
                             let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
                             sleepChartSamples = useHelio
                             anchorSamples = useHelio
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(useHelio.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(useHelio.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
                             sleepChartSamples = resolved.samples
@@ -2132,7 +2138,7 @@ public final class HealthKitReader: ObservableObject {
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(zeppSummary.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         }
                     }
@@ -2165,7 +2171,7 @@ public final class HealthKitReader: ObservableObject {
                         anchorSamples = resolved.samples
                         sleepChartSamples = resolved.samples
                         if resolved.isHelioRmssd {
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(resolved.samples.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
                             methodLabel = "SDNN · Bevel (Nocturna)"
@@ -2197,6 +2203,24 @@ public final class HealthKitReader: ObservableObject {
             ProcessedNightlyHRV(medianHRV: median, weightedHRV: aggregated, sampleCount: totalNightSamples, confidence: conf, method: methodLabel),
             sleepChartSamples
         )
+    }
+
+    /// MAD-outlier-protected arithmetic mean for Amazfit Helio Strap / Zepp overnight RMSSD streams,
+    /// matching Zepp's official sleep HRV calculation (`FINDINGS.md` F3) 1:1 without Jensen geometric-mean downward bias.
+    public nonisolated static func aggregateZeppSleepRmssdMean(_ values: [Double]) -> Double? {
+        let valid = values.filter { (3.0...350.0).contains($0) && $0.isFinite }
+        guard !valid.isEmpty else { return nil }
+        if valid.count < 4 {
+            return valid.reduce(0.0, +) / Double(valid.count)
+        }
+        let sorted = valid.sorted()
+        let med = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) * 0.5
+        let devs = sorted.map { abs($0 - med) }.sorted()
+        let mad = devs.count % 2 == 1 ? devs[devs.count / 2] : (devs[devs.count / 2 - 1] + devs[devs.count / 2]) * 0.5
+        let sigma = max(1.4826 * mad, med * 0.18, 12.0)
+        let cleaned = valid.filter { abs($0 - med) <= 3.0 * sigma }
+        let pool = cleaned.count >= max(3, (valid.count * 3) / 5) ? cleaned : valid
+        return pool.reduce(0.0, +) / Double(pool.count)
     }
 
     /// Robust log-normal geometric mean (`exp(mean(ln(v)))`) with MAD outlier protection (`>= 5` readings).
