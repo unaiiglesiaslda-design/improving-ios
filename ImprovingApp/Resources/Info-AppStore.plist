@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AppGroupIdentifier</key>
+	<string>$(APP_GROUP_ID)</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>es</string>
+	<key>CFBundleDisplayName</key>
+	<string>Improving</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
+	<false/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).sync</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>improving</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>shortcuts</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>PlusJakartaSans-Regular.ttf</string>
+		<string>PlusJakartaSans-Medium.ttf</string>
+		<string>PlusJakartaSans-SemiBold.ttf</string>
+		<string>PlusJakartaSans-Bold.ttf</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string></string>
+	</dict>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UIRequiresFullScreen</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>bluetooth-central</string>
+		<string>location</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Improving utiliza Bluetooth para conectar con monitores cardíacos Bluetooth estándar y registrar tu frecuencia cardíaca e intervalos R-R durante entrenamientos y sesiones de biofeedback.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Improving utiliza Bluetooth para comunicarse con sensores cardíacos Bluetooth estándar durante entrenamientos.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Improving lee tu sueño, variabilidad cardíaca (VFC y serie latido a latido), pulso en reposo, frecuencia respiratoria, SpO2, temperatura de muñeca, entrenamientos, rutas GPS y métricas de actividad de Apple Salud para calcular tu recuperación, sueño y esfuerzo de bienestar deportivo.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Improving solicita permiso opcional de escritura en Apple Salud únicamente si decides guardar entrenamientos registrados manualmente desde la aplicación.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Improving usa la fototeca cuando eliges una foto de perfil, analizas una comida o importas una analítica en local.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Improving guarda en tu carrete las tarjetas resumen que decidas exportar.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Improving usa la cámara para escanear códigos de barras, etiquetas nutricionales o analíticas procesadas localmente en tu dispositivo.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Improving utiliza el micrófono cuando decides dictar por voz tus comidas o hablar con el Coach local.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Improving utiliza el reconocimiento de voz de iOS para transcribir tus mensajes al Coach y registrar comidas dictadas.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Improving usa tu ubicación cuando grabas entrenamientos al aire libre con GPS (distancia, ritmo y ruta) o cuando activas el clima local para estimar hidratación y estrés térmico.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Improving lee tu agenda de calendario para contextualizar tu estrés, encontrar huecos para entrenar y sugerir tu hora de dormir. También puede guardar un bloque de entrenamiento o descanso solo cuando tú lo pidas.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Improving lee tu agenda de calendario para contextualizar tu estrés, encontrar ventanas de entrenamiento y personalizar tus recomendaciones diarias.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Improving usa Face ID para proteger tu diario personal, analíticas y datos de bienestar con bloqueo biométrico opcional.</string>
+</dict>
+</plist>

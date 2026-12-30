@@ -1494,7 +1494,8 @@ extension ImprovingStore {
     }
 
     func setCoachAIEngine(_ engine: CoachAIEngine) {
-        coachAIEngine = engine
+        let resolved = engine.resolvedForCurrentBuild
+        coachAIEngine = resolved
         coachReplyTask?.cancel()
         coachReplyTask = nil
         isCoachThinking = false
@@ -1502,7 +1503,7 @@ extension ImprovingStore {
         lastCoachErrorMessage = nil
         sectionCoachingCache.removeAll()
         sectionCoachingTimestamps.removeAll()
-        if engine == .disabled {
+        if resolved == .disabled {
             weeklyAiInsightsCache.removeAll()
         }
         dataRevision += 1
@@ -2889,7 +2890,11 @@ extension ImprovingStore {
             geminiApiKey = legacyKey
         }
         if let cloudOn = snap.cloudAIEnabled { cloudAIEnabled = cloudOn }
-        if let engine = snap.coachAIEngine { coachAIEngine = engine }
+        if let engine = snap.coachAIEngine {
+            coachAIEngine = engine.resolvedForCurrentBuild
+        } else if !AppDistributionChannel.supportsCloudGemini {
+            coachAIEngine = .appleIntelligence
+        }
         if let keylessOn = snap.allowKeylessAIFallback { allowKeylessAIFallback = keylessOn }
         if let redactOn = snap.redactPIIFromAI { redactPIIFromAI = redactOn }
         if let hkPrev = snap.healthKitPreviouslyAuthorized { healthKitPreviouslyAuthorized = hkPrev }

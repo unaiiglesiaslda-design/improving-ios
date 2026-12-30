@@ -17,6 +17,7 @@ struct BiologiaScreen: View {
     @State private var showLabScannerSheet: Bool = false
     @State private var showOrthostaticSheet: Bool = false
     @State private var showVagalSheet: Bool = false
+    @State private var showLegalMedicalSheet: Bool = false
     @State private var pendingDeleteLabReport: LabReportRecord? = nil
 
     var body: some View {
@@ -217,11 +218,45 @@ struct BiologiaScreen: View {
                 if store.userProfile.sex == .female || store.cycleTrackingSettings.isEnabled {
                     CycleTrackingBiologyCard(store: store)
                 }
+
+                // 8. Wellness Disclaimer & Scientific Literature Sources (App Store Guideline 1.4.1)
+                Button {
+                    AppHaptics.selection()
+                    showLegalMedicalSheet = true
+                } label: {
+                    AiSurfaceCard(cornerRadius: 18) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Aviso de bienestar y fuentes científicas")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text(AppDistributionChannel.medicalDisclaimerShort)
+                                    .font(.system(size: 11, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                                .padding(.top, 4)
+                        }
+                        .padding(13)
+                    }
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 155)
         }
         .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .sheet(isPresented: $showLegalMedicalSheet) {
+            LegalAndMedicalInfoSheet(initialSection: .medicalAndSources)
+        }
         .sheet(isPresented: $showBioInfoSheet) {
             MetricMethodologyInfoSheet(kind: .biologicalAge, onClose: { showBioInfoSheet = false })
         }

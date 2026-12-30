@@ -175,7 +175,9 @@ struct WorkoutAIExerciseLoggerSheet: View {
                         Text("EJERCICIO EN DIRECTO · VBT")
                             .font(ImprovingFont.microLabel(10))
                             .foregroundColor(DetailSemanticColors.recoveryGreen)
-                        Text("Sensor WHOOP 4.0 + Apple Watch")
+                        Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                             ? "Sensor WHOOP 4.0 + Apple Watch"
+                             : "Apple Watch + Sensor cardíaco")
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundColor(AiRedesignPalette.textPrimary)
                     }
@@ -187,22 +189,32 @@ struct WorkoutAIExerciseLoggerSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
-                    if !store.whoopConnected && store.helioConnected {
-                        Label(store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio Strap activa", systemImage: "waveform.path.ecg")
+                    if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                        if !store.whoopConnected && store.helioConnected {
+                            Label(store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio Strap activa", systemImage: "waveform.path.ecg")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+                        } else {
+                            Label(store.whoopConnected ? "WHOOP 100 Hz lista" : "WHOOP sin conectar", systemImage: "waveform.path.ecg")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(store.whoopConnected ? AiRedesignPalette.emeraldPillFg : DetailSemanticColors.strainWarm)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(store.whoopConnected ? AiRedesignPalette.emeraldPillBg : DetailSemanticColors.strainWarm.opacity(0.14)))
+                        }
+                    } else if store.helioConnected {
+                        Label(store.helioLiveHrBpm.map { "Sensor ♥ \($0) ppm" } ?? "Sensor BLE activo", systemImage: "waveform.path.ecg")
                             .font(ImprovingFont.caption(11.5))
                             .fontWeight(.semibold)
                             .foregroundColor(AiRedesignPalette.emeraldPillFg)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
-                    } else {
-                        Label(store.whoopConnected ? "WHOOP 100 Hz lista" : "WHOOP sin conectar", systemImage: "waveform.path.ecg")
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(store.whoopConnected ? AiRedesignPalette.emeraldPillFg : DetailSemanticColors.strainWarm)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(store.whoopConnected ? AiRedesignPalette.emeraldPillBg : DetailSemanticColors.strainWarm.opacity(0.14)))
                     }
 
                     Label(store.liveStrengthSession.startedFromWatch ? "Watch en directo" : "Bi-muñeca lista", systemImage: "applewatch")
@@ -787,15 +799,24 @@ struct WorkoutAIExerciseLoggerSheet: View {
         isAnalyzingExercise = true
         analysisBanner = nil
 
-        let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
-            inputText: name,
-            explicitTrackingMode: nil,
-            explicitSets: nil,
-            apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
-            selectedModel: store.selectedGeminiModel,
-            allowCloudAI: store.effectiveCloudAIAllowed,
-            allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
-        )
+        let res: AIAnalyzedExercisesResponse
+        if !store.effectiveCloudAIAllowed || store.coachAIEngine == .appleIntelligence {
+            res = await AppleIntelligenceCoachService.shared.analyzeStrengthExercisesOnDevice(
+                inputText: name,
+                explicitTrackingMode: nil,
+                explicitSets: nil
+            )
+        } else {
+            res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
+                inputText: name,
+                explicitTrackingMode: nil,
+                explicitSets: nil,
+                apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
+                selectedModel: store.selectedGeminiModel,
+                allowCloudAI: store.effectiveCloudAIAllowed,
+                allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
+            )
+        }
 
         isAnalyzingExercise = false
         if let first = res.exercises.first {
@@ -815,7 +836,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
                 }
             }
             analysisBanner = res.usedLiveAI
-                ? "Músculos detectados con Gemini IA (\(res.modelUsed))."
+                ? "Músculos detectados con \(res.modelUsed)."
                 : "Músculos detectados con motor biomecánico local."
         }
     }
@@ -828,18 +849,25 @@ struct WorkoutAIExerciseLoggerSheet: View {
         isAnalyzingFreeText = true
         freeTextStatus = nil
 
-        let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
-            inputText: raw,
-            apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
-            selectedModel: store.selectedGeminiModel,
-            allowCloudAI: store.effectiveCloudAIAllowed,
-            allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
-        )
+        let res: AIAnalyzedExercisesResponse
+        if !store.effectiveCloudAIAllowed || store.coachAIEngine == .appleIntelligence {
+            res = await AppleIntelligenceCoachService.shared.analyzeStrengthExercisesOnDevice(
+                inputText: raw
+            )
+        } else {
+            res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
+                inputText: raw,
+                apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
+                selectedModel: store.selectedGeminiModel,
+                allowCloudAI: store.effectiveCloudAIAllowed,
+                allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
+            )
+        }
 
         isAnalyzingFreeText = false
         freeTextParsed = res.exercises
         freeTextStatus = res.usedLiveAI
-            ? "✓ \(res.exercises.count) ejercicio(s) interpretados con Gemini IA (\(res.modelUsed))."
+            ? "✓ \(res.exercises.count) ejercicio(s) interpretados con \(res.modelUsed)."
             : "✓ \(res.exercises.count) ejercicio(s) interpretados en local."
     }
 
@@ -870,15 +898,24 @@ struct WorkoutAIExerciseLoggerSheet: View {
                 usedAI = false
             } else {
                 isAnalyzingExercise = true
-                let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
-                    inputText: cleanName,
-                    explicitTrackingMode: trackingMode,
-                    explicitSets: setsDraft,
-                    apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
-                    selectedModel: store.selectedGeminiModel,
-                    allowCloudAI: store.effectiveCloudAIAllowed,
-                    allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
-                )
+                let res: AIAnalyzedExercisesResponse
+                if !store.effectiveCloudAIAllowed || store.coachAIEngine == .appleIntelligence {
+                    res = await AppleIntelligenceCoachService.shared.analyzeStrengthExercisesOnDevice(
+                        inputText: cleanName,
+                        explicitTrackingMode: trackingMode,
+                        explicitSets: setsDraft
+                    )
+                } else {
+                    res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
+                        inputText: cleanName,
+                        explicitTrackingMode: trackingMode,
+                        explicitSets: setsDraft,
+                        apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
+                        selectedModel: store.selectedGeminiModel,
+                        allowCloudAI: store.effectiveCloudAIAllowed,
+                        allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
+                    )
+                }
                 isAnalyzingExercise = false
                 if let first = res.exercises.first {
                     muscles = first.muscleBreakdown

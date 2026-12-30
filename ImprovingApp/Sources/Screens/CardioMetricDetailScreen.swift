@@ -761,7 +761,9 @@ struct CardioMetricDetailScreen: View {
         }()
         let insightLong: String = {
             guard let r = rec, let e = eval else {
-                return "Tras tus sesiones con Apple Watch, WHOOP o Helio Strap, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
+                return AppDistributionChannel.supportsProprietaryWearableProtocols
+                    ? "Tras tus sesiones con Apple Watch, WHOOP o Helio Strap, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
+                    : "Tras tus sesiones con Apple Watch o un sensor cardíaco Bluetooth, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
             }
             return "Tu última recuperación de frecuencia cardíaca fue de \(Int(r.value.rounded())) ppm (\(e.categoryTitle))." + (avgHrr.map { " El promedio del período seleccionado se sitúa en \($0) ppm." } ?? "")
         }()

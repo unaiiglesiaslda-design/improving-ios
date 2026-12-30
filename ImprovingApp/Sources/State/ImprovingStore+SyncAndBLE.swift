@@ -209,6 +209,10 @@ extension ImprovingStore {
     /// Checks the CI-published GitHub Release `version.json` (zero secrets, zero disk cache) and surfaces
     /// an in-app `"Actualización disponible"` banner on `HoyScreen` whenever a newer TestFlight build exists.
     func checkForAppUpdate(force: Bool = false) async {
+        guard AppDistributionChannel.supportsTestFlightUpdater else {
+            availableAppUpdate = nil
+            return
+        }
         let now = Date().timeIntervalSince1970
         if !force && (now - lastAppUpdateCheckEpoch) < 900.0 { return }
         guard !appUpdateCheckInProgress else { return }
@@ -247,6 +251,7 @@ extension ImprovingStore {
     }
 
     func openTestFlightForUpdate() {
+        guard AppDistributionChannel.supportsTestFlightUpdater else { return }
         #if os(iOS)
         let primaryURL = AppUpdateChecker.resolvedSafeUpdateURL(from: availableAppUpdate?.testflightUrl)
         UIApplication.shared.open(primaryURL, options: [:]) { opened in

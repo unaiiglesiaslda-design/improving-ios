@@ -9,6 +9,7 @@ struct DispositivosScreen: View {
     var onNavigate: (OverlayRoute) -> Void = { _ in }
 
     @State private var searchQuery: String = ""
+    @State private var showLegalInfoSheet: Bool = false
 
     var body: some View {
         let norms = store.personalizedNorms
@@ -26,7 +27,12 @@ struct DispositivosScreen: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(BevelColors.textMuted)
-                    TextField("Buscar ajustes (VFC, alarma, WHOOP, Helio, iCloud…)", text: $searchQuery)
+                    TextField(
+                        AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "Buscar ajustes (VFC, alarma, WHOOP, Helio, iCloud…)"
+                            : "Buscar ajustes (VFC, alarma, Salud, IA, iCloud…)",
+                        text: $searchQuery
+                    )
                         .font(ImprovingFont.body(13.5))
                         .foregroundColor(BevelColors.textPrimary)
                         .autocorrectionDisabled()
@@ -64,6 +70,9 @@ struct DispositivosScreen: View {
         .onAppear {
             store.refreshStorageAndCloudStatus()
         }
+        .sheet(isPresented: $showLegalInfoSheet) {
+            LegalAndMedicalInfoSheet(initialSection: .privacyAndTerms)
+        }
     }
 
     // MARK: - Search Results
@@ -79,7 +88,11 @@ struct DispositivosScreen: View {
                     Text("Sin resultados para «\(searchQuery)»")
                         .font(ImprovingFont.cardTitle(14))
                         .foregroundColor(BevelColors.textPrimary)
-                    Text("Prueba con palabras como VFC, WHOOP, Helio, alarma, siesta, IA, modo oscuro, iCloud o caché.")
+                    Text(
+                        AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "Prueba con palabras como VFC, WHOOP, Helio, alarma, siesta, IA, modo oscuro, iCloud o caché."
+                            : "Prueba con palabras como VFC, Salud, Bluetooth, alarma, siesta, IA, modo oscuro, iCloud o caché."
+                    )
                         .font(ImprovingFont.caption(11.5))
                         .foregroundColor(BevelColors.textSecondary)
                         .multilineTextAlignment(.center)
@@ -137,7 +150,7 @@ struct DispositivosScreen: View {
                             Text(profile.fullName.isEmpty ? "Tu Perfil Fisiológico" : profile.fullName)
                                 .font(ImprovingFont.cardTitle(16))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("\(age) años · \(Int(profile.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profile.weightKg)) kg · VFC \(store.hrvCalculationMethod.shortLabel)")
+                            Text("\(age) años · \(Int(profile.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profile.weightKg)) kg · VFC \(AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod))")
                                 .font(ImprovingFont.caption(11.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .lineLimit(1)
@@ -192,18 +205,43 @@ struct DispositivosScreen: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !store.whoopConnected && (store.helioConnected || store.helioHasSavedStrap || store.helioTelemetry.hasAuthKey || store.latestHelioHealthKitSyncDate != nil) {
-                        HelioSettingsSummaryChip(
-                            telemetry: store.helioTelemetry,
-                            isConnected: store.helioConnected,
-                            onTap: { onNavigate(.settingsHelio) }
-                        )
+                    if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                        if !store.whoopConnected && (store.helioConnected || store.helioHasSavedStrap || store.helioTelemetry.hasAuthKey || store.latestHelioHealthKitSyncDate != nil) {
+                            HelioSettingsSummaryChip(
+                                telemetry: store.helioTelemetry,
+                                isConnected: store.helioConnected,
+                                onTap: { onNavigate(.settingsHelio) }
+                            )
+                        } else {
+                            WhoopSettingsSummaryChip(
+                                telemetry: store.liveBleTelemetry,
+                                isConnected: store.whoopConnected,
+                                onTap: { onNavigate(.settingsWhoop) }
+                            )
+                        }
                     } else {
-                        WhoopSettingsSummaryChip(
-                            telemetry: store.liveBleTelemetry,
-                            isConnected: store.whoopConnected,
-                            onTap: { onNavigate(.settingsWhoop) }
-                        )
+                        Button {
+                            AppHaptics.selection()
+                            onNavigate(.settingsHelio)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(store.helioConnected ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(store.helioConnected ? (store.helioLiveHrBpm.map { "\($0) ppm" } ?? "BLE ✓") : "Sensor BLE")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     Button {
@@ -261,8 +299,8 @@ struct DispositivosScreen: View {
                 icon: "waveform.path.ecg",
                 iconColor: BevelColors.greenPrimary,
                 title: "Motor fisiológico y calibración",
-                subtitle: "VFC \(store.hrvCalculationMethod.displayName) · Base \(store.hrvCalculationMethod.baselineWindowDays)d · Fusión de fuentes",
-                badge: store.hrvCalculationMethod.shortLabel,
+                subtitle: "VFC \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays)d",
+                badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                 badgeColor: BevelColors.greenPrimary
             ) {
                 onNavigate(.settingsPhysiology)
@@ -275,7 +313,9 @@ struct DispositivosScreen: View {
                 icon: "sensor.tag.radiowaves.forward.fill",
                 iconColor: BevelColors.redAlert,
                 title: "Sensores y Apple Salud",
-                subtitle: "WHOOP BLE, Helio Strap, Apple Health y Atajos",
+                subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                    ? "WHOOP BLE, Helio Strap, Apple Health y Atajos"
+                    : "Apple Health, sensores cardíacos Bluetooth y Atajos",
                 badge: activeSensorBadge,
                 badgeColor: BevelColors.emeraldEnd
             ) {
@@ -352,32 +392,49 @@ struct DispositivosScreen: View {
 
             Divider().background(BevelColors.divider).padding(.leading, 52)
 
-            let installed = AppUpdateChecker.installedVersionAndBuild()
-            let pendingUpd = store.availableAppUpdate
             SettingsMenuRowView(
-                icon: pendingUpd != nil ? "arrow.down.app.fill" : "checkmark.seal.fill",
-                iconColor: pendingUpd != nil ? BevelColors.skyBlue : BevelColors.textSecondary,
-                title: pendingUpd != nil ? "Actualización disponible (v\(pendingUpd!.version))" : "Actualizaciones de Improving",
-                subtitle: pendingUpd != nil
-                    ? "Instalada v\(installed.version) (#\(installed.build)) · Toca para abrir TestFlight"
-                    : (store.appUpdateCheckInProgress
-                        ? "Comprobando última build…"
-                        : (store.lastAppUpdateStatusLabel ?? "v\(installed.version) (Build \(installed.build)) · Toca para comprobar")),
-                badge: pendingUpd != nil ? "Nueva" : nil,
-                badgeColor: BevelColors.skyBlue
+                icon: "doc.text.magnifyingglass",
+                iconColor: BevelColors.skyBlue,
+                title: "Privacidad, Términos y Fuentes clínicas",
+                subtitle: "Aviso de bienestar, bibliografía científica y normas de comunidad"
             ) {
-                if pendingUpd != nil {
-                    store.openTestFlightForUpdate()
-                } else {
-                    Task { await store.checkForAppUpdate(force: true) }
+                showLegalInfoSheet = true
+            }
+
+            if AppDistributionChannel.supportsTestFlightUpdater {
+                Divider().background(BevelColors.divider).padding(.leading, 52)
+
+                let installed = AppUpdateChecker.installedVersionAndBuild()
+                let pendingUpd = store.availableAppUpdate
+                SettingsMenuRowView(
+                    icon: pendingUpd != nil ? "arrow.down.app.fill" : "checkmark.seal.fill",
+                    iconColor: pendingUpd != nil ? BevelColors.skyBlue : BevelColors.textSecondary,
+                    title: pendingUpd != nil ? "Actualización disponible (v\(pendingUpd!.version))" : "Actualizaciones de Improving",
+                    subtitle: pendingUpd != nil
+                        ? "Instalada v\(installed.version) (#\(installed.build)) · Toca para abrir TestFlight"
+                        : (store.appUpdateCheckInProgress
+                            ? "Comprobando última build…"
+                            : (store.lastAppUpdateStatusLabel ?? "v\(installed.version) (Build \(installed.build)) · Toca para comprobar")),
+                    badge: pendingUpd != nil ? "Nueva" : nil,
+                    badgeColor: BevelColors.skyBlue
+                ) {
+                    if pendingUpd != nil {
+                        store.openTestFlightForUpdate()
+                    } else {
+                        Task { await store.checkForAppUpdate(force: true) }
+                    }
                 }
             }
         }
     }
 
     private var activeSensorBadge: String? {
-        if store.whoopConnected { return "WHOOP ✓" }
-        if store.helioConnected { return "Helio ✓" }
+        if AppDistributionChannel.supportsProprietaryWearableProtocols {
+            if store.whoopConnected { return "WHOOP ✓" }
+            if store.helioConnected { return "Helio ✓" }
+        } else if store.helioConnected {
+            return "BLE ✓"
+        }
         if store.healthKitAuthorized { return "Salud ✓" }
         return nil
     }

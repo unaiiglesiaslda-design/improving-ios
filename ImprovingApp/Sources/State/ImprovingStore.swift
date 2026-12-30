@@ -1064,7 +1064,7 @@ final class ImprovingStore {
     var importStatus: ExportImportStatus = ExportImportStatus()
     var geminiApiKey: String = ""
     var selectedGeminiModel: String = "auto"
-    var coachAIEngine: CoachAIEngine = .gemini
+    var coachAIEngine: CoachAIEngine = CoachAIEngine.defaultForCurrentBuild
     var calendarSyncEnabled: Bool = false
     var calendarPrivacyMode: CalendarPrivacyMode = .categoriesOnly
     var selectedCalendarIds: Set<String> = []
@@ -1075,7 +1075,7 @@ final class ImprovingStore {
     var calendarStatusMessage: String = ""
     @ObservationIgnored var calendarLastRefreshEpoch: TimeInterval = 0
     @ObservationIgnored var calendarRefreshing: Bool = false
-    var cloudAIEnabled: Bool = true
+    var cloudAIEnabled: Bool = AppDistributionChannel.supportsCloudGemini
     var allowKeylessAIFallback: Bool = false
     var redactPIIFromAI: Bool = false
     var hideAiMessages: Bool = false
@@ -1088,6 +1088,7 @@ final class ImprovingStore {
     var dismissedAppUpdateKey: String = UserDefaults.standard.string(forKey: "improving_dismissed_app_update_key_v1") ?? ""
 
     var visibleAppUpdateBanner: AppUpdateManifest? {
+        guard AppDistributionChannel.supportsTestFlightUpdater else { return nil }
         guard let upd = availableAppUpdate, upd.releaseKey != dismissedAppUpdateKey else { return nil }
         return upd
     }
@@ -1102,7 +1103,7 @@ final class ImprovingStore {
     }
 
     var effectiveCloudAIAllowed: Bool {
-        cloudAIEnabled && coachAIEngine.allowsCloudGemini
+        AppDistributionChannel.supportsCloudGemini && cloudAIEnabled && coachAIEngine.allowsCloudGemini
     }
     var persistenceRecoveryNotice: String? = nil
     var coachMessages: [CoachChatMessage] = []
@@ -1254,7 +1255,9 @@ final class ImprovingStore {
         }
         // Strict zero-fabrication policy: NEVER generate fake simulatedHistory or fake meals/strength sets!
         lastActiveCalendarDayIso = isoFormatter.string(from: Date())
-        bindWhoopBle()
+        if AppDistributionChannel.supportsProprietaryWearableProtocols {
+            bindWhoopBle()
+        }
         bindHelioBle()
         bindHealthKit()
         if persistenceURL == nil {

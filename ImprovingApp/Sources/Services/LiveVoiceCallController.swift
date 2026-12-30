@@ -1726,7 +1726,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             }
 
             let replyText: String
-            if engine == .appleIntelligence,
+            if (engine == .appleIntelligence || !AppDistributionChannel.supportsCloudGemini),
                let appleRes = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
                    prompt: voiceScopedPrompt,
                    fullContextJson: ctx.json,
@@ -1737,6 +1737,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                    memoryNotes: memories,
                    goalMode: gMode,
                    dateIso: dateIso,
+                   isVoiceMode: true,
                    actionExecutor: executor
                ) {
                 replyText = appleRes.text

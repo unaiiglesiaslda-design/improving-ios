@@ -361,6 +361,8 @@ extension ImprovingStore {
                 card = await AppleIntelligenceCoachService.shared.generateSectionCoaching(
                     section: section,
                     fullContextJson: ctx.json,
+                    sectionFacts: secFacts.facts,
+                    previousHeadline: prevHead,
                     userName: userName,
                     tone: tone,
                     detailLevel: detail,

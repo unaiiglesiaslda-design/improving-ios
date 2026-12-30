@@ -246,6 +246,8 @@ private struct AmigosAuthOnboardingView: View {
     @State private var didSeedName: Bool = false
     @State private var pendingAppleNonce: String = ""
     @State private var showPasswordRecoverySheet: Bool = false
+    @State private var acceptedCommunityTerms: Bool = false
+    @State private var showLegalTermsSheet: Bool = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -277,7 +279,9 @@ private struct AmigosAuthOnboardingView: View {
                                 Text("Entrena unido, lleven el reloj que lleven")
                                     .font(.system(size: 16.5, weight: .bold, design: .rounded))
                                     .foregroundColor(AiRedesignPalette.textPrimary)
-                                Text("Pulso diario, momentos, podios en equipo y retos 1v1 entre WHOOP, Apple Watch y Helio Strap.")
+                                Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                     ? "Pulso diario, momentos, podios en equipo y retos 1v1 entre WHOOP, Apple Watch y Helio Strap."
+                                     : "Pulso diario, momentos, podios en equipo y retos 1v1 con tus amigos desde Apple Watch, iPhone o sensores Bluetooth.")
                                     .font(ImprovingFont.body(12.5))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -325,9 +329,15 @@ private struct AmigosAuthOnboardingView: View {
                         }
 
                         HStack(spacing: 6) {
-                            wearableChip("WHOOP 4.0 / 5.0", color: DetailSemanticColors.recoveryGreen)
-                            wearableChip("Apple Watch", color: AiRedesignPalette.primaryAccent)
-                            wearableChip("Helio Strap", color: DetailSemanticColors.strainWarm)
+                            if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                                wearableChip("WHOOP 4.0 / 5.0", color: DetailSemanticColors.recoveryGreen)
+                                wearableChip("Apple Watch", color: AiRedesignPalette.primaryAccent)
+                                wearableChip("Helio Strap", color: DetailSemanticColors.strainWarm)
+                            } else {
+                                wearableChip("Apple Watch", color: AiRedesignPalette.primaryAccent)
+                                wearableChip("Apple Salud", color: DetailSemanticColors.recoveryGreen)
+                                wearableChip("Sensores FC BLE", color: DetailSemanticColors.strainWarm)
+                            }
                         }
 
                         VStack(alignment: .leading, spacing: 7) {
@@ -473,8 +483,42 @@ private struct AmigosAuthOnboardingView: View {
                     }
                 }
 
+                if isSignUpMode {
+                    HStack(alignment: .top, spacing: 10) {
+                        Button {
+                            AppHaptics.selection()
+                            acceptedCommunityTerms.toggle()
+                        } label: {
+                            Image(systemName: acceptedCommunityTerms ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundColor(acceptedCommunityTerms ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                                .padding(.top, 1)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Acepto las Normas de comunidad (tolerancia cero ante abusos o contenido ofensivo) y la Política de privacidad de Improving.")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Leer Términos, Normas y Privacidad") {
+                                AppHaptics.selection()
+                                showLegalTermsSheet = true
+                            }
+                            .font(ImprovingFont.microLabel(11))
+                            .foregroundColor(BevelColors.skyBlue)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 Button {
                     AppHaptics.mediumImpact()
+                    if isSignUpMode && !acceptedCommunityTerms {
+                        friends.errorMessage = "Debes aceptar las Normas de comunidad y la Política de privacidad para crear tu cuenta."
+                        return
+                    }
                     Task {
                         if isSignUpMode {
                             await friends.signUp(email: email, password: password, displayName: displayName, store: store)
@@ -503,6 +547,7 @@ private struct AmigosAuthOnboardingView: View {
                             )
                         )
                     )
+                    .opacity(isSignUpMode && !acceptedCommunityTerms ? 0.55 : 1.0)
                 }
                 .disabled(friends.isAuthBusy)
                 .buttonStyle(.plain)
@@ -534,6 +579,9 @@ private struct AmigosAuthOnboardingView: View {
         }
         .sheet(isPresented: $showPasswordRecoverySheet) {
             PasswordRecoverySheet(store: store, friends: friends, initialEmail: email)
+        }
+        .sheet(isPresented: $showLegalTermsSheet) {
+            LegalAndMedicalInfoSheet(initialSection: .communityGuidelines)
         }
     }
 

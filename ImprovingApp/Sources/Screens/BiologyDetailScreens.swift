@@ -770,6 +770,12 @@ struct LabReportScannerSheet: View {
                                     .font(ImprovingFont.caption(12))
                                     .foregroundColor(DetailSemanticColors.strainWarm)
                             }
+
+                            Text(AppDistributionChannel.medicalDisclaimerShort)
+                                .font(.system(size: 10.5, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
                         }
                         .padding(16)
                     }
@@ -998,15 +1004,24 @@ struct LabReportScannerSheet: View {
         let allowCloud = store.effectiveCloudAIAllowed
         let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
 
+        let useLocalAppleLabs = !allowCloud || !AppDistributionChannel.supportsCloudGemini || store.coachAIEngine == .appleIntelligence
         Task {
-            let res = await GeminiCoachService.shared.analyzeLabReportWithAI(
-                pageImagesData: jpegs,
-                extractedPdfText: pdfTxt,
-                apiKey: key,
-                selectedModel: model,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless
-            )
+            let res: (report: LabReportRecord?, errorMessage: String?)
+            if useLocalAppleLabs {
+                res = await AppleIntelligenceCoachService.shared.analyzeLabReportOnDevice(
+                    pageImagesData: jpegs,
+                    extractedPdfText: pdfTxt
+                )
+            } else {
+                res = await GeminiCoachService.shared.analyzeLabReportWithAI(
+                    pageImagesData: jpegs,
+                    extractedPdfText: pdfTxt,
+                    apiKey: key,
+                    selectedModel: model,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless
+                )
+            }
             await MainActor.run {
                 isAnalyzing = false
                 if let rep = res.report {

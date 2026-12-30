@@ -2294,22 +2294,33 @@ struct MealComposerSheet: View {
                 finalJpegs = existingJpegs
             }
 
-            let est = await GeminiCoachService.shared.analyzeMealWithAI(
-                descriptionText: desc,
-                jpegImagesData: finalJpegs,
-                visionPreprocess: vision,
-                savedFoodsContext: savedFoods,
-                refinementPrevious: nil,
-                refinementInstruction: nil,
-                depthMetrics: bestDepth,
-                matchedDishware: dishware,
-                implicitContext: implicitCtx,
-                maxPrecisionPro: useProConsensus,
-                apiKey: key,
-                selectedModel: model,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless
-            )
+            let est: AnalyzedMealEstimate
+            if !allowCloud || !AppDistributionChannel.supportsCloudGemini || store.coachAIEngine == .appleIntelligence {
+                est = await AppleIntelligenceCoachService.shared.analyzeMealOnDevice(
+                    descriptionText: desc,
+                    visionPreprocess: vision,
+                    savedFoodsContext: savedFoods,
+                    refinementPrevious: nil,
+                    refinementInstruction: nil
+                )
+            } else {
+                est = await GeminiCoachService.shared.analyzeMealWithAI(
+                    descriptionText: desc,
+                    jpegImagesData: finalJpegs,
+                    visionPreprocess: vision,
+                    savedFoodsContext: savedFoods,
+                    refinementPrevious: nil,
+                    refinementInstruction: nil,
+                    depthMetrics: bestDepth,
+                    matchedDishware: dishware,
+                    implicitContext: implicitCtx,
+                    maxPrecisionPro: useProConsensus,
+                    apiKey: key,
+                    selectedModel: model,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless
+                )
+            }
             await MainActor.run {
                 if let v = vision { visionPreprocess = v }
                 if let dw = dishware { matchedDishware = dw }
@@ -2356,22 +2367,33 @@ struct MealComposerSheet: View {
         let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
 
         Task {
-            let est = await GeminiCoachService.shared.analyzeMealWithAI(
-                descriptionText: naturalDescription,
-                jpegImagesData: jpegs,
-                visionPreprocess: vision,
-                savedFoodsContext: savedFoods,
-                refinementPrevious: snapshot,
-                refinementInstruction: instruction,
-                depthMetrics: bestDepth,
-                matchedDishware: dishware,
-                implicitContext: implicitCtx,
-                maxPrecisionPro: false,
-                apiKey: key,
-                selectedModel: model,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless
-            )
+            let est: AnalyzedMealEstimate
+            if !allowCloud || !AppDistributionChannel.supportsCloudGemini || store.coachAIEngine == .appleIntelligence {
+                est = await AppleIntelligenceCoachService.shared.analyzeMealOnDevice(
+                    descriptionText: naturalDescription,
+                    visionPreprocess: vision,
+                    savedFoodsContext: savedFoods,
+                    refinementPrevious: snapshot,
+                    refinementInstruction: instruction
+                )
+            } else {
+                est = await GeminiCoachService.shared.analyzeMealWithAI(
+                    descriptionText: naturalDescription,
+                    jpegImagesData: jpegs,
+                    visionPreprocess: vision,
+                    savedFoodsContext: savedFoods,
+                    refinementPrevious: snapshot,
+                    refinementInstruction: instruction,
+                    depthMetrics: bestDepth,
+                    matchedDishware: dishware,
+                    implicitContext: implicitCtx,
+                    maxPrecisionPro: false,
+                    apiKey: key,
+                    selectedModel: model,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless
+                )
+            }
             await MainActor.run {
                 isAnalyzingAI = false
                 applyAnalyzedEstimate(est)

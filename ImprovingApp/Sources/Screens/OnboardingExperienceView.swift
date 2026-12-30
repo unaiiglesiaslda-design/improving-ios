@@ -58,14 +58,18 @@ struct OnboardingExperienceView: View {
                 eyebrowBg: BevelColors.greenSoftBg,
                 eyebrowColor: BevelColors.emeraldEnd,
                 title: "Entiende tu cuerpo al milímetro",
-                subtitle: "Analiza tu VFC RMSSD durante todo el sueño, frecuencia en reposo, esfuerzo y recuperación real — sincronizado con Apple Salud, WHOOP BLE o Amazfit Helio Strap sin inventar datos.",
+                subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                    ? "Analiza tu VFC RMSSD durante todo el sueño, frecuencia en reposo, esfuerzo y recuperación real — sincronizado con Apple Salud, WHOOP BLE o Amazfit Helio Strap sin inventar datos."
+                    : "Analiza tu VFC RMSSD durante todo el sueño, frecuencia en reposo, esfuerzo y recuperación real — sincronizado directamente con Apple Salud, Apple Watch y sensores Bluetooth sin inventar datos.",
                 floatingBadges: [
                     ("VFC RMSSD", "78 ms"),
                     ("Recuperación", "91%"),
                     ("Sensores", "En vivo")
                 ],
                 highlights: [
-                    "Cálculo RMSSD durante todo el sueño (estándar clínico / WHOOP)",
+                    AppDistributionChannel.supportsProprietaryWearableProtocols
+                        ? "Cálculo RMSSD durante todo el sueño (estándar clínico / WHOOP)"
+                        : "Cálculo RMSSD latido a latido durante todo el sueño (estándar clínico)",
                     "Histórico navegable de 7 días hasta 1 año completo",
                     "Sincronización automática en segundo plano sin datos falsos"
                 ]
@@ -574,7 +578,11 @@ private struct SensorsAndPrivacyStepView: View {
                         }
                     }
 
-                    Text("Tus métricas biométricas se procesan localmente en tu iPhone. Puedes sincronizar desde Apple Salud, Atajos en segundo plano o tu pulsera WHOOP BLE en cualquier momento.")
+                    Text(
+                        AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "Tus métricas biométricas se procesan localmente en tu iPhone. Puedes sincronizar desde Apple Salud, Atajos en segundo plano o tu pulsera WHOOP BLE en cualquier momento."
+                            : "Tus métricas biométricas se procesan localmente en tu iPhone. Puedes sincronizar desde Apple Salud, Atajos en segundo plano o sensores cardíacos Bluetooth en cualquier momento."
+                    )
                         .font(ImprovingFont.body(13.5))
                         .foregroundColor(BevelColors.textSecondary)
                         .lineSpacing(2)
@@ -607,8 +615,12 @@ private struct SensorsAndPrivacyStepView: View {
                         icon: "wave.3.right.circle.fill",
                         tint: BevelColors.periwinkleStart,
                         softBg: BevelColors.indigoSoftBg,
-                        title: "WHOOP 4.0 / 5.0 y Amazfit Helio Strap",
-                        subtitle: "Conexión BLE directa en 1 paso (VFC nocturna completa, sueño, SpO₂ y exportación opcional a Apple Salud).",
+                        title: AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "WHOOP 4.0 / 5.0 y Amazfit Helio Strap"
+                            : "Monitores cardíacos Bluetooth (BLE)",
+                        subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "Conexión BLE directa en 1 paso (VFC nocturna completa, sueño, SpO₂ y exportación opcional a Apple Salud)."
+                            : "Conecta bandas de pecho o brazaletes ópticos Bluetooth estándar (0x180D) para frecuencia cardíaca en vivo.",
                         badge: "En Ajustes",
                         active: false,
                         action: onContinue

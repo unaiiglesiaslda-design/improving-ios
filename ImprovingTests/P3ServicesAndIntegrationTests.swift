@@ -9517,4 +9517,162 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(goalProg.currentValue, 34_000, accuracy: 0.1)
         XCTAssertTrue(goalProg.isCompleted)
     }
+
+    func testV1230HelioNocturnalHrvProtectionAndFriendsPhase2Analytics() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let sleepStart: Int64 = 1_798_416_000 // 2026-12-28 00:00:00 UTC
+        let sleepEnd: Int64 = sleepStart + 7 * 3600
+
+        // 1. Pre-bed (-10m) & post-wake (+20m) low awake RMSSD readings (28–32 ms) MUST NOT drag down sleeping RMSSD (80 ms)!
+        var rmssdRecords: [HelioHrvRmssdRecord] = []
+        for m in -15..<0 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: 30))
+        }
+        for m in 0..<420 where m % 5 == 0 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: (m % 10 == 0) ? 70 : 90))
+        }
+        for m in 425..<450 {
+            rmssdRecords.append(HelioHrvRmssdRecord(timestamp: sleepStart + Int64(m * 60), tzQuarters: 0, rmssdMs: 28))
+        }
+        let hrvRes = HelioHistoryDayAggregator.computeNocturnalHelioHrv(
+            allRmssd: rmssdRecords,
+            allSdnn: [],
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            stages: [],
+            offWristEpochs: [],
+            sleepMidEpoch: (sleepStart + sleepEnd) / 2,
+            method: .bevel
+        )
+        XCTAssertNotNil(hrvRes)
+        if let h = hrvRes {
+            XCTAssertGreaterThan(h.hrvMs, 72.0)
+            XCTAssertLessThan(h.hrvMs, 88.0)
+        }
+    }
+
+    @MainActor
+    func testV1240DualFlavorAppleIntelligenceV2AndUgcModeration() throws {
+        // 1. Apple Intelligence v2 intent classifier routes domain questions accurately
+        XCTAssertEqual(ApplePromptIntent.classify("¿Por qué bajó mi sueño profundo y la latencia anoche?"), .sleep)
+        XCTAssertEqual(ApplePromptIntent.classify("¿Qué debería cenar para llegar a mi objetivo de proteína y kcal?"), .nutrition)
+        XCTAssertEqual(ApplePromptIntent.classify("¿Qué rutina de fuerza hago hoy si tengo piernas fatigadas?"), .fitness)
+        XCTAssertEqual(ApplePromptIntent.classify("¿Qué significa mi vitamina D, ferritina y HbA1c en la analítica?"), .biologyLabs)
+        XCTAssertEqual(ApplePromptIntent.classify("¿Por qué está baja mi recuperación y VFC hoy?"), .recovery)
+        XCTAssertEqual(ApplePromptIntent.classify("Mi estrés mental y batería corporal hoy"), .stressEnergy)
+
+        // 2. Intent-scoped context precomputes exact baseline deltas & injects recovery drivers, muscles & labs
+        let sampleJson = """
+        {
+          "fecha_seleccionada": "2026-12-30",
+          "perfil": { "edad": 25, "peso_kg": 72.0, "meta_sueno_h": 8.0 },
+          "metricas_hoy": { "recuperacion_pct": 84, "vfc_ms": 88.0, "fc_reposo_ppm": 48.0, "sueno_pct": 90, "sueno_duracion": "7h 52m" },
+          "lineas_base_7d_30d": { "recuperacion_media_30d": 72, "vfc_media_30d": 75.0, "fcr_media_30d": 51.0 },
+          "precision_y_confianza": {
+            "drivers_recuperacion": [
+              { "factor": "VFC nocturna", "delta_pts": 11, "detalle": "+17% vs base" }
+            ]
+          },
+          "frescura_muscular": {
+            "musculos_frescos": ["Pectorales", "Espalda"],
+            "musculos_fatigados": ["Cuádriceps"],
+            "auto_deload_activo": false
+          },
+          "analiticas_recientes": [
+            { "nombre": "Vitamina D (25-OH)", "valor": 24.0, "unidad": "ng/mL", "estado": "Bajo" }
+          ]
+        }
+        """
+        let recBrief = AppleIntelligenceCoachService.buildIntentScopedBiometricSummary(
+            from: sampleJson,
+            userName: "Aitor",
+            intent: .recovery
+        )
+        XCTAssertTrue(recBrief.contains("+12% vs base 72%"))
+        XCTAssertTrue(recBrief.contains("VFC nocturna (+11 pts)"))
+
+        let fitBrief = AppleIntelligenceCoachService.buildIntentScopedBiometricSummary(
+            from: sampleJson,
+            userName: "Aitor",
+            intent: .fitness
+        )
+        XCTAssertTrue(fitBrief.contains("Pectorales"))
+        XCTAssertTrue(fitBrief.contains("Cuádriceps"))
+
+        let labBrief = AppleIntelligenceCoachService.buildIntentScopedBiometricSummary(
+            from: sampleJson,
+            userName: "Aitor",
+            intent: .biologyLabs
+        )
+        XCTAssertTrue(labBrief.contains("Vitamina D (25-OH)"))
+
+        // 3. Expanded local blood lab clinical parser extracts key Spanish biomarkers
+        let ocrLabText = """
+        RESULTADOS ANALITICA GENERAL
+        Glucosa basal: 86 mg/dL
+        HbA1c: 5,1 %
+        Vitamina D (25-OH): 26,4 ng/mL
+        Ferritina: 92 ng/mL
+        TSH: 1,85 uUI/mL
+        Colesterol HDL: 64 mg/dL
+        Colesterol LDL: 98 mg/dL
+        """
+        let parsedLabs = AppleIntelligenceCoachService.parseExpandedLabBiomarkersLocally(from: ocrLabText)
+        XCTAssertGreaterThanOrEqual(parsedLabs.count, 6)
+        let vitD = try XCTUnwrap(parsedLabs.first(where: { $0.name.contains("Vitamina D") }))
+        XCTAssertEqual(vitD.value, 26.4, accuracy: 0.05)
+        XCTAssertEqual(vitD.status, .low)
+
+        // 4. AppDistributionChannel engine availability & legal/medical metadata invariants
+        XCTAssertFalse(AppDistributionChannel.medicalDisclaimerShort.isEmpty)
+        XCTAssertGreaterThanOrEqual(AppDistributionChannel.scientificReferences.count, 4)
+        XCTAssertTrue(CoachAIEngine.availableCases.contains(.appleIntelligence))
+        XCTAssertTrue(CoachAIEngine.availableCases.contains(.disabled))
+        if AppDistributionChannel.isAppStoreBuild {
+            XCTAssertFalse(AppDistributionChannel.supportsCloudGemini)
+            XCTAssertFalse(AppDistributionChannel.supportsProprietaryWearableProtocols)
+            XCTAssertFalse(AppDistributionChannel.supportsTestFlightUpdater)
+            XCTAssertFalse(CoachAIEngine.availableCases.contains(.gemini))
+            XCTAssertFalse(CoachAIEngine.availableCases.contains(.hybrid))
+            XCTAssertEqual(CoachAIEngine.gemini.resolvedForCurrentBuild, .appleIntelligence)
+        } else {
+            XCTAssertTrue(AppDistributionChannel.supportsCloudGemini)
+            XCTAssertTrue(AppDistributionChannel.supportsProprietaryWearableProtocols)
+            XCTAssertTrue(AppDistributionChannel.supportsTestFlightUpdater)
+            XCTAssertEqual(CoachAIEngine.availableCases.count, 4)
+        }
+
+        // 5. Amigos UGC Moderation: blocked users are immediately filtered out of acceptedFriends, requests & challenges
+        let svc = ImprovingFriendsService(useKeychain: false)
+        svc.session = SocialAuthSession(
+            accessToken: "a.b.c",
+            refreshToken: "r",
+            userId: "me",
+            email: "me@example.com",
+            expiresAtEpoch: Date().timeIntervalSince1970 + 3600
+        )
+        let goodProf = SocialProfile(
+            userId: "good", friendCode: "IMPR-11111", displayName: "Ana",
+            avatarEmoji: "🏃", avatarColorHex: "10B981", wearableBadge: "Apple Watch",
+            stealthMode: false, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: false, updatedAt: nil
+        )
+        let badProf = SocialProfile(
+            userId: "bad", friendCode: "IMPR-22222", displayName: "Spammer",
+            avatarEmoji: "🔥", avatarColorHex: "EF4444", wearableBadge: "iPhone",
+            stealthMode: false, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: false, updatedAt: nil
+        )
+        svc.profilesById = ["good": goodProf, "bad": badProf]
+        svc.friendships = [
+            SocialFriendship(id: "f1", requesterId: "me", addresseeId: "good", status: "accepted", createdAt: nil),
+            SocialFriendship(id: "f2", requesterId: "me", addresseeId: "bad", status: "accepted", createdAt: nil)
+        ]
+        XCTAssertEqual(svc.acceptedFriends.count, 2)
+        svc.blockedUserIds.insert("bad")
+        XCTAssertEqual(svc.acceptedFriends.map(\.userId), ["good"])
+        XCTAssertNil(svc.snapshot(for: "bad", dateIso: "2026-12-30"))
+        XCTAssertEqual(SocialReportReason.allCases.count, 5)
+    }
 }

@@ -311,7 +311,9 @@ struct LiveStrengthVbtScreen: View {
                 }
                 Button("Cancelar", role: .cancel) {}
             } message: {
-                Text("Se detendrá el sensor IMU 100 Hz de la WHOOP y se descartarán las series no guardadas.")
+                Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                     ? "Se detendrá el sensor IMU 100 Hz de la WHOOP y se descartarán las series no guardadas."
+                     : "Se detendrá la sesión en directo y se descartarán las series no guardadas.")
             }
         }
     }
@@ -368,19 +370,27 @@ struct LiveStrengthVbtScreen: View {
                     )
                 }
 
-                // Active Sensor Pills (WHOOP 4.0 100 Hz / Apple Watch / Amazfit Helio Strap Live HR)
+                // Active Sensor Pills (Lab: WHOOP 4.0 100 Hz / Apple Watch / Helio Strap; App Store: Apple Watch + Standard BLE HR)
                 HStack(spacing: 6) {
-                    if store.helioConnected && !store.whoopConnected {
+                    if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                        if store.helioConnected && !store.whoopConnected {
+                            sensorStatusPill(
+                                icon: "waveform.path.ecg",
+                                label: store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio BLE activa",
+                                active: true
+                            )
+                        } else {
+                            sensorStatusPill(
+                                icon: "waveform.path.ecg",
+                                label: live.whoopImuStreaming ? "WHOOP 100 Hz (\(live.whoopPacketsReceived))" : (store.whoopConnected ? "WHOOP lista" : "WHOOP sin enlace"),
+                                active: live.whoopImuStreaming
+                            )
+                        }
+                    } else if store.helioConnected {
                         sensorStatusPill(
                             icon: "waveform.path.ecg",
-                            label: store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio BLE activa",
+                            label: store.helioLiveHrBpm.map { "BLE ♥ \($0) ppm" } ?? "Sensor BLE activo",
                             active: true
-                        )
-                    } else {
-                        sensorStatusPill(
-                            icon: "waveform.path.ecg",
-                            label: live.whoopImuStreaming ? "WHOOP 100 Hz (\(live.whoopPacketsReceived))" : (store.whoopConnected ? "WHOOP lista" : "WHOOP sin enlace"),
-                            active: live.whoopImuStreaming
                         )
                     }
                     sensorStatusPill(
@@ -398,42 +408,44 @@ struct LiveStrengthVbtScreen: View {
                     }
                 }
 
-                if !store.whoopConnected && (!store.helioConnected || store.whoopHasSavedStrap) {
-                    Button {
-                        AppHaptics.selection()
-                        store.toggleWhoopScan()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "antenna.radiowaves.left.and.right")
-                                .font(.system(size: 11.5, weight: .bold))
-                            Text("Conectar WHOOP 4.0 para activar 100 Hz")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.semibold)
+                if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                    if !store.whoopConnected && (!store.helioConnected || store.whoopHasSavedStrap) {
+                        Button {
+                            AppHaptics.selection()
+                            store.toggleWhoopScan()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Conectar WHOOP 4.0 para activar 100 Hz")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.skySoftBg))
                         }
-                        .foregroundColor(BevelColors.skyBlue)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.skySoftBg))
-                    }
-                    .buttonStyle(.plain)
-                } else if store.whoopConnected && !live.whoopImuStreaming {
-                    Button {
-                        AppHaptics.selection()
-                        live.ensureWhoopImuStreamingIfConnected(store: store)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 11.5, weight: .bold))
-                            Text("Activar stream IMU 100 Hz en WHOOP")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.semibold)
+                        .buttonStyle(.plain)
+                    } else if store.whoopConnected && !live.whoopImuStreaming {
+                        Button {
+                            AppHaptics.selection()
+                            live.ensureWhoopImuStreamingIfConnected(store: store)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Activar stream IMU 100 Hz en WHOOP")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.emeraldEnd)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
                         }
-                        .foregroundColor(BevelColors.emeraldEnd)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(14)

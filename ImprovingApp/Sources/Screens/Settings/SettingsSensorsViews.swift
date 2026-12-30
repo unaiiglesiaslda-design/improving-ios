@@ -17,7 +17,7 @@ struct SettingsSensorsHubScreen: View {
                 DetailSheetHeader(title: "Sensores y fuentes", onBack: onBack)
 
                 // Live WHOOP Offload Progress Banner (only when actively syncing history!)
-                if store.liveBleTelemetry.isOffloadingHistory {
+                if AppDistributionChannel.supportsProprietaryWearableProtocols && store.liveBleTelemetry.isOffloadingHistory {
                     WhoopOffloadProgressCard(telemetry: store.liveBleTelemetry, compact: true) {
                         onNavigate(.settingsWhoop)
                     }
@@ -25,7 +25,7 @@ struct SettingsSensorsHubScreen: View {
                 }
 
                 // Live Amazfit Helio Strap Direct History Sync Banner (only when actively syncing 0xFEE0!)
-                if store.helioTelemetry.isSyncingDirectHistory {
+                if AppDistributionChannel.supportsProprietaryWearableProtocols && store.helioTelemetry.isSyncingDirectHistory {
                     Button {
                         onNavigate(.settingsHelio)
                     } label: {
@@ -57,31 +57,46 @@ struct SettingsSensorsHubScreen: View {
                 }
 
                 // Wearables Bluetooth Directos
-                SettingsSectionGroupCard(title: "WEARABLES BLUETOOTH (BLE)") {
-                    SettingsMenuRowView(
-                        icon: "dot.radiowaves.left.and.right",
-                        iconColor: BevelColors.emeraldEnd,
-                        title: store.whoopDeviceName.isEmpty ? "WHOOP BLE" : store.whoopDeviceName,
-                        subtitle: whoopSubtitle,
-                        badge: store.whoopConnected ? (store.whoopBatteryPct.map { "\($0)%" } ?? "Activa") : (store.whoopHasSavedStrap ? "Guardada" : nil),
-                        badgeColor: store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.textSecondary
-                    ) {
-                        onNavigate(.settingsWhoop)
-                    }
+                SettingsSectionGroupCard(title: AppDistributionChannel.supportsProprietaryWearableProtocols ? "WEARABLES BLUETOOTH (BLE)" : "SENSORES BLUETOOTH ESTÁNDAR") {
+                    if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                        SettingsMenuRowView(
+                            icon: "dot.radiowaves.left.and.right",
+                            iconColor: BevelColors.emeraldEnd,
+                            title: store.whoopDeviceName.isEmpty ? "WHOOP BLE" : store.whoopDeviceName,
+                            subtitle: whoopSubtitle,
+                            badge: store.whoopConnected ? (store.whoopBatteryPct.map { "\($0)%" } ?? "Activa") : (store.whoopHasSavedStrap ? "Guardada" : nil),
+                            badgeColor: store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.textSecondary
+                        ) {
+                            onNavigate(.settingsWhoop)
+                        }
 
-                    Divider().background(BevelColors.divider).padding(.leading, 52)
+                        Divider().background(BevelColors.divider).padding(.leading, 52)
 
-                    SettingsMenuRowView(
-                        icon: "bolt.heart.fill",
-                        iconColor: BevelColors.skyBlue,
-                        title: "Amazfit Helio Strap",
-                        subtitle: helioSubtitle,
-                        badge: store.helioConnected
-                            ? (store.helioTelemetry.hrServiceMissing ? "Sin FC" : (store.helioBatteryPct.map { "\($0)%" } ?? "BLE ✓"))
-                            : (store.latestHelioHealthKitSyncDate != nil ? "Salud ✓" : (store.helioHasSavedStrap ? "Guardada" : nil)),
-                        badgeColor: store.helioTelemetry.hrServiceMissing ? BevelColors.amberStart : BevelColors.skyBlue
-                    ) {
-                        onNavigate(.settingsHelio)
+                        SettingsMenuRowView(
+                            icon: "bolt.heart.fill",
+                            iconColor: BevelColors.skyBlue,
+                            title: "Amazfit Helio Strap",
+                            subtitle: helioSubtitle,
+                            badge: store.helioConnected
+                                ? (store.helioTelemetry.hrServiceMissing ? "Sin FC" : (store.helioBatteryPct.map { "\($0)%" } ?? "BLE ✓"))
+                                : (store.latestHelioHealthKitSyncDate != nil ? "Salud ✓" : (store.helioHasSavedStrap ? "Guardada" : nil)),
+                            badgeColor: store.helioTelemetry.hrServiceMissing ? BevelColors.amberStart : BevelColors.skyBlue
+                        ) {
+                            onNavigate(.settingsHelio)
+                        }
+                    } else {
+                        SettingsMenuRowView(
+                            icon: "bolt.heart.fill",
+                            iconColor: BevelColors.skyBlue,
+                            title: "Monitor cardíaco Bluetooth (BLE)",
+                            subtitle: store.helioConnected
+                                ? (store.helioTelemetry.liveHrBpm.map { "Conectado · ♥ \($0) ppm en directo" } ?? "Sensor Bluetooth estándar (0x180D) conectado")
+                                : "Bandas de pecho, brazaletes y monitores FC Bluetooth estándar",
+                            badge: store.helioConnected ? (store.helioBatteryPct.map { "\($0)%" } ?? "BLE ✓") : (store.helioHasSavedStrap ? "Guardado" : nil),
+                            badgeColor: store.helioConnected ? BevelColors.emeraldEnd : BevelColors.skyBlue
+                        ) {
+                            onNavigate(.settingsHelio)
+                        }
                     }
                 }
 
@@ -113,13 +128,15 @@ struct SettingsSensorsHubScreen: View {
                 }
 
                 // Quick Jump to Physiology Calibration
-                SettingsSectionGroupCard(title: "CALIBRACIÓN Y FUSIÓN") {
+                SettingsSectionGroupCard(title: "CALIBRACIÓN") {
                     SettingsMenuRowView(
                         icon: "waveform.path.ecg",
                         iconColor: BevelColors.greenPrimary,
                         title: "Motor fisiológico y método VFC",
-                        subtitle: "\(store.hrvCalculationMethod.displayName) (\(store.hrvCalculationMethod == .appleHealth ? "SDNN" : "RMSSD")) · \(store.dualSensorFusionMode.displayName)",
-                        badge: store.hrvCalculationMethod.shortLabel,
+                        subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod == .appleHealth ? "SDNN" : "RMSSD")) · \(store.dualSensorFusionMode.displayName)"
+                            : "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod == .appleHealth ? "SDNN" : "RMSSD"))",
+                        badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                         badgeColor: BevelColors.greenPrimary
                     ) {
                         onNavigate(.settingsPhysiology)
@@ -197,7 +214,7 @@ struct SettingsWhoopScreen: View {
     }
 }
 
-// MARK: - 3. Amazfit Helio Strap Dedicated Screen
+// MARK: - 3. Amazfit Helio Strap / Standard Bluetooth HR Sensor Dedicated Screen
 
 struct SettingsHelioScreen: View {
     var store: ImprovingStore
@@ -206,13 +223,109 @@ struct SettingsHelioScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                DetailSheetHeader(title: "Amazfit Helio Strap", onBack: onBack)
-                HelioStrapHubCard(store: store, telemetry: store.helioTelemetry)
-                    .padding(.horizontal, 16)
+                DetailSheetHeader(
+                    title: AppDistributionChannel.supportsProprietaryWearableProtocols ? "Amazfit Helio Strap" : "Monitor cardíaco BLE",
+                    onBack: onBack
+                )
+                if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                    HelioStrapHubCard(store: store, telemetry: store.helioTelemetry)
+                        .padding(.horizontal, 16)
+                } else {
+                    StandardBleHeartRateCard(store: store, telemetry: store.helioTelemetry)
+                        .padding(.horizontal, 16)
+                }
             }
             .padding(.bottom, 120)
         }
         .background(BevelColors.canvas)
+    }
+}
+
+private struct StandardBleHeartRateCard: View {
+    var store: ImprovingStore
+    var telemetry: HelioLiveTelemetry
+
+    var body: some View {
+        BevelCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: "bolt.heart.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(BevelColors.skyBlue)
+                        .frame(width: 44, height: 44)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.skySoftBg))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.helioConnected ? telemetry.deviceName : "Monitor de FC Bluetooth (0x180D)")
+                            .font(ImprovingFont.cardTitle(15.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text(store.helioConnected
+                             ? (telemetry.liveHrBpm.map { "Conectado · ♥ \($0) ppm en tiempo real" } ?? "Conectado por Bluetooth estándar")
+                             : "Compatible con bandas pectorales, brazaletes ópticos y sensores cardíacos Bluetooth estándar.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                }
+
+                if store.helioConnected {
+                    HStack(spacing: 10) {
+                        if let bpm = telemetry.liveHrBpm {
+                            Label("\(bpm) ppm", systemImage: "heart.fill")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.coralHigh)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(BevelColors.coralSoftBg))
+                        }
+                        if let batt = store.helioBatteryPct {
+                            Label("\(batt)%", systemImage: "battery.75")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                        }
+                    }
+
+                    Button {
+                        AppHaptics.lightImpact()
+                        store.disconnectHelio()
+                    } label: {
+                        Text("Desconectar sensor")
+                            .font(ImprovingFont.caption(13))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.coralHigh)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.coralSoftBg))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        AppHaptics.mediumImpact()
+                        store.startHelioScanAndConnect()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text(store.helioScanning ? "Buscando sensores cardíacos…" : "Buscar y conectar sensor BLE")
+                        }
+                        .font(ImprovingFont.caption(13))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.skyBlue))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("Usa el perfil abierto Bluetooth SIG Heart Rate Service (0x180D) y Battery Service (0x180F) para registrar tu frecuencia cardíaca e intervalos R-R en entrenamientos y biofeedback.")
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textMuted)
+            }
+            .padding(16)
+        }
     }
 }
 
@@ -357,13 +470,13 @@ struct SettingsAppleHealthScreen: View {
                 .padding(.horizontal, 16)
 
                 // Link to Dedicated Physiology Motor & HRV Method
-                SettingsSectionGroupCard(title: "CALIBRACIÓN DE VFC Y FUSIÓN") {
+                SettingsSectionGroupCard(title: "CALIBRACIÓN DE VFC") {
                     SettingsMenuRowView(
                         icon: "waveform.path.ecg",
                         iconColor: BevelColors.greenPrimary,
                         title: "Método VFC y diagnóstico de hoy",
-                        subtitle: "Actualmente \(store.hrvCalculationMethod.displayName) · \(store.hrvCalculationMethod.baselineWindowDays) días de base",
-                        badge: store.hrvCalculationMethod.shortLabel,
+                        subtitle: "Actualmente \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · \(store.hrvCalculationMethod.baselineWindowDays) días de base",
+                        badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                         badgeColor: BevelColors.greenPrimary
                     ) {
                         onNavigate(.settingsPhysiology)

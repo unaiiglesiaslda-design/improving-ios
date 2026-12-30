@@ -3,7 +3,9 @@ import Foundation
 import FoundationModels
 #endif
 
-// MARK: - On-Device Apple Intelligence Coach Service (iOS 26+ FoundationModels, 4K-Token-Safe, Dual-CI Compatible)
+// MARK: - On-Device Apple Intelligence Coach Service v2 (iOS 26+ FoundationModels)
+// Intent-Scoped 4K Context Engineering + Precomputed Baseline Deltas + Real Token Streaming +
+// Dynamic Follow-Ups + Guardrail & 4K Auto-Recovery + On-Demand Domain Lookup Tool.
 
 /// Thread-safe collector for actions invoked by Apple Intelligence `Tool` calls during a chat turn.
 final class AppleToolActionCollector: @unchecked Sendable {
@@ -20,6 +22,59 @@ final class AppleToolActionCollector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return items
+    }
+}
+
+/// Detected physiological focus of the user's message so the 3B on-device model receives
+/// 100 % high-signal numbers for that topic without ever diluting its 4,096-token attention window.
+enum ApplePromptIntent: String, Sendable {
+    case sleep
+    case recovery
+    case fitness
+    case nutrition
+    case stressEnergy
+    case biologyLabs
+    case journal
+    case agenda
+    case overview
+
+    nonisolated static func classify(_ prompt: String) -> ApplePromptIntent {
+        let low = prompt
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let scores: [(ApplePromptIntent, [String])] = [
+            (.sleep, ["sueno", "dorm", "siesta", "noche", "rem", "profundo", "despert", "acost", "cama", "latencia", "nadir", "cafeina", "melatonina", "insomnio"]),
+            (.nutrition, ["comida", "comer", "cena", "desayun", "almuerz", "meriend", "kcal", "calor", "protein", "carbo", "grasa", "macro", "agua", "hidrat", "dieta", "plato", "hambre", "beber", "fibra"]),
+            (.fitness, ["entren", "fuerza", "gimnasio", "gym", "correr", "bici", "futbol", "series", "muscul", "fatig", "esfuerz", "strain", "cardio", "rutina", "sesi", "vo2", "zona", "hiit", "descarga", "deload", "vbt"]),
+            (.biologyLabs, ["biolog", "edad", "analit", "sangre", "vitamina", "ferritina", "colesterol", "glucosa", "hba1c", "tsh", "testosterona", "hemoglobina", "peso", "imc", "tension", "presion", "longevidad", "envejec"]),
+            (.stressEnergy, ["estres", "ansied", "nervio", "bateria", "energia", "cansad", "agotad", "picos", "mental", "calma", "respir"]),
+            (.recovery, ["recuper", "vfc", "hrv", "fcr", "reposo", "spo2", "oxigen", "temperat", "respirat", "listo", "falso verde", "supercomp"]),
+            (.journal, ["diario", "habito", "alcohol", "creatina", "magnesio", "nota", "animo", "impacto", "correlac", "recuerda", "memoria"]),
+            (.agenda, ["agenda", "calendario", "hueco", "reunion", "madrug", "manana", "horario", "evento"])
+        ]
+
+        var best: ApplePromptIntent = .overview
+        var bestHits = 0
+        for (intent, keywords) in scores {
+            let hits = keywords.reduce(0) { $0 + (low.contains($1) ? 1 : 0) }
+            if hits > bestHits {
+                bestHits = hits
+                best = intent
+            }
+        }
+        return best
+    }
+
+    nonisolated static func from(section: CoachingSection) -> ApplePromptIntent {
+        switch section {
+        case .hoy: return .overview
+        case .sueno: return .sleep
+        case .recuperacion: return .recovery
+        case .esfuerzo, .fitness: return .fitness
+        case .estres, .energia: return .stressEnergy
+        case .diario: return .journal
+        }
     }
 }
 
@@ -57,252 +112,458 @@ actor AppleIntelligenceCoachService {
         availabilityStatus().isAvailable
     }
 
-    // MARK: - 2. Compact 4K-Token Context Builder (Fits Comfortably Within SystemLanguageModel's 4,096-Token Window)
+    // MARK: - 2. Intent-Scoped 4K Context Builder with Precomputed Baseline Deltas
 
-    /// Compresses a full biometric JSON payload + recent chat turns into a high-signal Spanish digest
-    /// strictly bounded to `maxChars` (~2,200 chars ≈ 600–750 tokens) so `LanguageModelSession` never overflows 4,096 tokens.
+    /// Backward-compatible wrapper calling the v2 intent-scoped context builder in `.overview` mode.
     nonisolated static func buildCompactBiometricSummary(
         from fullContextJson: String,
         userName: String,
         memoryNotes: [String] = [],
         maxChars: Int = 2200
     ) -> String {
+        buildIntentScopedBiometricSummary(
+            from: fullContextJson,
+            userName: userName,
+            intent: .overview,
+            memoryNotes: memoryNotes,
+            maxChars: maxChars
+        )
+    }
+
+    /// Extracts an ultra-high-signal Spanish biometric brief tailored to `intent`, precomputing
+    /// exact personal baseline deltas (so the 3B on-device model never has to do mental math) and
+    /// injecting deep domain metrics while staying strictly within `maxChars`.
+    nonisolated static func buildIntentScopedBiometricSummary(
+        from fullContextJson: String,
+        userName: String,
+        intent: ApplePromptIntent,
+        memoryNotes: [String] = [],
+        maxChars: Int = 2150
+    ) -> String {
         guard let data = fullContextJson.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return String(fullContextJson.prefix(maxChars))
         }
 
+        func numVal(_ dict: [String: Any]?, _ keys: [String]) -> Double? {
+            guard let dict else { return nil }
+            for k in keys {
+                if let n = dict[k] as? NSNumber { return n.doubleValue }
+                if let s = dict[k] as? String,
+                   let d = Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    return d
+                }
+            }
+            return nil
+        }
+
+        func strVal(_ dict: [String: Any]?, _ keys: [String]) -> String? {
+            guard let dict else { return nil }
+            for k in keys {
+                if let s = dict[k] as? String {
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty && t != "NO_DISPONIBLE" && t != "SIN_DATOS" && t != "PENDIENTE_REGISTRO_SUENO" && t != "NINGUNO" && t != "SIN_NOTA" && t != "OMITIDA_POR_PRIVACIDAD" {
+                        return t
+                    }
+                }
+            }
+            return nil
+        }
+
+        func fmt1(_ v: Double) -> String {
+            abs(v.rounded() - v) < 0.05
+                ? "\(Int(v.rounded()))"
+                : String(format: "%.1f", locale: AppFormatters.esLocale, v)
+        }
+
         var lines: [String] = []
-        let displayName = userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "el usuario" : userName
-        lines.append("Atleta: \(displayName)")
+        let today = (root["metricas_hoy"] as? [String: Any]) ?? (root["hoy"] as? [String: Any])
+        let base = (root["lineas_base_7d_30d"] as? [String: Any])
+            ?? (root["medias_7d"] as? [String: Any])
+            ?? (root["tendencias_7d"] as? [String: Any])
+        let perfil = root["perfil"] as? [String: Any]
 
-        if let today = (root["metricas_hoy"] as? [String: Any]) ?? (root["hoy"] as? [String: Any]) {
-            var kpis: [String] = []
-            func addMetric(_ keys: [String], label: String, suffix: String = "") {
-                for k in keys {
-                    if let n = today[k] as? NSNumber {
-                        let d = n.doubleValue
-                        let formatted = abs(d.rounded() - d) < 0.05 ? "\(Int(d.rounded()))" : String(format: "%.1f", d)
-                        kpis.append("\(label) \(formatted)\(suffix)")
-                        return
-                    } else if let s = today[k] as? String, !s.isEmpty, s != "NO_DISPONIBLE", s != "PENDIENTE_REGISTRO_SUENO" {
-                        kpis.append("\(label) \(s)\(suffix)")
-                        return
-                    }
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var header = "Atleta: \(cleanName.isEmpty ? "Usuario" : cleanName)"
+        if let age = numVal(perfil, ["edad"]), let wt = numVal(perfil, ["peso_kg"]) {
+            header += " (\(Int(age))a, \(fmt1(wt)) kg"
+            if let sleepTarget = numVal(perfil, ["meta_sueno_h"]) {
+                header += ", meta sueño \(fmt1(sleepTarget))h"
+            }
+            header += ")"
+        }
+        if let dateStr = root["fecha_seleccionada"] as? String ?? root["fecha"] as? String, !dateStr.isEmpty {
+            header += " · Fecha \(dateStr)"
+        }
+        lines.append(header)
+
+        // Core Today Snapshot with PRECOMPUTED personal baseline deltas (huge win for 3B precision!)
+        var coreKpis: [String] = []
+        if let rec = numVal(today, ["recuperacion_pct", "recovery_pct"]) {
+            let zone = rec >= 67 ? "Verde/Óptima" : (rec >= 34 ? "Amarilla/Moderada" : "Roja/Baja")
+            if let recBase = numVal(base, ["recuperacion_media_30d", "recuperacion_media_7d"]) {
+                let dRec = Int((rec - recBase).rounded())
+                coreKpis.append("Rec \(Int(rec.rounded()))% \(zone) (\(dRec >= 0 ? "+" : "")\(dRec)% vs base \(Int(recBase.rounded()))%)")
+            } else {
+                coreKpis.append("Rec \(Int(rec.rounded()))% \(zone)")
+            }
+        }
+        if let hrv = numVal(today, ["vfc_ms", "hrv_ms"]) {
+            if let hBase = numVal(base, ["vfc_media_30d", "vfc_media_7d"]), hBase > 1 {
+                let pct = Int(((hrv - hBase) / hBase * 100.0).rounded())
+                coreKpis.append("VFC \(fmt1(hrv)) ms (\(pct >= 0 ? "+" : "")\(pct)% vs base \(fmt1(hBase)) ms)")
+            } else {
+                coreKpis.append("VFC \(fmt1(hrv)) ms")
+            }
+        }
+        if let rhr = numVal(today, ["fc_reposo_ppm", "fcr_ppm", "rhr_bpm"]) {
+            if let rBase = numVal(base, ["fcr_media_30d", "fcr_media_7d"]) {
+                let diff = rhr - rBase
+                coreKpis.append("FCR \(fmt1(rhr)) ppm (\(diff >= 0 ? "+" : "")\(fmt1(diff)) vs base \(fmt1(rBase)))")
+            } else {
+                coreKpis.append("FCR \(fmt1(rhr)) ppm")
+            }
+        }
+        if let slpPct = numVal(today, ["sueno_pct", "sleep_pct"]) {
+            let dur = strVal(today, ["sueno_duracion"]) ?? ""
+            coreKpis.append("Sueño \(Int(slpPct.rounded()))%\(dur.isEmpty ? "" : " (\(dur))")")
+        } else if let dur = strVal(today, ["sueno_duracion"]) {
+            coreKpis.append("Sueño \(dur)")
+        }
+        if let str = numVal(today, ["esfuerzo_pct", "strain_pct"]) {
+            coreKpis.append("Esfuerzo \(Int(str.rounded()))%")
+        }
+        if let eng = numVal(today, ["energia_pct", "energy_pct"]) {
+            coreKpis.append("Batería \(Int(eng.rounded()))%")
+        }
+        if let st = numVal(today, ["estres_actual", "estres_medio", "stress_score"]) {
+            coreKpis.append("Estrés \(Int(st.rounded()))/100")
+        }
+        if let steps = numVal(today, ["pasos", "steps"]), steps > 0 {
+            coreKpis.append("\(Int(steps.rounded())) pasos")
+        }
+        if !coreKpis.isEmpty {
+            lines.append("HOY: " + coreKpis.joined(separator: " | "))
+        }
+
+        // Secondary overnight vitals whenever notable or relevant
+        var vitalsLine: [String] = []
+        if let resp = numVal(today, ["frecuencia_respiratoria_rpm"]) {
+            vitalsLine.append("FR \(fmt1(resp)) rpm")
+        }
+        if let spo2 = numVal(today, ["spo2_pct"]) {
+            vitalsLine.append("SpO2 \(fmt1(spo2))%")
+        }
+        if let tDelta = strVal(today, ["temperatura_muneca_delta_c"]) {
+            vitalsLine.append("Temp muñeca \(tDelta)")
+        }
+        if !vitalsLine.isEmpty && (intent == .recovery || intent == .sleep || intent == .biologyLabs || intent == .overview) {
+            lines.append("Vitales nocturnos: " + vitalsLine.joined(separator: " · "))
+        }
+
+        // Intent-Prioritized Deep Blocks (place the user's exact topic FIRST so 3B attention locks onto it!)
+        func appendSleepBlock() {
+            var sParts: [String] = []
+            if let deep = numVal(today, ["sueno_profundo_min"]), deep > 0 { sParts.append("Profundo \(Int(deep))m") }
+            if let rem = numVal(today, ["sueno_rem_min"]), rem > 0 { sParts.append("REM \(Int(rem))m") }
+            if let slpDet = root["sueno_detallado_hoy"] as? [String: Any] {
+                if let hor = strVal(slpDet, ["horario_sueno", "horario"]) { sParts.append("Horario \(hor)") }
+                if let eff = numVal(slpDet, ["eficiencia_pct"]) { sParts.append("Eficiencia \(Int(eff))%") }
+                if let lat = numVal(slpDet, ["latencia_min"]) { sParts.append("Latencia \(Int(lat))m") }
+                if let debt = numVal(slpDet, ["deuda_sueno_min"]), debt > 0 { sParts.append("Deuda sueño \(Int(debt))m") }
+                if let caff = slpDet["ventana_cafeina_y_comidas"] as? [String: Any],
+                   let mg = numVal(caff, ["cafeina_total_mg"]), mg > 0 {
+                    let res = Int(numVal(caff, ["cafeina_residual_al_acostarse_mg"]) ?? 0)
+                    sParts.append("Cafeína \(Int(mg)) mg (residual al acostarse \(res) mg)")
                 }
             }
-            addMetric(["recuperacion_pct", "recovery_pct"], label: "Rec", suffix: "%")
-            addMetric(["esfuerzo_pct", "strain_pct"], label: "Esf", suffix: "%")
-            addMetric(["sueno_pct", "sleep_pct"], label: "Sueño", suffix: "%")
-            addMetric(["sueno_duracion", "sueno_min", "sleep_minutes"], label: "Dormido")
-            addMetric(["vfc_ms", "hrv_ms"], label: "VFC", suffix: " ms")
-            addMetric(["fc_reposo_ppm", "fcr_ppm", "rhr_bpm"], label: "FCR", suffix: " ppm")
-            addMetric(["energia_pct", "energy_pct"], label: "Energía", suffix: "%")
-            addMetric(["estres_actual", "estres_medio", "estres_score", "stress_score"], label: "Estrés", suffix: "/100")
-            addMetric(["pasos", "steps"], label: "Pasos")
-            if !kpis.isEmpty {
-                lines.append("Hoy: " + kpis.joined(separator: " · "))
+            if let noc = root["curva_fc_nocturna_sueno_restaurador"] as? [String: Any] {
+                if let pat = strVal(noc, ["patron_curva"]) { sParts.append("Curva FC \(pat)") }
+                if let dip = numVal(noc, ["dip_nocturno_pct"]) { sParts.append("Dip \(fmt1(dip))%") }
+                if let rest = strVal(noc, ["sueno_restaurador_texto"]),
+                   let pct = numVal(noc, ["sueno_restaurador_pct"]) {
+                    sParts.append("Restaurador \(rest) (\(Int(pct))%)")
+                }
+                if let nadir = numVal(noc, ["fc_nadir_ppm"]), let hora = strVal(noc, ["hora_nadir"]) {
+                    sParts.append("Nadir \(Int(nadir)) ppm a las \(hora)")
+                }
+                if let ar = numVal(noc, ["micro_despertares_autonomicos_ocultos"]), ar > 0 {
+                    sParts.append("\(Int(ar)) micro-despertares")
+                }
             }
+            if let twin = root["gemelo_fisiologico_personal"] as? [String: Any] {
+                if let cutoff = strVal(twin, ["hora_corte_cafeina"]) {
+                    sParts.append("Corte cafeína personal \(cutoff)")
+                }
+                if let optSleep = numVal(twin, ["sueno_optimo_personal_h"]), optSleep > 4 {
+                    sParts.append("Sueño óptimo personal \(fmt1(optSleep))h")
+                }
+            }
+            if !sParts.isEmpty { lines.append("SUEÑO DETALLADO: " + sParts.joined(separator: " · ")) }
         }
 
-        if let nut = root["nutricion_hoy"] as? [String: Any],
-           let kcal = (nut["kcal_ingeridas"] as? NSNumber)?.intValue, kcal > 0 {
-            let prot = (nut["proteina_g"] as? NSNumber)?.intValue ?? 0
-            lines.append("Nutrición hoy: \(kcal) kcal · \(prot)g P")
+        func appendRecoveryBlock() {
+            var rParts: [String] = []
+            if let prec = root["precision_y_confianza"] as? [String: Any] {
+                if let drivers = prec["drivers_recuperacion"] as? [[String: Any]], !drivers.isEmpty {
+                    let topDrivers = drivers.prefix(3).compactMap { dr -> String? in
+                        guard let f = strVal(dr, ["factor"]) else { return nil }
+                        let pts = Int(numVal(dr, ["delta_pts"]) ?? 0)
+                        let sign = pts >= 0 ? "+" : ""
+                        return "\(f) (\(sign)\(pts) pts)"
+                    }.joined(separator: ", ")
+                    if !topDrivers.isEmpty { rParts.append("Drivers: \(topDrivers)") }
+                }
+                if let sat = strVal(prec, ["saturacion_parasimpatica"]) {
+                    rParts.append("Saturación parasimpática: \(String(sat.prefix(90)))")
+                }
+            }
+            if let radar = root["radar_proactivo_y_sensacion"] as? [String: Any] {
+                let risk = Int(numVal(radar, ["nivel_riesgo_0_a_2"]) ?? 0)
+                if risk > 0, let head = strVal(radar, ["titular"]) {
+                    rParts.append("Radar alerta(\(risk)/2): \(head)")
+                }
+                if let mismatch = strVal(radar, ["contradiccion_subjetiva"]) {
+                    rParts.append("Sensación: \(String(mismatch.prefix(80)))")
+                }
+            }
+            if let hrvS = root["estabilidad_vfc_y_pico"] as? [String: Any],
+               (hrvS["datos_suficientes_cv"] as? Bool) == true {
+                if let cv = numVal(hrvS, ["ln_vfc_cv_7d_pct"]) { rParts.append("CV VFC 7d \(fmt1(cv))%") }
+                if let st = strVal(hrvS, ["estado_preparacion"]) { rParts.append(st) }
+                if (hrvS["posible_falso_verde_saturacion_parasimpatica"] as? Bool) == true {
+                    rParts.append("ALERTA POSIBLE FALSO VERDE")
+                } else if (hrvS["ventana_pico_supercompensacion"] as? Bool) == true {
+                    rParts.append("VENTANA PICO SUPERCOMPENSACIÓN")
+                }
+            }
+            if !rParts.isEmpty { lines.append("RECUPERACIÓN Y DRIVERS: " + rParts.joined(separator: " · ")) }
         }
 
-        if let base = (root["lineas_base_7d_30d"] as? [String: Any]) ?? (root["medias_7d"] as? [String: Any]) ?? (root["tendencias_7d"] as? [String: Any]) {
-            let priorityKeys = [
-                "vfc_media_7d", "vfc_media_30d",
-                "fcr_media_7d", "fcr_media_30d",
-                "recuperacion_media_7d", "recuperacion_media_30d",
-                "sueno_medio_7d_min", "strain_medio_7d_pct", "pasos_medios_7d"
-            ]
+        func appendFitnessBlock() {
+            var fLines: [String] = []
+            if let wksToday = today?["entrenamientos_hoy"] as? [[String: Any]], !wksToday.isEmpty {
+                let txt = wksToday.prefix(3).compactMap { w -> String? in
+                    guard let t = strVal(w, ["titulo", "title"]) else { return nil }
+                    let m = Int(numVal(w, ["duracion_min", "minutos"]) ?? 0)
+                    let sp = Int(numVal(w, ["esfuerzo_pct", "strain_pct"]) ?? 0)
+                    let hr = Int(numVal(w, ["fc_media_ppm", "avg_hr_bpm"]) ?? 0)
+                    var piece = "\(t) \(m)m"
+                    if sp > 0 { piece += " esf \(sp)%" }
+                    if hr > 0 { piece += " FC \(hr)" }
+                    return piece
+                }.joined(separator: "; ")
+                if !txt.isEmpty { fLines.append("Hoy: \(txt)") }
+            }
+            if let fit = root["fitness_y_cargas_completo"] as? [String: Any] {
+                if let cl = fit["carga_cardio"] as? [String: Any],
+                   let cur = numVal(cl, ["actual"]), let st = strVal(cl, ["estado"]) {
+                    fLines.append("Carga cardio \(Int(cur)) (\(st))")
+                }
+                if let ml = fit["carga_muscular"] as? [String: Any],
+                   let cur = numVal(ml, ["actual"]), let st = strVal(ml, ["estado"]) {
+                    fLines.append("Carga muscular \(Int(cur)) (\(st))")
+                }
+                if let lg = fit["longevidad_semanal"] as? [String: Any] {
+                    let z13 = Int(numVal(lg, ["z1_a_z3_min"]) ?? 0)
+                    let z45 = Int(numVal(lg, ["z4_a_z5_min"]) ?? 0)
+                    let fS = Int(numVal(lg, ["sesiones_fuerza"]) ?? 0)
+                    fLines.append("Semana: Z1-3 \(z13)m, Z4-5 \(z45)m, Fuerza \(fS) ses.")
+                }
+                if let fresh = fit["musculos_listos"] as? [String], !fresh.isEmpty {
+                    fLines.append("Músculos listos: \(fresh.prefix(6).joined(separator: ", "))")
+                }
+                if let fat = fit["musculos_fatigados"] as? [String], !fat.isEmpty {
+                    fLines.append("Músculos fatigados: \(fat.prefix(5).joined(separator: ", "))")
+                }
+            }
+            if let fm = root["frescura_muscular"] as? [String: Any] {
+                if let fresh = fm["musculos_frescos"] as? [String], !fresh.isEmpty {
+                    fLines.append("Músculos frescos: \(fresh.prefix(6).joined(separator: ", "))")
+                }
+                if let fat = fm["musculos_fatigados"] as? [String], !fat.isEmpty {
+                    fLines.append("Músculos fatigados: \(fat.prefix(5).joined(separator: ", "))")
+                }
+                if (fm["auto_deload_activo"] as? Bool) == true {
+                    fLines.append("Auto-descarga activa")
+                }
+            }
+            if let wks7 = (root["entrenamientos_ultimos_7d"] as? [[String: Any]]) ?? (root["entrenos_recientes"] as? [[String: Any]]), !wks7.isEmpty {
+                let wStr = wks7.suffix(4).reversed().compactMap { w -> String? in
+                    guard let t = strVal(w, ["titulo", "title"]) else { return nil }
+                    let m = Int(numVal(w, ["duracion_min", "minutos"]) ?? 0)
+                    return m > 0 ? "\(t) (\(m)m)" : t
+                }.joined(separator: ", ")
+                if !wStr.isEmpty { fLines.append("Recientes 7d: \(wStr)") }
+            }
+            if !fLines.isEmpty { lines.append("FITNESS: " + fLines.joined(separator: " · ")) }
+        }
+
+        func appendNutritionBlock() {
+            guard let nut = root["nutricion_hoy"] as? [String: Any] else { return }
+            let kcal = Int(numVal(nut, ["kcal_ingeridas"]) ?? 0)
+            let p = Int(numVal(nut, ["proteina_g"]) ?? 0)
+            let c = Int(numVal(nut, ["carbos_g"]) ?? 0)
+            let f = Int(numVal(nut, ["grasas_g"]) ?? 0)
+            let objs = nut["objetivos_actuales"] as? [String: Any]
+            let rem = nut["macros_restantes_hoy"] as? [String: Any]
+            var nParts: [String] = []
+            if let gK = numVal(objs, ["kcal"]), let gP = numVal(objs, ["proteina_g"]) {
+                nParts.append("Ingerido \(kcal)/\(Int(gK)) kcal · P \(p)/\(Int(gP))g · C \(c)g · G \(f)g")
+                if let rK = numVal(rem, ["kcal_restantes"]), let rP = numVal(rem, ["proteina_restante_g"]) {
+                    nParts.append("Restan \(Int(rK)) kcal y \(Int(rP))g proteína")
+                }
+            } else if kcal > 0 {
+                nParts.append("Ingerido \(kcal) kcal (P \(p)g, C \(c)g, G \(f)g)")
+            }
+            if let water = numVal(nut, ["hidratacion_ml"]), let wGoal = numVal(nut, ["meta_hidratacion_ml"]), water > 0 || intent == .nutrition {
+                nParts.append("Agua \(Int(water))/\(Int(wGoal)) ml")
+            }
+            if let q = numVal(nut, ["calidad_media"]) {
+                nParts.append("Calidad \(Int(q))/100")
+            }
+            if let dyn = nut["nutricion_dinamica_strain"] as? [String: Any], (dyn["activa"] as? Bool) == true,
+               let phase = strVal(dyn, ["fase"]) {
+                nParts.append("Carb Cycling: \(phase)")
+            }
+            if intent == .nutrition, let meals = nut["comidas_registradas"] as? [[String: Any]], !meals.isEmpty {
+                let list = meals.prefix(5).compactMap { m -> String? in
+                    guard let t = strVal(m, ["titulo"]) else { return nil }
+                    let mk = Int(numVal(m, ["kcal"]) ?? 0)
+                    let mp = Int(numVal(m, ["proteina_g"]) ?? 0)
+                    return "\(t) (\(mk) kcal, \(mp)g P)"
+                }.joined(separator: "; ")
+                if !list.isEmpty { nParts.append("Platos hoy: \(list)") }
+            }
+            if !nParts.isEmpty { lines.append("NUTRICIÓN: " + nParts.joined(separator: " · ")) }
+        }
+
+        func appendStressEnergyBlock() {
+            var seParts: [String] = []
+            if let mp = root["estres_mental_vs_fisico_hoy"] as? [String: Any] {
+                let mMin = Int(numVal(mp, ["estres_mental_min"]) ?? 0)
+                let pMin = Int(numVal(mp, ["carga_fisica_movimiento_min"]) ?? 0)
+                let pCnt = Int(numVal(mp, ["picos_estres_mental_en_reposo_count"]) ?? 0)
+                seParts.append("Mental \(mMin)m (\(pCnt) picos en reposo) vs Físico \(pMin)m")
+            }
+            if let agenda = root["agenda_y_calendario"] as? [String: Any] {
+                if let load = numVal(agenda, ["carga_cognitiva_hoy_0_100"]) { seParts.append("Carga agenda \(Int(load))/100") }
+                if let slot = strVal(agenda, ["mejor_hueco_entreno_hoy"]) { seParts.append("Hueco libre \(slot)") }
+                if let early = strVal(agenda, ["madrugon_manana"]) { seParts.append("Madrugón mañana \(early)") }
+                if intent == .agenda || intent == .stressEnergy,
+                   let evs = agenda["eventos_hoy"] as? [[String: Any]], !evs.isEmpty {
+                    let titles = evs.prefix(4).compactMap { ev -> String? in
+                        let st = strVal(ev, ["inicio"]) ?? ""
+                        let t = strVal(ev, ["titulo", "categoria"]) ?? ""
+                        return t.isEmpty ? nil : "\(st) \(t)"
+                    }.joined(separator: ", ")
+                    if !titles.isEmpty { seParts.append("Eventos: \(titles)") }
+                }
+            }
+            if !seParts.isEmpty { lines.append("ESTRÉS Y AGENDA: " + seParts.joined(separator: " · ")) }
+        }
+
+        func appendBiologyBlock() {
             var bParts: [String] = []
-            var usedKeys: Set<String> = []
-            for key in priorityKeys where bParts.count < 6 {
-                guard let v = base[key] else { continue }
-                let s = "\(v)"
-                if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" && s != "PENDIENTE_REGISTRO_SUENO" {
-                    bParts.append("\(key)=\(s)")
-                    usedKeys.insert(key)
+            if let bioAge = root["edad_biologica"] as? [String: Any],
+               let bAge = numVal(bioAge, ["edad_biologica_anos"]),
+               let cAge = numVal(bioAge, ["edad_cronologica_anos"]) {
+                var ba = "Edad biológica \(fmt1(bAge))a vs crono \(fmt1(cAge))a"
+                if let pace = root["ritmo_envejecimiento_pace_of_aging"] as? [String: Any],
+                   let mult = numVal(pace, ["multiplicador_x"]) {
+                    ba += String(format: " (Ritmo %.2fx)", locale: AppFormatters.esLocale, mult)
+                }
+                bParts.append(ba)
+            }
+            if let clin = root["biologia_y_salud_clinica"] as? [String: Any] {
+                if let vo2 = numVal(clin, ["vo2_max_ml_kg_min"]) { bParts.append("VO2 \(fmt1(vo2))") }
+                if let hrr = numVal(clin, ["hrr_ultima_1m_ppm"]) { bParts.append("HRR1 \(Int(hrr.rounded())) ppm") }
+                if let bf = numVal(clin, ["grasa_corporal_pct"]) { bParts.append("Grasa \(fmt1(bf))%") }
+                if let sys = numVal(clin, ["tension_arterial_sistolica_mmhg"]),
+                   let dia = numVal(clin, ["tension_arterial_diastolica_mmhg"]) {
+                    bParts.append("TA \(Int(sys))/\(Int(dia))")
                 }
             }
-            if bParts.count < 6 {
-                for (k, v) in base.sorted(by: { $0.key < $1.key }) where !usedKeys.contains(k) && bParts.count < 6 {
-                    let s = "\(v)"
-                    if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" && s != "PENDIENTE_REGISTRO_SUENO" {
-                        bParts.append("\(k)=\(s)")
-                    }
+            if intent == .biologyLabs,
+               let labs = (root["analiticas_recientes"] as? [[String: Any]])
+                    ?? (root["analiticas_sangre_recientes"] as? [[String: Any]])
+                    ?? (root["ultimas_analiticas"] as? [[String: Any]]),
+               !labs.isEmpty {
+                let flagged = labs.filter { ($0["estado"] as? String) != "Óptimo" && ($0["estado"] as? String) != "Normal" }
+                let show = (flagged.isEmpty ? Array(labs.prefix(6)) : Array(flagged.prefix(6)) + Array(labs.filter { ($0["estado"] as? String) == "Óptimo" }.prefix(3)))
+                let lTxt = show.compactMap { b -> String? in
+                    guard let n = strVal(b, ["nombre"]), let v = numVal(b, ["valor"]) else { return nil }
+                    let u = strVal(b, ["unidad"]) ?? ""
+                    let st = strVal(b, ["estado"]) ?? ""
+                    return "\(n) \(fmt1(v)) \(u) [\(st)]"
+                }.joined(separator: ", ")
+                if !lTxt.isEmpty { bParts.append("Analítica: \(lTxt)") }
+            }
+            if !bParts.isEmpty { lines.append("BIOLOGÍA: " + bParts.joined(separator: " · ")) }
+        }
+
+        func appendJournalBlock() {
+            var jParts: [String] = []
+            if let diario = root["diario_hoy"] as? [String: Any] {
+                if let yesH = diario["marcados_si"] as? [String], !yesH.isEmpty {
+                    jParts.append("Sí hoy: \(yesH.prefix(6).joined(separator: ", "))")
+                }
+                if let note = strVal(diario, ["nota_del_dia"]) {
+                    jParts.append("Nota: «\(String(note.prefix(120)))»")
+                }
+                if let naps = diario["siestas_confirmadas_hoy"] as? [[String: Any]], !naps.isEmpty {
+                    let ns = naps.compactMap { n -> String? in
+                        let m = Int(numVal(n, ["duracion_min"]) ?? 0)
+                        return m > 0 ? "\(m)m" : nil
+                    }.joined(separator: "+")
+                    if !ns.isEmpty { jParts.append("Siesta \(ns)") }
                 }
             }
-            if !bParts.isEmpty {
-                lines.append("Base 7d: " + bParts.joined(separator: ", "))
+            if let causal = (root["causalidad_cruzada_local"] as? [[String: Any]]) ?? (root["insights_causales_cruzados"] as? [[String: Any]]), !causal.isEmpty {
+                let cStr = causal.prefix(3).compactMap { item -> String? in
+                    guard let t = strVal(item, ["titulo"]) else { return nil }
+                    let imp = strVal(item, ["impacto"]) ?? ""
+                    return imp.isEmpty ? t : "\(t) (\(imp))"
+                }.joined(separator: "; ")
+                if !cStr.isEmpty { jParts.append("Patrones: \(cStr)") }
             }
+            if !jParts.isEmpty { lines.append("DIARIO: " + jParts.joined(separator: " · ")) }
         }
 
-        if let workouts = (root["entrenamientos_ultimos_7d"] as? [[String: Any]]) ?? (root["entrenos_recientes"] as? [[String: Any]]), !workouts.isEmpty {
-            let wStr = workouts.suffix(3).reversed().compactMap { w -> String? in
-                guard let t = w["titulo"] as? String ?? w["title"] as? String else { return nil }
-                let min = (w["duracion_min"] as? NSNumber)?.intValue ?? (w["minutos"] as? NSNumber)?.intValue ?? 0
-                return min > 0 ? "\(t) (\(min)m)" : t
-            }.joined(separator: ", ")
-            if !wStr.isEmpty { lines.append("Entrenos: \(wStr)") }
-        }
-
-        if let diario = root["diario_hoy"] as? [String: Any], let yesH = diario["marcados_si"] as? [String], !yesH.isEmpty {
-            lines.append("Hábitos hoy: " + yesH.prefix(6).joined(separator: ", "))
-        } else if let habits = root["habitos_hoy"] as? [String], !habits.isEmpty {
-            lines.append("Hábitos hoy: " + habits.prefix(6).joined(separator: ", "))
+        // Emit prioritized blocks in order of intent relevance so truncation NEVER drops the asked topic!
+        switch intent {
+        case .sleep:
+            appendSleepBlock(); appendRecoveryBlock(); appendStressEnergyBlock(); appendJournalBlock()
+        case .recovery:
+            appendRecoveryBlock(); appendSleepBlock(); appendFitnessBlock(); appendStressEnergyBlock()
+        case .fitness:
+            appendFitnessBlock(); appendRecoveryBlock(); appendNutritionBlock(); appendStressEnergyBlock()
+        case .nutrition:
+            appendNutritionBlock(); appendFitnessBlock(); appendSleepBlock(); appendJournalBlock()
+        case .stressEnergy:
+            appendStressEnergyBlock(); appendRecoveryBlock(); appendSleepBlock(); appendJournalBlock()
+        case .biologyLabs:
+            appendBiologyBlock(); appendRecoveryBlock(); appendFitnessBlock(); appendSleepBlock()
+        case .journal:
+            appendJournalBlock(); appendRecoveryBlock(); appendSleepBlock(); appendNutritionBlock()
+        case .agenda:
+            appendStressEnergyBlock(); appendFitnessBlock(); appendSleepBlock(); appendRecoveryBlock()
+        case .overview:
+            appendRecoveryBlock(); appendSleepBlock(); appendFitnessBlock(); appendNutritionBlock(); appendStressEnergyBlock(); appendBiologyBlock(); appendJournalBlock()
         }
 
         if !memoryNotes.isEmpty {
-            // M4: Ranked memories & episodic continuity (top 8 prioritized for current prompt/section)
-            lines.append("Conciencia del usuario: " + memoryNotes.prefix(8).joined(separator: " | "))
-        }
-
-        if let agenda = root["agenda_y_calendario"] as? [String: Any] {
-            var aParts: [String] = []
-            if let load = (agenda["carga_cognitiva_hoy_0_100"] as? NSNumber)?.intValue {
-                aParts.append("carga hoy \(load)/100")
-            }
-            if let slot = agenda["mejor_hueco_entreno_hoy"] as? String, !slot.isEmpty {
-                aParts.append("hueco \(slot)")
-            }
-            if let early = agenda["madrugon_manana"] as? String, !early.isEmpty {
-                aParts.append("mañana madrugón \(early)")
-            }
-            if let evs = agenda["eventos_hoy"] as? [[String: Any]], !evs.isEmpty {
-                let firstTitles = evs.prefix(3).compactMap { ev -> String? in
-                    let st = ev["inicio"] as? String ?? ""
-                    let t = (ev["titulo"] as? String)?.isEmpty == false ? (ev["titulo"] as? String ?? "") : (ev["categoria"] as? String ?? "")
-                    return t.isEmpty ? nil : "\(st) \(t)"
-                }
-                if !firstTitles.isEmpty { aParts.append(firstTitles.joined(separator: ", ")) }
-            }
-            if !aParts.isEmpty {
-                lines.append("Agenda: " + aParts.joined(separator: " · "))
-            }
-        }
-
-        if let noc = root["curva_fc_nocturna_sueno_restaurador"] as? [String: Any] {
-            var nParts: [String] = []
-            if let pat = noc["patron_curva"] as? String { nParts.append(pat) }
-            if let dip = (noc["dip_nocturno_pct"] as? NSNumber)?.doubleValue {
-                nParts.append(String(format: "Dip %.1f%%", dip))
-            }
-            if let rest = noc["sueno_restaurador_texto"] as? String,
-               let pct = (noc["sueno_restaurador_pct"] as? NSNumber)?.intValue {
-                nParts.append("restaurador \(rest) (\(pct)%)")
-            }
-            if let nadir = (noc["fc_nadir_ppm"] as? NSNumber)?.intValue,
-               let hora = noc["hora_nadir"] as? String {
-                nParts.append("nadir \(nadir) ppm \(hora)")
-            }
-            if let ar = (noc["micro_despertares_autonomicos_ocultos"] as? NSNumber)?.intValue {
-                nParts.append("\(ar) micro-arousals")
-            }
-            if !nParts.isEmpty { lines.append("FC nocturna: " + nParts.joined(separator: " · ")) }
-        }
-
-        if let mp = root["estres_mental_vs_fisico_hoy"] as? [String: Any] {
-            let mMin = (mp["estres_mental_min"] as? NSNumber)?.intValue ?? 0
-            let pMin = (mp["carga_fisica_movimiento_min"] as? NSNumber)?.intValue ?? 0
-            let pCnt = (mp["picos_estres_mental_en_reposo_count"] as? NSNumber)?.intValue ?? 0
-            lines.append("Estrés separado: mental \(mMin)m (\(pCnt) picos quieto) vs físico \(pMin)m")
-        }
-
-        if let hrvS = root["estabilidad_vfc_y_pico"] as? [String: Any],
-           (hrvS["datos_suficientes_cv"] as? Bool) == true {
-            var hArr: [String] = []
-            if let cv = (hrvS["ln_vfc_cv_7d_pct"] as? NSNumber)?.doubleValue {
-                hArr.append(String(format: "CV 7d %.1f%%", cv))
-            }
-            if let st = hrvS["estado_preparacion"] as? String { hArr.append(st) }
-            if (hrvS["posible_falso_verde_saturacion_parasimpatica"] as? Bool) == true {
-                hArr.append("ALERTA FALSO VERDE")
-            } else if (hrvS["ventana_pico_supercompensacion"] as? Bool) == true {
-                hArr.append("VENTANA DE PICO")
-            }
-            if !hArr.isEmpty { lines.append("Estabilidad VFC: " + hArr.joined(separator: " · ")) }
-        }
-
-        if let bioAge = root["edad_biologica"] as? [String: Any],
-           let bAge = (bioAge["edad_biologica_anos"] as? NSNumber)?.doubleValue,
-           let cAge = (bioAge["edad_cronologica_anos"] as? NSNumber)?.doubleValue {
-            var baLine = String(format: "Edad biológica: %.1f años (crono %.1f)", bAge, cAge)
-            if let pace = root["ritmo_envejecimiento_pace_of_aging"] as? [String: Any],
-               let mult = (pace["multiplicador_x"] as? NSNumber)?.doubleValue {
-                baLine += String(format: " · Pace %.2fx", mult)
-            }
-            lines.append(baLine)
-        }
-
-        if let clin = root["biologia_y_salud_clinica"] as? [String: Any] {
-            var cParts: [String] = []
-            if let vo2 = (clin["vo2_max_ml_kg_min"] as? NSNumber)?.doubleValue {
-                cParts.append(String(format: "VO2 %.1f", vo2))
-            }
-            if let hrr = (clin["hrr_ultima_1m_ppm"] as? NSNumber)?.doubleValue {
-                cParts.append("HRR pico \(Int(hrr.rounded())) ppm")
-            }
-            if let wt = (clin["peso_kg"] as? NSNumber)?.doubleValue {
-                cParts.append(String(format: "Peso %.1f kg", wt))
-            }
-            if let bf = (clin["grasa_corporal_pct"] as? NSNumber)?.doubleValue {
-                cParts.append(String(format: "Grasa %.1f%%", bf))
-            }
-            if let sys = (clin["tension_arterial_sistolica_mmhg"] as? NSNumber)?.intValue,
-               let dia = (clin["tension_arterial_diastolica_mmhg"] as? NSNumber)?.intValue {
-                cParts.append("TA \(sys)/\(dia)")
-            }
-            if !cParts.isEmpty { lines.append("Biología: " + cParts.joined(separator: " · ")) }
-        }
-
-        if let fit = root["fitness_y_cargas_completo"] as? [String: Any] {
-            var fParts: [String] = []
-            if let cl = fit["carga_cardio"] as? [String: Any],
-               let cur = (cl["actual"] as? NSNumber)?.intValue,
-               let st = cl["estado"] as? String {
-                fParts.append("Cardio \(cur) (\(st))")
-            }
-            if let ml = fit["carga_muscular"] as? [String: Any],
-               let cur = (ml["actual"] as? NSNumber)?.intValue,
-               let st = ml["estado"] as? String {
-                fParts.append("Muscular \(cur) (\(st))")
-            }
-            if let lg = fit["longevidad_semanal"] as? [String: Any],
-               let z13 = (lg["z1_a_z3_min"] as? NSNumber)?.intValue,
-               let z45 = (lg["z4_a_z5_min"] as? NSNumber)?.intValue,
-               let stS = (lg["sesiones_fuerza"] as? NSNumber)?.intValue {
-                fParts.append("Sem: Z1-3 \(z13)m, Z4-5 \(z45)m, Fuerza \(stS)")
-            }
-            if !fParts.isEmpty { lines.append("Fitness: " + fParts.joined(separator: " · ")) }
-        }
-
-        if let slp = root["sueno_detallado_hoy"] as? [String: Any],
-           let caff = slp["ventana_cafeina_y_comidas"] as? [String: Any],
-           let mg = (caff["cafeina_total_mg"] as? NSNumber)?.intValue, mg > 0 {
-            let resMg = (caff["cafeina_residual_al_acostarse_mg"] as? NSNumber)?.intValue ?? 0
-            lines.append("Cafeína: \(mg) mg hoy (residual al acostarse \(resMg) mg)")
-        }
-
-        if let dev = root["dispositivos_sensores_y_seguridad"] as? [String: Any],
-           let wear = dev["deteccion_uso_sensores"] as? [String: Any] {
-            let aw = wear["apple_watch"] as? String ?? "?"
-            let wh = wear["whoop"] as? String ?? "?"
-            lines.append("Sensores: Watch \(aw) · WHOOP \(wh)")
+            lines.append("MEMORIA PERSONAL: " + memoryNotes.prefix(6).joined(separator: " | "))
         }
 
         let built = lines.joined(separator: "\n")
         if built.count < 45 {
-            // Fallback compact slice if JSON structure differed
             return String(fullContextJson.prefix(maxChars))
         }
         return String(built.prefix(maxChars))
     }
 
-    nonisolated static func buildCompactHistoryTranscript(from history: [CoachChatMessage], maxTurns: Int = 4, maxCharsPerTurn: Int = 260) -> String {
+    nonisolated static func buildCompactHistoryTranscript(from history: [CoachChatMessage], maxTurns: Int = 6, maxCharsPerTurn: Int = 220) -> String {
         let recent = history.suffix(maxTurns)
         guard !recent.isEmpty else { return "" }
         let lines = recent.map { msg in
@@ -313,7 +574,7 @@ actor AppleIntelligenceCoachService {
         return "CONVERSACIÓN RECIENTE:\n" + lines.joined(separator: "\n")
     }
 
-    // MARK: - 3. On-Device Chat Coach with Native FoundationModels Tool Calling
+    // MARK: - 3. On-Device Chat Coach v2 (Streaming + Intent Context + Lookup Tool + Guardrail Recovery)
 
     func askOnDeviceCoach(
         prompt: String,
@@ -325,45 +586,87 @@ actor AppleIntelligenceCoachService {
         memoryNotes: [String],
         goalMode: GlobalGoalMode,
         dateIso: String,
+        isVoiceMode: Bool = false,
+        onStreamingDelta: (@Sendable (String) async -> Void)? = nil,
         actionExecutor: (@Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?))? = nil
     ) async -> GeminiCoachResult? {
         #if canImport(FoundationModels)
         guard #available(iOS 26.0, *), Self.isAvailableNow else { return nil }
 
-        let compactBio = Self.buildCompactBiometricSummary(
+        let intent = Self.classifyWithFallback(prompt: prompt, history: history)
+        let compactBio = Self.buildIntentScopedBiometricSummary(
             from: fullContextJson,
             userName: userName,
+            intent: intent,
             memoryNotes: memoryNotes,
-            maxChars: 1900
+            maxChars: isVoiceMode ? 1450 : 2100
         )
-        let compactHist = Self.buildCompactHistoryTranscript(from: history, maxTurns: 4, maxCharsPerTurn: 240)
-        let instructions = """
-        Eres el Coach fisiológico y deportivo de Improving ejecutándose en local con Apple Intelligence.
-        PERSONALIDAD: \(tone.systemDirective)
-        DETALLE: \(detailLevel.systemDirective)
-        OBJETIVO: \(goalMode.coachSystemDirective)
-        REGLAS ESTRICTAS:
-        - Responde en español natural de tú a tú, SIN asteriscos **, SIN paréntesis (), SIN inventar métricas que no estén en el contexto.
-        - Si el usuario pide registrar una comida, un hábito, vasos de agua, una nota diaria o recordar algo, usa la herramienta correspondiente.
-        - Sé concreto, directo y basado en los números reales proporcionados.
+        let compactHist = Self.buildCompactHistoryTranscript(
+            from: history,
+            maxTurns: isVoiceMode ? 4 : 6,
+            maxCharsPerTurn: isVoiceMode ? 160 : 210
+        )
 
-        DATOS BIOMÉTRICOS REALES:
+        let voiceRule = isVoiceMode
+            ? "- MODO VOZ HABLADA: responde en máximo 2 o 3 frases fluidas y naturales para ser leídas en voz alta, sin listas ni guiones."
+            : "- Estructura clara en párrafos cortos y directos. Concluye siempre con 1 recomendación práctica concreta para hoy."
+
+        let instructions = """
+        Eres CORE, el coach de rendimiento, sueño y bienestar deportivo de Improving en local (Apple Intelligence).
+        ESTILO: \(tone.systemDirective)
+        NIVEL DE DETALLE: \(detailLevel.systemDirective)
+        OBJETIVO DEL ATLETA: \(goalMode.coachSystemDirective)
+        REGLAS INQUEBRANTABLES:
+        - Responde en español natural de tú a tú, SIN asteriscos **, SIN markdown, SIN paréntesis ().
+        - Cita SIEMPRE las cifras exactas y deltas del bloque DATOS REALES; NUNCA inventes métricas ausentes ni repitas frases genéricas vacías.
+        - Enfoque estrictamente educativo y de bienestar deportivo (nunca diagnóstico médico).
+        - Usa las herramientas si el usuario pide registrar comida, agua, cafeína, hábito, nota o recordar un dato, o consulta `get_biometrics_detail` si necesitas cifras de otro apartado.
+        \(voiceRule)
+
+        DATOS REALES DEL ATLETA:
         \(compactBio)
         """
 
         let fullPrompt = compactHist.isEmpty
             ? prompt
-            : "\(compactHist)\n\nPREGUNTA ACTUAL DEL USUARIO:\n\(prompt)"
+            : "\(compactHist)\n\nPREGUNTA ACTUAL:\n\(prompt)"
 
         let collector = AppleToolActionCollector()
-        let tools: [any Tool] = Self.makeEverydayTools(dateIso: dateIso, executor: actionExecutor, collector: collector)
+        let tools: [any Tool] = Self.makeEverydayTools(
+            dateIso: dateIso,
+            fullContextJson: fullContextJson,
+            userName: userName,
+            memoryNotes: memoryNotes,
+            executor: actionExecutor,
+            collector: collector
+        )
+        let options = GenerationOptions(temperature: isVoiceMode ? 0.36 : 0.32)
 
         do {
             let session = LanguageModelSession(model: SystemLanguageModel.default, tools: tools) {
                 instructions
             }
-            let response = try await session.respond(to: fullPrompt)
-            let cleaned = GeminiCoachService.sanitizeDirectHumanText(response.content)
+            let rawText: String
+            if let onStreamingDelta {
+                var latest = ""
+                let stream = session.streamResponse(to: fullPrompt, options: options)
+                for try await partial in stream {
+                    let candidate = partial.content
+                    if !candidate.isEmpty && candidate != latest {
+                        latest = candidate
+                        let cleanPartial = GeminiCoachService.sanitizeDirectHumanText(candidate)
+                        if !cleanPartial.isEmpty {
+                            await onStreamingDelta(cleanPartial)
+                        }
+                    }
+                }
+                rawText = latest
+            } else {
+                let response = try await session.respond(to: fullPrompt, options: options)
+                rawText = response.content
+            }
+
+            let cleaned = GeminiCoachService.sanitizeDirectHumanText(rawText)
             guard !cleaned.isEmpty else { return nil }
             return GeminiCoachResult(
                 verdictTitle: "Apple Intelligence",
@@ -374,18 +677,25 @@ actor AppleIntelligenceCoachService {
                 usedLiveCloud: false,
                 modelUsed: "Apple Intelligence",
                 appliedActions: collector.snapshot(),
-                followUpChips: Self.defaultFollowUpChips(for: prompt)
+                followUpChips: Self.contextualFollowUpChips(for: intent, prompt: prompt, compactBio: compactBio)
             )
-        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
-            // Automatic 4K recovery: retry once with minimal today-only context + top 3 critical memories
-            let tinyBio = Self.buildCompactBiometricSummary(from: fullContextJson, userName: userName, memoryNotes: Array(memoryNotes.prefix(3)), maxChars: 950)
-            let minInstructions = "Eres el Coach deportivo de Improving en español, directo y sin asteriscos ni paréntesis. Datos de hoy:\n\(tinyBio)"
-            let retrySession = LanguageModelSession(model: SystemLanguageModel.default) {
-                minInstructions
+        } catch LanguageModelSession.GenerationError.guardrailViolation {
+            // Safe wellness reframing retry (prevents false positives on blood markers / blood pressure / cholesterol queries!)
+            let safeInstructions = """
+            Eres un entrenador deportivo y asesor de hábitos saludables en español.
+            Ofrece orientación general de bienestar, descanso, nutrición y entrenamiento basada en los datos deportivos del usuario, recordando consultar a un profesional sanitario para decisiones clínicas.
+            Sin asteriscos ni paréntesis.
+            Datos deportivos:
+            \(String(compactBio.prefix(1350)))
+            """
+            let safeSession = LanguageModelSession(model: SystemLanguageModel.default) {
+                safeInstructions
             }
-            if let retryResp = try? await retrySession.respond(to: String(prompt.prefix(500))) {
-                let cleaned = GeminiCoachService.sanitizeDirectHumanText(retryResp.content)
+            let safePrompt = "Pregunta de bienestar deportivo del usuario: \(String(prompt.prefix(450)))"
+            if let safeResp = try? await safeSession.respond(to: safePrompt, options: GenerationOptions(temperature: 0.3)) {
+                let cleaned = GeminiCoachService.sanitizeDirectHumanText(safeResp.content)
                 if !cleaned.isEmpty {
+                    if let onStreamingDelta { await onStreamingDelta(cleaned) }
                     return GeminiCoachResult(
                         verdictTitle: "Apple Intelligence",
                         text: cleaned,
@@ -395,7 +705,38 @@ actor AppleIntelligenceCoachService {
                         usedLiveCloud: false,
                         modelUsed: "Apple Intelligence",
                         appliedActions: [],
-                        followUpChips: Self.defaultFollowUpChips(for: prompt)
+                        followUpChips: Self.contextualFollowUpChips(for: intent, prompt: prompt, compactBio: compactBio)
+                    )
+                }
+            }
+            return nil
+        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            // Automatic 4K recovery: retry with ultra-compact intent slice and zero prior transcript
+            let tinyBio = Self.buildIntentScopedBiometricSummary(
+                from: fullContextJson,
+                userName: userName,
+                intent: intent,
+                memoryNotes: Array(memoryNotes.prefix(3)),
+                maxChars: 980
+            )
+            let minInstructions = "Eres el coach deportivo CORE de Improving en español, directo y sin asteriscos ni paréntesis. Cita los números reales:\n\(tinyBio)"
+            let retrySession = LanguageModelSession(model: SystemLanguageModel.default) {
+                minInstructions
+            }
+            if let retryResp = try? await retrySession.respond(to: String(prompt.prefix(500)), options: options) {
+                let cleaned = GeminiCoachService.sanitizeDirectHumanText(retryResp.content)
+                if !cleaned.isEmpty {
+                    if let onStreamingDelta { await onStreamingDelta(cleaned) }
+                    return GeminiCoachResult(
+                        verdictTitle: "Apple Intelligence",
+                        text: cleaned,
+                        bullets: [],
+                        actionLabel: nil,
+                        interactionId: nil,
+                        usedLiveCloud: false,
+                        modelUsed: "Apple Intelligence",
+                        appliedActions: [],
+                        followUpChips: Self.contextualFollowUpChips(for: intent, prompt: prompt, compactBio: tinyBio)
                     )
                 }
             }
@@ -408,11 +749,24 @@ actor AppleIntelligenceCoachService {
         #endif
     }
 
-    // MARK: - 4. On-Device Section Coaching Card (@Generable Structured Output)
+    private nonisolated static func classifyWithFallback(prompt: String, history: [CoachChatMessage]) -> ApplePromptIntent {
+        let direct = ApplePromptIntent.classify(prompt)
+        if direct != .overview { return direct }
+        // Short follow-ups like "¿y mañana?", "¿por qué?", "dame un ejemplo" inherit the last user topic
+        if prompt.count < 42, let prevUser = history.last(where: { $0.isUser }) {
+            let prevIntent = ApplePromptIntent.classify(prevUser.text)
+            if prevIntent != .overview { return prevIntent }
+        }
+        return .overview
+    }
+
+    // MARK: - 4. On-Device Section Coaching Card v2 (Uses Exact Section Facts + Anti-Repetition)
 
     func generateSectionCoaching(
         section: CoachingSection,
         fullContextJson: String,
+        sectionFacts: [String] = [],
+        previousHeadline: String? = nil,
         userName: String,
         tone: CoachPersonalityTone,
         detailLevel: CoachDetailLevel,
@@ -426,29 +780,46 @@ actor AppleIntelligenceCoachService {
         #if canImport(FoundationModels)
         guard #available(iOS 26.0, *), Self.isAvailableNow else { return nil }
 
-        let compactBio = Self.buildCompactBiometricSummary(
+        let intent = ApplePromptIntent.from(section: section)
+        let compactBio = Self.buildIntentScopedBiometricSummary(
             from: fullContextJson,
             userName: userName,
-            memoryNotes: memoryNotes,
-            maxChars: 1400
+            intent: intent,
+            memoryNotes: Array(memoryNotes.prefix(4)),
+            maxChars: 1250
         )
         let hhmm = generatedAtLabel
+        let factsBlock = sectionFacts.isEmpty
+            ? ""
+            : "HECHOS EXACTOS DE ESTA PESTAÑA (\(section.rawValue)):\n- " + sectionFacts.prefix(8).joined(separator: "\n- ") + "\n\n"
+        let avoidRepeat = (previousHeadline?.isEmpty == false)
+            ? "No repitas el titular anterior «\(previousHeadline!)»."
+            : ""
 
         let instructions = """
         Eres el fisiólogo deportivo de Improving en español.
-        Genera una cápsula breve y accionable para la pestaña «\(section.rawValue)» a las \(hhmm).
+        Redacta una cápsula específica y accionable SOLO para la pestaña «\(section.rawValue)» a las \(hhmm).
         Tono: \(tone.systemDirective)
         Detalle: \(detailLevel.systemDirective)
         Objetivo: \(goalMode.coachSystemDirective)
-        Prohibido usar asteriscos **, paréntesis () o inventar datos que no aparezcan en el resumen.
+        Reglas: menciona al menos 2 cifras exactas de los hechos de esta pestaña, da 1 acción concreta para las próximas horas, SIN asteriscos ** ni paréntesis (). \(avoidRepeat)
         """
-        let prompt = "Resumen real del usuario:\n\(compactBio)\n\nRedacta titular corto y consejo práctico para la pestaña \(section.rawValue)."
+        let prompt = """
+        \(factsBlock)CONTEXTO COMPLEMENTARIO:
+        \(compactBio)
+
+        Genera el titular corto y el consejo concreto de la pestaña \(section.rawValue).
+        """
 
         do {
             let session = LanguageModelSession(model: SystemLanguageModel.default) {
                 instructions
             }
-            let response = try await session.respond(to: prompt, generating: AppleSectionCoachingOutput.self)
+            let response = try await session.respond(
+                to: prompt,
+                generating: AppleSectionCoachingOutput.self,
+                options: GenerationOptions(temperature: 0.35)
+            )
             let out = response.content
             let headline = GeminiCoachService.sanitizeDirectHumanText(out.headline)
             let body = GeminiCoachService.sanitizeDirectHumanText(out.body)
@@ -471,7 +842,7 @@ actor AppleIntelligenceCoachService {
         #endif
     }
 
-    // MARK: - 5. On-Device Weekly Review (@Generable Structured Output)
+    // MARK: - 5. On-Device Weekly Review v2 (@Generable Structured Output + Temperature Control)
 
     func generateWeeklyReview(
         report: WeeklyReviewReport,
@@ -487,26 +858,36 @@ actor AppleIntelligenceCoachService {
         let generatedLabel = AppFormatters.hhmmString(from: Date())
 
         var facts: [String] = ["Periodo: \(report.dateRangeLabel), días con datos: \(report.daysWithData)"]
-        if let r = report.avgRecovery { facts.append("Recuperación media: \(r)% (delta \(report.recoveryDelta ?? 0)%)") }
-        if let h = report.avgHrv { facts.append(String(format: "VFC media: %.1f ms", h)) }
-        if let hr = report.avgRhr { facts.append(String(format: "FCR media: %.1f ppm", hr)) }
-        if let slp = report.avgSleepMinutes { facts.append("Sueño medio: \(slp / 60)h \(slp % 60)m, deuda \(report.sleepDebtMinutes)m") }
-        if let st = report.avgStrainPct { facts.append("Esfuerzo medio: \(st)%, entrenos: \(report.workoutsCount) (\(report.totalWorkoutMinutes)m)") }
+        if let r = report.avgRecovery {
+            let d = report.recoveryDelta ?? 0
+            facts.append("Recuperación media: \(r)% (cambio vs semana previa: \(d >= 0 ? "+" : "")\(d)%)")
+        }
+        if let h = report.avgHrv {
+            let dH = report.hrvDelta.map { String(format: " (%+.1f ms)", locale: AppFormatters.esLocale, $0) } ?? ""
+            facts.append(String(format: "VFC media: %.1f ms%@", locale: AppFormatters.esLocale, h, dH))
+        }
+        if let hr = report.avgRhr { facts.append(String(format: "FCR media: %.1f ppm", locale: AppFormatters.esLocale, hr)) }
+        if let slp = report.avgSleepMinutes { facts.append("Sueño medio: \(slp / 60)h \(slp % 60)m, deuda acumulada \(report.sleepDebtMinutes) min") }
+        if let st = report.avgStrainPct { facts.append("Esfuerzo medio: \(st)%, entrenamientos: \(report.workoutsCount) (\(report.totalWorkoutMinutes) min totales)") }
         facts.append("Carga cardio: \(report.cardioLoadCurrent) (\(report.cardioLoadState.rawValue))")
-        if let ns = report.avgNutritionScore { facts.append("Nutrición media: \(ns)/100") }
-        if !memoryNotes.isEmpty { facts.append("Memoria: " + memoryNotes.prefix(3).joined(separator: " | ")) }
+        if let ns = report.avgNutritionScore { facts.append("Puntuación nutrición: \(ns)/100") }
+        if !memoryNotes.isEmpty { facts.append("Contexto atleta: " + memoryNotes.prefix(4).joined(separator: " | ")) }
 
         let instructions = """
         Eres el fisiólogo deportivo de \(userName.isEmpty ? "el atleta" : userName) en Improving.
         Tono: \(tone.systemDirective) · Detalle: \(detailLevel.systemDirective) · \(goalMode.coachSystemDirective)
-        Redacta un titular de máximo 9 palabras y 3 conclusiones prácticas en español, sin asteriscos ni paréntesis ni inventar datos.
+        Redacta un titular de máximo 9 palabras y 3 conclusiones prácticas en español citando cifras reales, sin asteriscos ni paréntesis ni inventar datos.
         """
 
         do {
             let session = LanguageModelSession(model: SystemLanguageModel.default) {
                 instructions
             }
-            let response = try await session.respond(to: facts.joined(separator: "\n"), generating: AppleWeeklyReviewOutput.self)
+            let response = try await session.respond(
+                to: facts.joined(separator: "\n"),
+                generating: AppleWeeklyReviewOutput.self,
+                options: GenerationOptions(temperature: 0.32)
+            )
             let out = response.content
             let headline = GeminiCoachService.sanitizeDirectHumanText(out.headline)
             let items = [out.takeaway1, out.takeaway2, out.takeaway3]
@@ -540,13 +921,17 @@ actor AppleIntelligenceCoachService {
         #if canImport(FoundationModels)
         guard #available(iOS 26.0, *), Self.isAvailableNow else { return nil }
 
-        let instructions = "Eres fisiólogo deportivo en español. Responde en 2 frases cortas, claras y prácticas sin asteriscos ni paréntesis."
-        let prompt = "Métrica: \(metricName). Valor reciente: \(latestValueText). Base habitual: \(baselineText). Contexto: \(trendNote)."
+        let instructions = "Eres fisiólogo deportivo en español. Responde en 2 frases cortas, claras y prácticas citando los números exactos, sin asteriscos ni paréntesis."
+        let prompt = "Métrica: \(metricName). Valor reciente: \(latestValueText). Base habitual: \(baselineText). Tendencia: \(trendNote)."
         do {
             let session = LanguageModelSession(model: SystemLanguageModel.default) {
                 instructions
             }
-            let response = try await session.respond(to: prompt, generating: AppleMetricInsightOutput.self)
+            let response = try await session.respond(
+                to: prompt,
+                generating: AppleMetricInsightOutput.self,
+                options: GenerationOptions(temperature: 0.3)
+            )
             let clean = GeminiCoachService.sanitizeDirectHumanText(response.content.insight)
             return clean.isEmpty ? nil : clean
         } catch {
@@ -570,15 +955,36 @@ actor AppleIntelligenceCoachService {
         }
     }
 
-    private nonisolated static func defaultFollowUpChips(for prompt: String) -> [String] {
-        let low = prompt.lowercased()
-        if low.contains("sueño") || low.contains("dorm") {
-            return ["¿A qué hora debería acostarme hoy?", "¿Cómo mejorar mi sueño profundo?"]
+    nonisolated static func contextualFollowUpChips(for intent: ApplePromptIntent, prompt: String, compactBio: String) -> [String] {
+        switch intent {
+        case .sleep:
+            if compactBio.contains("Deuda sueño") {
+                return ["¿Cómo recupero mi deuda de sueño?", "¿A qué hora debo acostarme hoy?"]
+            }
+            return ["¿Cómo potenciar mi sueño profundo?", "Revisa mi cafeína para dormir mejor"]
+        case .fitness:
+            if compactBio.contains("Músculos fatigados") {
+                return ["¿Qué músculos tengo listos hoy?", "Sugiéreme una sesión adaptada a mi recuperación"]
+            }
+            return ["¿Qué intensidad encaja con mi VFC hoy?", "Analiza mi carga cardio de esta semana"]
+        case .nutrition:
+            if compactBio.contains("Restan") {
+                return ["Idea de cena con la proteína que me falta", "¿Voy bien de hidratación hoy?"]
+            }
+            return ["¿Cómo reparto mis macros hoy?", "Sugiere una comida alta en proteína"]
+        case .stressEnergy:
+            return ["¿Cuándo tuve el mayor pico de estrés?", "Cómo recargar mi batería hoy"]
+        case .biologyLabs:
+            return ["¿Qué pilar mejora más mi Edad Biológica?", "Prioridades de hábitos para este mes"]
+        case .recovery:
+            return ["¿Puedo entrenar fuerte hoy?", "¿Qué explica mi VFC de hoy?"]
+        case .journal:
+            return ["¿Qué hábito mejora más mi sueño?", "Registra una nota de hoy en mi diario"]
+        case .agenda:
+            return ["¿Cuál es mi mejor hueco para entrenar?", "Ajusta mi hora de dormir para mañana"]
+        case .overview:
+            return ["¿Cuál es mi prioridad hoy?", "¿Puedo entrenar fuerte según mi recuperación?"]
         }
-        if low.contains("entren") || low.contains("esfuerz") || low.contains("fuerza") {
-            return ["¿Qué intensidad encaja con mi recuperación?", "Sugiéreme la sesión de hoy"]
-        }
-        return ["¿Cuál es mi prioridad hoy?", "Analiza mi recuperación de esta semana"]
     }
 }
 
@@ -588,10 +994,10 @@ actor AppleIntelligenceCoachService {
 @available(iOS 26.0, *)
 @Generable
 struct AppleSectionCoachingOutput {
-    @Guide(description: "Titular corto de máximo 8 palabras en español sin asteriscos ni paréntesis.")
+    @Guide(description: "Titular corto y específico de máximo 8 palabras en español sin asteriscos ni paréntesis.")
     var headline: String
 
-    @Guide(description: "Consejo fisiológico claro y accionable en 2 frases en español basándose solo en los datos reales.")
+    @Guide(description: "Consejo fisiológico claro y accionable en 2 frases en español citando al menos 2 cifras reales de los hechos de esta pestaña.")
     var body: String
 }
 
@@ -601,13 +1007,13 @@ struct AppleWeeklyReviewOutput {
     @Guide(description: "Titular de máximo 9 palabras resumiendo la semana en español.")
     var headline: String
 
-    @Guide(description: "Conclusión 1 concreta sobre recuperación o VFC y acción práctica.")
+    @Guide(description: "Conclusión 1 concreta sobre recuperación o VFC con cifras exactas y acción práctica.")
     var takeaway1: String
 
-    @Guide(description: "Conclusión 2 concreta sobre sueño, carga de entrenamiento o nutrición.")
+    @Guide(description: "Conclusión 2 concreta sobre sueño, carga de entrenamiento o nutrición con cifras reales.")
     var takeaway2: String
 
-    @Guide(description: "Conclusión 3 con la prioridad práctica para los próximos 7 días.")
+    @Guide(description: "Conclusión 3 con la prioridad práctica más importante para los próximos 7 días.")
     var takeaway3: String
 }
 
@@ -616,6 +1022,40 @@ struct AppleWeeklyReviewOutput {
 struct AppleMetricInsightOutput {
     @Guide(description: "Interpretación fisiológica breve y útil en 2 frases en español sin paréntesis ni asteriscos.")
     var insight: String
+}
+
+@available(iOS 26.0, *)
+struct AppleLookupDomainTool: Tool {
+    let name = "get_biometrics_detail"
+    let description = "Obtiene datos exactos detallados de un apartado concreto del usuario: sueno, nutricion, fitness, biologia, estres o diario."
+    let fullContextJson: String
+    let userName: String
+    let memoryNotes: [String]
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "Apartado a consultar: sueno, nutricion, fitness, biologia, estres o diario")
+        var domain: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        let low = arguments.domain.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+        let intent: ApplePromptIntent
+        if low.contains("suen") { intent = .sleep }
+        else if low.contains("nutr") || low.contains("comid") { intent = .nutrition }
+        else if low.contains("fit") || low.contains("entren") || low.contains("fuerz") { intent = .fitness }
+        else if low.contains("bio") || low.contains("analit") || low.contains("sangre") { intent = .biologyLabs }
+        else if low.contains("estr") || low.contains("energ") || low.contains("agend") { intent = .stressEnergy }
+        else if low.contains("diar") || low.contains("habit") { intent = .journal }
+        else { intent = .recovery }
+        return AppleIntelligenceCoachService.buildIntentScopedBiometricSummary(
+            from: fullContextJson,
+            userName: userName,
+            intent: intent,
+            memoryNotes: memoryNotes,
+            maxChars: 1100
+        )
+    }
 }
 
 @available(iOS 26.0, *)
@@ -680,7 +1120,7 @@ struct AppleAddHydrationTool: Tool {
     func call(arguments: Arguments) async throws -> String {
         guard let executor else { return "Herramienta no disponible." }
         let norm = arguments.nutrient
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let isCaffeine = norm.contains("cafe") || norm.contains("caff") || norm.contains("espres")
         let key = isCaffeine ? "cafeina" : "hidratacion"
@@ -783,17 +1223,25 @@ struct AppleLogJournalNoteTool: Tool {
 extension AppleIntelligenceCoachService {
     private nonisolated static func makeEverydayTools(
         dateIso: String,
+        fullContextJson: String,
+        userName: String,
+        memoryNotes: [String],
         executor: (@Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?))?,
         collector: AppleToolActionCollector
     ) -> [any Tool] {
-        guard let executor else { return [] }
-        return [
-            AppleLogMealTool(defaultDateIso: dateIso, executor: executor, collector: collector),
-            AppleAddHydrationTool(defaultDateIso: dateIso, executor: executor, collector: collector),
-            AppleToggleHabitTool(defaultDateIso: dateIso, executor: executor, collector: collector),
-            AppleSaveMemoryTool(executor: executor, collector: collector),
-            AppleLogJournalNoteTool(defaultDateIso: dateIso, executor: executor, collector: collector)
+        var list: [any Tool] = [
+            AppleLookupDomainTool(fullContextJson: fullContextJson, userName: userName, memoryNotes: memoryNotes)
         ]
+        if let executor {
+            list.append(contentsOf: [
+                AppleLogMealTool(defaultDateIso: dateIso, executor: executor, collector: collector),
+                AppleAddHydrationTool(defaultDateIso: dateIso, executor: executor, collector: collector),
+                AppleToggleHabitTool(defaultDateIso: dateIso, executor: executor, collector: collector),
+                AppleSaveMemoryTool(executor: executor, collector: collector),
+                AppleLogJournalNoteTool(defaultDateIso: dateIso, executor: executor, collector: collector)
+            ])
+        }
+        return list
     }
 }
 #endif

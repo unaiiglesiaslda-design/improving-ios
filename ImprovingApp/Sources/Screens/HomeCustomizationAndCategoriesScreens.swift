@@ -289,8 +289,19 @@ struct AllCategoriesDirectoryScreen: View {
                 ] + (store.isAIEnabled ? [
                     DirectoryRow(id: "j_coach", title: "Coach Improving IA", subtitle: "Chat con tus datos reales", valueText: "IA", icon: "sparkles", accent: BevelColors.indigoEnd) { onNavigate(.askBevel) }
                 ] : []) + [
-                    DirectoryRow(id: "j_physio", title: "Motor fisiológico y VFC", subtitle: "Método \(store.hrvCalculationMethod.displayName) · Base \(store.hrvCalculationMethod.baselineWindowDays) d", valueText: store.hrvCalculationMethod.shortLabel, icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onNavigate(.settingsPhysiology) },
-                    DirectoryRow(id: "j_sensors", title: "Sensores y Apple Salud", subtitle: "WHOOP BLE, Helio Strap, Apple Health y Atajos", valueText: store.whoopConnected ? "WHOOP ✓" : (store.helioConnected ? "Helio ✓" : (store.healthKitAuthorized ? "Salud ✓" : "Config.")), icon: "sensor.tag.radiowaves.forward.fill", accent: BevelColors.redAlert) { onNavigate(.settingsSensors) },
+                    DirectoryRow(id: "j_physio", title: "Motor fisiológico y VFC", subtitle: "Método \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays) d", valueText: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onNavigate(.settingsPhysiology) },
+                    DirectoryRow(
+                        id: "j_sensors",
+                        title: "Sensores y Apple Salud",
+                        subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? "WHOOP BLE, Helio Strap, Apple Health y Atajos"
+                            : "Apple Health, sensores cardíacos Bluetooth y Atajos",
+                        valueText: AppDistributionChannel.supportsProprietaryWearableProtocols
+                            ? (store.whoopConnected ? "WHOOP ✓" : (store.helioConnected ? "Helio ✓" : (store.healthKitAuthorized ? "Salud ✓" : "Config.")))
+                            : (store.helioConnected ? "BLE ✓" : (store.healthKitAuthorized ? "Salud ✓" : "Config.")),
+                        icon: "sensor.tag.radiowaves.forward.fill",
+                        accent: BevelColors.redAlert
+                    ) { onNavigate(.settingsSensors) },
                     DirectoryRow(id: "j_storage", title: "Almacenamiento, Copias e iCloud", subtitle: "SQLite WAL, desglose MB y optimizador", valueText: store.sqliteStats.formattedSize, icon: "internaldrive.fill", accent: BevelColors.emeraldEnd) { onNavigate(.settingsDataStorage) },
                     DirectoryRow(id: "j_dev", title: "Todos los Ajustes", subtitle: store.isAIEnabled ? "Buscador, perfil, IA, alertas y apariencia" : "Buscador, perfil, alertas y apariencia", valueText: "Ajustes", icon: "gearshape.fill", accent: BevelColors.textSecondary) { onNavigate(.dispositivos) }
                 ]

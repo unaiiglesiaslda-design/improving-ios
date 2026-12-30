@@ -2102,7 +2102,7 @@ struct SleepNeedDetailScreen: View {
                 }
 
                 // Shortcuts / Wearable Automation Tip (adapts cleanly to Helio Strap, WHOOP or Apple Watch!)
-                let tipUsesHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled
+                let tipUsesHelio = AppDistributionChannel.supportsProprietaryWearableProtocols && !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: tipUsesHelio ? "waveform.path.ecg" : "applewatch.radiowaves.left.and.right")
                         .font(.system(size: 13, weight: .semibold))
@@ -2125,9 +2125,10 @@ struct SleepNeedDetailScreen: View {
     }
 
     private func smartAlarmWatchStatusBanner(armedOnWatch: Bool, watchCfg: WatchSmartAlarmConfig) -> some View {
-        let helioMissingHr = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && store.helioTelemetry.hrServiceMissing
-        let armedOnHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && !store.helioTelemetry.hrServiceMissing
-        let armedOnWhoop = !armedOnWatch && !armedOnHelio && !helioMissingHr && store.whoopConnected && store.whoopFirmwareAlarmSyncEnabled
+        let allowProp = AppDistributionChannel.supportsProprietaryWearableProtocols
+        let helioMissingHr = allowProp && !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && store.helioTelemetry.hrServiceMissing
+        let armedOnHelio = allowProp && !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && !store.helioTelemetry.hrServiceMissing
+        let armedOnWhoop = allowProp && !armedOnWatch && !armedOnHelio && !helioMissingHr && store.whoopConnected && store.whoopFirmwareAlarmSyncEnabled
         let tint: Color = (armedOnWatch || armedOnHelio || armedOnWhoop) ? BevelColors.greenPrimary : BevelColors.amberStart
         let iconName: String = {
             if armedOnWatch { return "checkmark.shield.fill" }

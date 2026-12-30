@@ -976,7 +976,7 @@ final class HelioStrapBLEReader: NSObject {
         let hasHuamiService = services.contains { $0.uuid == Self.huamiPrimaryServiceUUID }
         let hasBatteryService = services.contains { $0.uuid == Self.batteryServiceUUID }
         let hasAlertService = services.contains { $0.uuid == Self.immediateAlertServiceUUID }
-        let hasAuthKey = HelioKeychainStore.hasAuthKey
+        let hasAuthKey = AppDistributionChannel.supportsProprietaryWearableProtocols && HelioKeychainStore.hasAuthKey
         onHrServiceMissing?(!hasHrService && !(hasHuamiService && hasAuthKey))
         if !hasHrService && !(hasHuamiService && hasAuthKey) {
             onHrNotifyingChanged?(false)

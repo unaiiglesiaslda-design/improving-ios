@@ -29,11 +29,15 @@ enum SettingsSearchCatalog {
         SettingsSearchItem(
             id: "physio_hrv_method",
             title: "Método de cálculo de VFC (HRV)",
-            subtitle: "Elegir motor Bevel (RMSSD), WHOOP o Apple Salud (SDNN)",
+            subtitle: AppDistributionChannel.isAppStoreBuild
+                ? "Elegir motor Todo el sueño (RMSSD), Sueño profundo (SWS) o Apple Salud (SDNN)"
+                : "Elegir motor Bevel (RMSSD), WHOOP o Apple Salud (SDNN)",
             sectionLabel: "Motor Fisiológico",
             icon: "waveform.path.ecg",
             iconHex: 0x10B981,
-            keywords: ["vfc", "hrv", "rmssd", "sdnn", "bevel", "metodo", "fcr", "linea base", "calibracion", "ewma", "tanaka"],
+            keywords: AppDistributionChannel.isAppStoreBuild
+                ? ["vfc", "hrv", "rmssd", "sdnn", "metodo", "fcr", "linea base", "calibracion", "ewma", "tanaka"]
+                : ["vfc", "hrv", "rmssd", "sdnn", "bevel", "metodo", "fcr", "linea base", "calibracion", "ewma", "tanaka"],
             route: .settingsPhysiology
         ),
         SettingsSearchItem(
@@ -61,7 +65,9 @@ enum SettingsSearchCatalog {
         SettingsSearchItem(
             id: "sensors_hub",
             title: "Sensores y Apple Salud",
-            subtitle: "WHOOP BLE, Amazfit Helio Strap, Apple Health y Atajos",
+            subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
+                ? "WHOOP BLE, Amazfit Helio Strap, Apple Health y Atajos"
+                : "Apple Health, monitores cardíacos Bluetooth y Atajos",
             sectionLabel: "Dispositivos y Fuentes",
             icon: "sensor.tag.radiowaves.forward.fill",
             iconHex: 0xEF4444,
@@ -112,12 +118,16 @@ enum SettingsSearchCatalog {
         // Experiencia e Integraciones
         SettingsSearchItem(
             id: "ai_engine",
-            title: "Motor de Inteligencia Artificial y Gemini",
-            subtitle: "Gemini, Híbrido, Apple Intelligence, API Key y privacidad PII",
+            title: AppDistributionChannel.supportsCloudGemini ? "Motor de Inteligencia Artificial y Gemini" : "Apple Intelligence y Voz",
+            subtitle: AppDistributionChannel.supportsCloudGemini
+                ? "Gemini, Híbrido, Apple Intelligence, API Key y privacidad PII"
+                : "Coach biométrico 100 % local en tu iPhone con Apple Intelligence",
             sectionLabel: "Inteligencia Artificial",
             icon: "sparkles",
             iconHex: 0x6366F1,
-            keywords: ["ia", "ai", "gemini", "apple intelligence", "api key", "clave", "modelo", "privacidad", "pii", "coach", "llamada", "voz"],
+            keywords: AppDistributionChannel.supportsCloudGemini
+                ? ["ia", "ai", "gemini", "apple intelligence", "api key", "clave", "modelo", "privacidad", "pii", "coach", "llamada", "voz"]
+                : ["ia", "ai", "apple intelligence", "privacidad", "coach", "llamada", "voz"],
             route: .settingsAI
         ),
         SettingsSearchItem(
@@ -254,7 +264,10 @@ enum SettingsSearchCatalog {
         guard !norm.isEmpty else { return [] }
         let tokens = norm.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return [] }
-        return allItems.filter { item in
+        let visibleItems: [SettingsSearchItem] = AppDistributionChannel.supportsProprietaryWearableProtocols
+            ? allItems
+            : allItems.filter { $0.id != "sensor_whoop" && $0.id != "sensor_helio" }
+        return visibleItems.filter { item in
             let haystack = normalize(
                 "\(item.title) \(item.subtitle) \(item.sectionLabel) \(item.keywords.joined(separator: " "))"
             )

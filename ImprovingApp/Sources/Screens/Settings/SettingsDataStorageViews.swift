@@ -137,7 +137,9 @@ struct SettingsDataStorageScreen: View {
                         Text("COPIA DE SEGURIDAD (.IMPROVINGBAK) E IMPORTACIÓN")
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.skyBlue)
-                        Text("Exporta o restaura todo tu historial, comidas, diario, analíticas, rutinas, chats y fotos (sin incluir tu API Key).")
+                        Text(AppDistributionChannel.supportsCloudGemini
+                             ? "Exporta o restaura todo tu historial, comidas, diario, analíticas, rutinas, chats y fotos (sin incluir tu API Key)."
+                             : "Exporta o restaura todo tu historial, comidas, diario, analíticas, rutinas, chats y fotos de forma privada.")
                             .font(ImprovingFont.caption(11.5))
                             .foregroundColor(BevelColors.textSecondary)
                     }
@@ -266,7 +268,9 @@ struct StorageHealthBreakdownCard: View {
 
         let segments: [(label: String, detail: String, bytes: Int64, color: Color)] = [
             ("Biometría diaria", "\(bd.biometricDaysCount) días", bd.biometricDaysBytes, BevelColors.emeraldEnd),
-            ("Caché sensores (WHOOP / Watch)", "\(bd.whoopSensorDaysCount)d / \(bd.watchRawDaysCount)d", bd.sensorsCacheBytes, BevelColors.skyBlue),
+            (AppDistributionChannel.supportsProprietaryWearableProtocols ? "Caché sensores (WHOOP / Watch)" : "Caché sensores (Apple Watch)",
+             AppDistributionChannel.supportsProprietaryWearableProtocols ? "\(bd.whoopSensorDaysCount)d / \(bd.watchRawDaysCount)d" : "\(bd.watchRawDaysCount)d",
+             bd.sensorsCacheBytes, BevelColors.skyBlue),
             ("Fotos de comidas y perfil", "\(bd.mealPhotosCount) fotos", bd.mediaPhotosBytes, BevelColors.amberStart),
             ("Registros, diario y analíticas", "\(bd.mealsDaysCount)d comidas · \(bd.journalDaysCount)d diario", bd.logsAndLibraryBytes, BevelColors.indigoEnd),
             ("Coach IA y cachés", "\(bd.coachThreadsCount) chats", bd.aiAndChatsBytes, Color(hex: 0xA855F7)),
@@ -454,11 +458,13 @@ struct SQLiteAndICloudSyncCard: View {
                         value: "\(stats.biometricDaysCount)",
                         accent: BevelColors.skyBlue
                     )
-                    sqliteStatChip(
-                        title: "WHOOP",
-                        value: "\(stats.whoopCachedDaysCount)d",
-                        accent: BevelColors.indigoEnd
-                    )
+                    if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                        sqliteStatChip(
+                            title: "WHOOP",
+                            value: "\(stats.whoopCachedDaysCount)d",
+                            accent: BevelColors.indigoEnd
+                        )
+                    }
                     sqliteStatChip(
                         title: "SQLITE",
                         value: stats.formattedSize,

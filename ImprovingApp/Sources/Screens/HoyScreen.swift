@@ -398,10 +398,14 @@ struct HoyScreen: View {
                                     .frame(width: 36, height: 36)
                                     .background(Circle().fill(HomeRedesignPalette.recoveryAccent))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Conecta Apple Salud, WHOOP o Helio Strap")
+                                    Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                         ? "Conecta Apple Salud, WHOOP o Helio Strap"
+                                         : "Conecta Apple Salud o un sensor Bluetooth")
                                         .font(ImprovingFont.cardTitle(14))
                                         .foregroundColor(HomeRedesignPalette.textPrimary)
-                                    Text("Sin datos inventados: conecta tu pulsera o Apple Salud para ver tu sueño, VFC, recuperación y entrenamientos reales.")
+                                    Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                         ? "Sin datos inventados: conecta tu pulsera o Apple Salud para ver tu sueño, VFC, recuperación y entrenamientos reales."
+                                         : "Sin datos inventados: conecta Apple Salud o un monitor Bluetooth para ver tu sueño, VFC, recuperación y entrenamientos reales.")
                                         .font(ImprovingFont.caption(11.5))
                                         .foregroundColor(HomeRedesignPalette.textSecondary)
                                 }

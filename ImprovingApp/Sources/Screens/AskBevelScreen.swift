@@ -22,6 +22,7 @@ struct AskBevelScreen: View {
     @State private var showPersonalityArchiveSheet: Bool = false
     @State private var personalitySheetInitialTab: Int = 0
     @State private var showLiveVoiceCall: Bool = false
+    @State private var showMedicalLegalSheet: Bool = false
     @State private var copiedMessageId: String? = nil
     @State private var dictationBasePrefix: String = ""
     @State private var justCompletedGoal: Bool = false
@@ -101,7 +102,20 @@ struct AskBevelScreen: View {
                     composerCard(hasKey: hasKey)
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 6)
+
+                    if !isComposerFocused {
+                        Button {
+                            AppHaptics.selection()
+                            showMedicalLegalSheet = true
+                        } label: {
+                            Text("Solo bienestar deportivo · No sustituye consejo médico")
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textMuted)
+                                .padding(.bottom, 6)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .background(
                     AiRedesignPalette.canvas
@@ -205,6 +219,9 @@ struct AskBevelScreen: View {
             LiveVoiceCallView(store: store) {
                 showLiveVoiceCall = false
             }
+        }
+        .sheet(isPresented: $showMedicalLegalSheet) {
+            LegalAndMedicalInfoSheet(initialSection: .medicalAndSources)
         }
         .onDisappear {
             if speechRecognizer.isRecording {
@@ -510,28 +527,34 @@ struct AskBevelScreen: View {
 
             if store.coachAIEngine == .appleIntelligence && pendingImage != nil {
                 HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
+                    Image(systemName: AppDistributionChannel.supportsCloudGemini ? "info.circle.fill" : "text.viewfinder")
                         .font(.system(size: 12))
-                        .foregroundColor(AiRedesignPalette.amberPillFg)
-                    Text("Apple Intelligence local solo procesa texto. Usa Híbrido para fotos.")
+                        .foregroundColor(AppDistributionChannel.supportsCloudGemini ? AiRedesignPalette.amberPillFg : AiRedesignPalette.primaryAccent)
+                    Text(
+                        AppDistributionChannel.supportsCloudGemini
+                            ? "En modo local se leerá el texto visible (OCR) de la foto. Para análisis visual completo usa Híbrido."
+                            : "Apple Vision extraerá el texto visible de tu imagen en local para que Apple Intelligence lo analice."
+                    )
                         .font(ImprovingFont.caption(11))
                         .foregroundColor(AiRedesignPalette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Usar Híbrido") {
-                        AppHaptics.selection()
-                        store.setCoachAIEngine(.hybrid)
+                    if AppDistributionChannel.supportsCloudGemini {
+                        Spacer(minLength: 4)
+                        Button("Usar Híbrido") {
+                            AppHaptics.selection()
+                            store.setCoachAIEngine(.hybrid)
+                        }
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.bold)
+                        .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                     }
-                    .font(ImprovingFont.caption(11))
-                    .fontWeight(.bold)
-                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.amberPillBg))
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AppDistributionChannel.supportsCloudGemini ? AiRedesignPalette.amberPillBg : AiRedesignPalette.bluePillBg))
             }
 
             HStack(spacing: 7) {
@@ -551,7 +574,7 @@ struct AskBevelScreen: View {
                 }
 
                 Menu {
-                    ForEach([CoachAIEngine.gemini, .hybrid, .appleIntelligence]) { eng in
+                    ForEach(CoachAIEngine.availableCases.filter { $0 != .disabled }) { eng in
                         Button {
                             AppHaptics.selection()
                             store.setCoachAIEngine(eng)
@@ -573,7 +596,10 @@ struct AskBevelScreen: View {
                     }
                     Divider()
                     Button(action: onOpenSettings) {
-                        Label("Configurar API Key y Ajustes", systemImage: "key.fill")
+                        Label(
+                            AppDistributionChannel.supportsCloudGemini ? "Configurar API Key y Ajustes" : "Ajustes de Apple Intelligence",
+                            systemImage: AppDistributionChannel.supportsCloudGemini ? "key.fill" : "apple.intelligence"
+                        )
                     }
                 } label: {
                     let engineColor: Color = {
@@ -585,6 +611,9 @@ struct AskBevelScreen: View {
                         }
                     }()
                     let engineLabel: String = {
+                        if !AppDistributionChannel.supportsCloudGemini {
+                            return store.coachAIEngine == .disabled ? "Sin IA" : "Apple Int."
+                        }
                         switch store.coachAIEngine {
                         case .gemini: return hasKey ? "Gemini" : "API Key"
                         case .hybrid: return "Híbrido"

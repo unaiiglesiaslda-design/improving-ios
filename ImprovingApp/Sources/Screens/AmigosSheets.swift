@@ -302,6 +302,7 @@ struct FriendPrivacyProfileSheet: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var showTwoFactorSheet: Bool = false
     @State private var showChangePasswordSheet: Bool = false
+    @State private var showLegalSheet: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -495,8 +496,65 @@ struct FriendPrivacyProfileSheet: View {
                                     }
                                 }
                                 .tint(BevelColors.emeraldEnd)
+
+                                Divider().background(BevelColors.divider)
+
+                                Button {
+                                    AppHaptics.selection()
+                                    showLegalSheet = true
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "doc.text.fill")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(BevelColors.skyBlue)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(BevelColors.skyBlue.opacity(0.14)))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Normas de comunidad y Privacidad")
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text("Políticas de seguridad, reportes y protección de datos")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .buttonStyle(.plain)
                             }
                             .padding(15)
+                        }
+
+                        if !friends.blockedUserIds.isEmpty {
+                            BevelCard(cornerRadius: 18) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("USUARIOS BLOQUEADOS (\(friends.blockedUserIds.count))")
+                                        .font(ImprovingFont.microLabel(10))
+                                        .foregroundColor(BevelColors.textMuted)
+                                    ForEach(Array(friends.blockedUserIds).sorted(), id: \.self) { blockedId in
+                                        let label = friends.profilesById[blockedId]?.displayName ?? "Usuario bloqueado"
+                                        HStack {
+                                            Text(label)
+                                                .font(ImprovingFont.body(13.5))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Spacer()
+                                            Button("Desbloquear") {
+                                                AppHaptics.lightImpact()
+                                                Task { _ = await friends.unblockUser(targetUserId: blockedId, store: store) }
+                                            }
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.skyBlue)
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.vertical, 3)
+                                    }
+                                }
+                                .padding(15)
+                            }
                         }
 
                         Button {
@@ -570,6 +628,9 @@ struct FriendPrivacyProfileSheet: View {
         }
         .sheet(isPresented: $showChangePasswordSheet) {
             ChangePasswordSheet(friends: friends)
+        }
+        .sheet(isPresented: $showLegalSheet) {
+            LegalAndMedicalInfoSheet(initialSection: .communityGuidelines)
         }
         .alert("¿Eliminar tu cuenta y datos sociales?", isPresented: $showDeleteConfirm) {
             Button("Cancelar", role: .cancel) {}
@@ -761,6 +822,7 @@ struct FriendDetailSheet: View {
     @State private var comparisonMetric: SocialRankingMetric = .recovery
     @State private var showRemoveConfirm: Bool = false
     @State private var showQuickChallenge: Bool = false
+    @State private var showReportBlockSheet: Bool = false
 
     private var recentDays: [SocialDailySnapshot] {
         let cal = Calendar.current
@@ -972,17 +1034,32 @@ struct FriendDetailSheet: View {
                         }
                     }
 
-                    Button(role: .destructive) {
-                        showRemoveConfirm = true
-                    } label: {
-                        Text("Eliminar de mis amigos")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                            .foregroundColor(DetailSemanticColors.hrCoral)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Capsule().fill(AiRedesignPalette.coralPillBg))
+                    HStack(spacing: 10) {
+                        Button {
+                            AppHaptics.selection()
+                            showReportBlockSheet = true
+                        } label: {
+                            Label("Reportar / Bloquear", systemImage: "hand.raised.fill")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(DetailSemanticColors.strainWarm)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(AiRedesignPalette.amberPillBg))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(role: .destructive) {
+                            showRemoveConfirm = true
+                        } label: {
+                            Text("Eliminar amigo")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(DetailSemanticColors.hrCoral)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(AiRedesignPalette.coralPillBg))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     .padding(.top, 6)
                 }
                 .padding(16)
@@ -998,6 +1075,11 @@ struct FriendDetailSheet: View {
         }
         .sheet(isPresented: $showQuickChallenge) {
             CreateChallengeSheet(store: store, friends: friends, preselectedFriendId: friend.userId)
+        }
+        .sheet(isPresented: $showReportBlockSheet) {
+            ReportOrBlockUserSheet(store: store, friends: friends, targetProfile: friend) {
+                dismiss()
+            }
         }
         .alert("¿Eliminar amigo?", isPresented: $showRemoveConfirm) {
             Button("Cancelar", role: .cancel) {}
@@ -1976,5 +2058,175 @@ struct TwoFactorSetupSheet: View {
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         guard let cgImg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImg)
+    }
+}
+
+// MARK: - Report & Block User Sheet (App Store Review Guideline 1.2 UGC Moderation)
+
+struct ReportOrBlockUserSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var friends: ImprovingFriendsService
+    let targetProfile: SocialProfile
+    let onBlockedOrReported: () -> Void
+
+    @State private var selectedReason: SocialReportReason = .inappropriate
+    @State private var detailsText: String = ""
+    @State private var alsoBlockUser: Bool = true
+    @State private var showBlockOnlyConfirm: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 15) {
+                    AiSurfaceCard(cornerRadius: 20, ambientTint: DetailSemanticColors.strainWarm) {
+                        HStack(spacing: 12) {
+                            AmigosAvatarCircle(emoji: targetProfile.avatarEmoji, colorHex: targetProfile.avatarColorHex, size: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(targetProfile.displayName)
+                                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text("Puedes reportar contenido inapropiado y/o bloquear a este usuario de inmediato.")
+                                    .font(.system(size: 12, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(14)
+                    }
+
+                    AiSurfaceCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("MOTIVO DEL REPORTE")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(AiRedesignPalette.textMuted)
+
+                            ForEach(SocialReportReason.allCases) { reason in
+                                let sel = (selectedReason == reason)
+                                Button {
+                                    AppHaptics.selection()
+                                    selectedReason = reason
+                                } label: {
+                                    AiGlassInsetTile(cornerRadius: 13, borderAccent: sel ? DetailSemanticColors.strainWarm.opacity(0.65) : nil) {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(reason.label)
+                                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                                Text(reason.subtitle)
+                                                    .font(.system(size: 11, design: .rounded))
+                                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                            }
+                                            Spacer(minLength: 4)
+                                            Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                                .foregroundColor(sel ? DetailSemanticColors.strainWarm : AiRedesignPalette.textMuted)
+                                        }
+                                        .padding(10)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(14)
+                    }
+
+                    AiSurfaceCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("DETALLES ADICIONALES (OPCIONAL)")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(AiRedesignPalette.textMuted)
+
+                            TextField("Ej. Nota ofensiva en el feed de hoy…", text: $detailsText, axis: .vertical)
+                                .lineLimit(2...4)
+                                .font(ImprovingFont.body(14))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+
+                            Toggle(isOn: $alsoBlockUser) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bloquear inmediatamente a \(targetProfile.displayName)")
+                                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("Oculta al instante su perfil, momentos, reacciones y duelos en tu feed.")
+                                        .font(.system(size: 11, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                }
+                            }
+                            .tint(DetailSemanticColors.hrCoral)
+                        }
+                        .padding(14)
+                    }
+
+                    Button {
+                        AppHaptics.mediumImpact()
+                        Task {
+                            _ = await friends.reportContent(
+                                targetUserId: targetProfile.userId,
+                                contentType: "profile",
+                                contentId: nil,
+                                reason: selectedReason,
+                                details: detailsText
+                            )
+                            if alsoBlockUser {
+                                _ = await friends.blockUser(targetUserId: targetProfile.userId, store: store)
+                            }
+                            dismiss()
+                            if alsoBlockUser { onBlockedOrReported() }
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            if friends.isLoading { ProgressView().tint(.white).scaleEffect(0.85) }
+                            Text(alsoBlockUser ? "Enviar reporte y bloquear usuario" : "Enviar reporte")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundColor(.white)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(AiLiquidPrimaryPill(tint: alsoBlockUser ? DetailSemanticColors.hrCoral : DetailSemanticColors.strainWarm))
+                    }
+                    .disabled(friends.isLoading)
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        showBlockOnlyConfirm = true
+                    } label: {
+                        Text("Solo bloquear sin enviar reporte")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+            }
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Reportar o bloquear")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cancelar") { dismiss() }
+                }
+            }
+        }
+        .alert("¿Bloquear a \(targetProfile.displayName)?", isPresented: $showBlockOnlyConfirm) {
+            Button("Cancelar", role: .cancel) {}
+            Button("Bloquear ahora", role: .destructive) {
+                Task {
+                    let ok = await friends.blockUser(targetUserId: targetProfile.userId, store: store)
+                    if ok {
+                        dismiss()
+                        onBlockedOrReported()
+                    }
+                }
+            }
+        } message: {
+            Text("Dejarás de ver al instante su actividad, momentos, reacciones y duelos. Podrás desbloquearlo cuando quieras desde Perfil y Seguridad.")
+        }
+        .presentationDetents([.large])
     }
 }

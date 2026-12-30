@@ -447,7 +447,7 @@ extension GeminiCoachService {
         return list
     }
 
-    private nonisolated static func extractExplicitGramsFromText(_ text: String) -> Double? {
+    nonisolated static func extractExplicitGramsFromText(_ text: String) -> Double? {
         let low = SpanishNutritionDatabase.normalize(text)
         guard let rx = try? NSRegularExpression(pattern: "(\\d+(?:[\\.,]\\d+)?)\\s*(g|gr|gramos|ml)\\b"),
               let m = rx.firstMatch(in: low, range: NSRange(low.startIndex..., in: low)),

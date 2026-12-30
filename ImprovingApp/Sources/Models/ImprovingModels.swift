@@ -143,7 +143,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .healthMonitor: return "FR, FCR, VFC, SpO₂, Temperatura y Sueño"
         case .cardioLoad: return "Carga cardiovascular EWMA de los últimos días"
         case .nutrition: return "Alimentos de hoy, puntuación y macros"
-        case .weeklyReview: return "Comparativa 7 días + conclusiones de Gemini IA"
+        case .weeklyReview: return AppDistributionChannel.isAppStoreBuild ? "Comparativa 7 días + conclusiones de Apple Intelligence" : "Comparativa 7 días + conclusiones de Gemini IA"
         case .recentActivity: return "Último entrenamiento registrado del día"
         }
     }
@@ -1620,6 +1620,24 @@ enum CoachAIEngine: String, Codable, CaseIterable, Identifiable, Equatable, Hash
 
     var id: String { rawValue }
 
+    /// Engines exposed in the current distribution channel (App Store: strictly Apple Intelligence & Disabled — zero Gemini!).
+    nonisolated static var availableCases: [CoachAIEngine] {
+        AppDistributionChannel.supportsCloudGemini
+            ? allCases
+            : [.appleIntelligence, .disabled]
+    }
+
+    nonisolated static var defaultForCurrentBuild: CoachAIEngine {
+        AppDistributionChannel.supportsCloudGemini ? .gemini : .appleIntelligence
+    }
+
+    nonisolated var resolvedForCurrentBuild: CoachAIEngine {
+        if !AppDistributionChannel.supportsCloudGemini && (self == .gemini || self == .hybrid) {
+            return .appleIntelligence
+        }
+        return self
+    }
+
     var shortTitle: String {
         switch self {
         case .gemini: return "Gemini"
@@ -1645,7 +1663,7 @@ enum CoachAIEngine: String, Codable, CaseIterable, Identifiable, Equatable, Hash
         case .hybrid:
             return "Apple Intelligence local y privado para chat diario, cápsulas y resumen semanal; Gemini automático cuando subes fotos o pides análisis profundos."
         case .appleIntelligence:
-            return "100 % en tu iPhone (iOS 26+), gratis, offline y privacidad total: ningún dato de salud sale del dispositivo. Solo texto."
+            return "100 % en tu iPhone (iOS 26+), gratis, offline y privacidad total: chat, coaching, analíticas OCR, etiquetas de comida, fuerza y voz sin enviar datos a la nube."
         case .disabled:
             return "Oculta por completo el Coach IA, las tarjetas de consejos y cualquier rastro o botón de IA en toda la app. Cero llamadas de IA."
         }
@@ -1661,11 +1679,11 @@ enum CoachAIEngine: String, Codable, CaseIterable, Identifiable, Equatable, Hash
     }
 
     var usesAppleIntelligence: Bool {
-        self == .appleIntelligence || self == .hybrid
+        self == .appleIntelligence || self == .hybrid || (!AppDistributionChannel.supportsCloudGemini && self != .disabled)
     }
 
     var allowsCloudGemini: Bool {
-        self == .gemini || self == .hybrid
+        AppDistributionChannel.supportsCloudGemini && (self == .gemini || self == .hybrid)
     }
 }
 

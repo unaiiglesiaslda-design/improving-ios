@@ -177,7 +177,7 @@ struct SettingsProfileScreen: View {
                         }
 
                         let expectedHrv = Int((norms.hrvExpectedMs * store.hrvCalculationMethod.hrvPopulationScale).rounded())
-                        Text("Calibración activa (\(store.hrvCalculationMethod.displayName)): VFC esperada \(expectedHrv) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.bmi)) (\(norms.bmiStatusLabel))")
+                        Text("Calibración activa (\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod))): VFC esperada \(expectedHrv) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.bmi)) (\(norms.bmiStatusLabel))")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textMuted)
                     }
@@ -365,10 +365,12 @@ struct SettingsPhysiologyCalibrationScreen: View {
                                     store.setHRVCalculationMethod(method)
                                 } label: {
                                     VStack(spacing: 2) {
-                                        Text(method.displayName)
-                                            .font(ImprovingFont.caption(12.5))
+                                        Text(AppDistributionChannel.displayName(for: method))
+                                            .font(ImprovingFont.caption(11.5))
                                             .fontWeight(.bold)
                                             .foregroundColor(active ? .white : BevelColors.textPrimary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
                                         Text(method == .appleHealth ? "SDNN" : "RMSSD")
                                             .font(ImprovingFont.microLabel(9))
                                             .foregroundColor(active ? .white.opacity(0.85) : BevelColors.textMuted)
@@ -388,7 +390,9 @@ struct SettingsPhysiologyCalibrationScreen: View {
                             }
                         }
 
-                        Text(store.hrvCalculationMethod.technicalSubtitle)
+                        Text(AppDistributionChannel.isAppStoreBuild
+                             ? AppDistributionChannel.subtitle(for: store.hrvCalculationMethod)
+                             : store.hrvCalculationMethod.technicalSubtitle)
                             .font(ImprovingFont.caption(11.5))
                             .foregroundColor(BevelColors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -471,12 +475,13 @@ struct SettingsPhysiologyCalibrationScreen: View {
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.skyBlue)
 
-                        diagRow("Método VFC", value: store.hrvCalculationMethod.shortLabel, valueColor: BevelColors.greenPrimary)
+                        diagRow("Método VFC", value: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), valueColor: BevelColors.greenPrimary)
                         diagRow("Ancla FCR", value: store.hrvCalculationMethod.rhrMethodLabel)
                         diagRow("Ventana base", value: "\(store.hrvCalculationMethod.baselineWindowDays) días")
                         diagRow("Fuente VFC hoy", value: store.currentDaySummary?.hrvMethodLabel ?? "Sin lectura hoy")
 
-                        if let fusionLbl = store.currentDaySummary?.dualSensorFusionLabel, !fusionLbl.isEmpty {
+                        if AppDistributionChannel.supportsProprietaryWearableProtocols,
+                           let fusionLbl = store.currentDaySummary?.dualSensorFusionLabel, !fusionLbl.isEmpty {
                             diagRow("Fusión sensores hoy", value: fusionLbl, valueColor: BevelColors.emeraldEnd)
                         }
 

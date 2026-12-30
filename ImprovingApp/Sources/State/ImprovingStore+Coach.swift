@@ -410,7 +410,7 @@ extension ImprovingStore {
             "fecha_ayer": yesterdayIsoStr,
             "fecha_seleccionada": selectedDateIso,
             "origen_datos": "Apple Health / Sensores reales (cero datos inventados)",
-            "metodo_vfc": hrvCalculationMethod.shortLabel,
+            "metodo_vfc": AppDistributionChannel.shortLabel(for: hrvCalculationMethod),
             "perfil": perfil,
             "metricas_hoy": metricas,
             "lineas_base_7d_30d": lineasBase7d30d,
@@ -482,7 +482,8 @@ extension ImprovingStore {
                 "resumen": w.effortImpactSummary
             ]
         }
-        if !whoopSensorCacheByDate.isEmpty || whoopConnected || d?.dualSensorFusionLabel != nil {
+        if AppDistributionChannel.supportsProprietaryWearableProtocols,
+           !whoopSensorCacheByDate.isEmpty || whoopConnected || d?.dualSensorFusionLabel != nil {
             var dualInfo: [String: Any] = [
                 "modo_fusion": dualSensorFusionMode.displayName,
                 "modelo_whoop": preferredWhoopModel.displayName,
@@ -499,13 +500,15 @@ extension ImprovingStore {
             if let wRhr = d?.watchBaselineRhrBpm { dualInfo["fcr_referencia_watch_ppm"] = wRhr }
             payload["fusion_sensores_dual"] = dualInfo
         }
-        let hasHelioTodayOrSaved = helioConnected
+        let hasHelioTodayOrSaved = AppDistributionChannel.supportsProprietaryWearableProtocols && (
+            helioConnected
             || helioHasSavedStrap
             || helioTelemetry.hasAuthKey
             || latestHelioHealthKitSyncDate != nil
             || (d?.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
             || (d?.sleepSourceLabel?.uppercased().contains("HELIO") == true)
             || (d?.stressSourceLabel?.uppercased().contains("HELIO") == true)
+        )
         if hasHelioTodayOrSaved {
             var helioInfo: [String: Any] = [
                 "dispositivo": helioTelemetry.deviceName,
@@ -1178,22 +1181,23 @@ extension ImprovingStore {
 
         // 8. Live Devices, Wear Detection, Fusion Provenance & Security Posture
         let wearSnap = currentSensorWearSnapshot
-        var devSec: [String: Any] = [
-            "deteccion_uso_sensores": [
+        var devSec: [String: Any] = [:]
+        if AppDistributionChannel.supportsProprietaryWearableProtocols {
+            devSec["deteccion_uso_sensores"] = [
                 "apple_watch": wearSnap.watchStatus.displayLabel,
                 "whoop": wearSnap.whoopStatus.feminineLabel,
                 "modo_recomendado": wearSnap.recommendedMode?.displayName ?? dualSensorFusionMode.displayName,
                 "motivo": wearSnap.reason
-            ],
-            "whoop_estado": [
+            ]
+            devSec["whoop_estado"] = [
                 "conectada_ble": whoopConnected,
                 "modelo": preferredWhoopModel.displayName,
                 "colocacion": whoopWearPlacementMode.displayName,
                 "bateria_pct": liveBleTelemetry.batteryPercent.map { $0 as Any } ?? "NO_DISPONIBLE",
                 "cargando": liveBleTelemetry.isCharging,
                 "dias_cache": whoopSensorCacheByDate.count
-            ],
-            "helio_estado": [
+            ]
+            devSec["helio_estado"] = [
                 "conectada_ble": helioConnected,
                 "modo_directo_0xfee0": helioTelemetry.isChannelAuthenticated,
                 "tiene_auth_key": helioTelemetry.hasAuthKey,
@@ -1203,14 +1207,19 @@ extension ImprovingStore {
                 "sincronizando": helioTelemetry.isSyncingDirectHistory,
                 "alarma_inteligente": notificationSettings.helioSmartAlarmEnabled,
                 "auto_entrenos": notificationSettings.autoHelioWorkoutDetectionEnabled
-            ],
-            "seguridad_y_privacidad": [
-                "bloqueo_biometrico_faceid": biometricAppLockEnabled,
-                "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
-                "ocultar_mensajes_ia_integrados": hideAiMessages,
-                "ocultar_pii_ia": redactPIIFromAI,
-                "dias_historial_total": realHistory.count
             ]
+        } else {
+            devSec["sensores_activos"] = [
+                "apple_watch": wearSnap.watchStatus.displayLabel,
+                "sensor_fc_ble_conectado": helioConnected
+            ]
+        }
+        devSec["seguridad_y_privacidad"] = [
+            "bloqueo_biometrico_faceid": biometricAppLockEnabled,
+            "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
+            "ocultar_mensajes_ia_integrados": hideAiMessages,
+            "ocultar_pii_ia": redactPIIFromAI,
+            "dias_historial_total": realHistory.count
         ]
         if let prov = d?.fusionProvenance {
             var pDict: [String: Any] = [
@@ -1491,20 +1500,17 @@ extension ImprovingStore {
                 return
 
             case .appleIntelligence:
-                if jpegImageData != nil {
-                    result = GeminiCoachResult(
-                        verdictTitle: "Apple Intelligence (solo texto)",
-                        text: "El motor local de Apple Intelligence procesa texto 100% en tu iPhone y no acepta fotografías. Cambia el motor a Híbrido o Gemini desde el botón superior si quieres analizar esta imagen.",
-                        bullets: [],
-                        actionLabel: nil,
-                        interactionId: nil,
-                        usedLiveCloud: false,
-                        modelUsed: "Apple Intelligence",
-                        appliedActions: [],
-                        followUpChips: ["¿Cuál es mi prioridad hoy?", "Resume mi recuperación"]
-                    )
-                } else if let appleRes = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
-                    prompt: prompt,
+                var effectivePrompt = prompt
+                if let imgData = jpegImageData, !imgData.isEmpty {
+                    let ocrText = await AppleIntelligenceCoachService.extractTextViaVisionOCR(from: [imgData])
+                    if !ocrText.isEmpty {
+                        effectivePrompt = "\(prompt)\n\n[Texto leído en la foto adjunta mediante Apple Vision OCR en el iPhone:\n\(String(ocrText.prefix(1200)))]"
+                    } else if !AppDistributionChannel.supportsCloudGemini {
+                        effectivePrompt = "\(prompt)\n\n[Nota: el usuario adjuntó una foto sin texto legible; responde con los datos biométricos actuales o sugiere usar el escáner de códigos de barras/etiquetas en Nutrición.]"
+                    }
+                }
+                if let appleRes = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
+                    prompt: effectivePrompt,
                     fullContextJson: ctx.json,
                     history: historySnap,
                     userName: userName,
@@ -1513,6 +1519,8 @@ extension ImprovingStore {
                     memoryNotes: memories,
                     goalMode: gMode,
                     dateIso: dateIso,
+                    isVoiceMode: false,
+                    onStreamingDelta: streamHandler,
                     actionExecutor: executor
                 ) {
                     result = appleRes
@@ -1522,7 +1530,7 @@ extension ImprovingStore {
                         appleStatusHint = "Apple Intelligence: \(status.badgeText). Respuesta local mostrada sin nube."
                     }
                     result = await GeminiCoachService.shared.askLiveCoach(
-                        prompt: prompt,
+                        prompt: effectivePrompt,
                         apiKey: "",
                         selectedModel: model,
                         userName: userName,
@@ -1557,6 +1565,8 @@ extension ImprovingStore {
                        memoryNotes: memories,
                        goalMode: gMode,
                        dateIso: dateIso,
+                       isVoiceMode: false,
+                       onStreamingDelta: streamHandler,
                        actionExecutor: executor
                    ) {
                     result = appleRes

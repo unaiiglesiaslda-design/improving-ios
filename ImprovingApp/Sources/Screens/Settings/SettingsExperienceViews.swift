@@ -43,9 +43,9 @@ struct SettingsAIScreen: View {
                             }
                         }
 
-                        // 2x2 Engine Mode Grid
+                        // Engine Mode Grid (App Store: Apple Intelligence + Sin IA; Lab: full 4 modes)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                            ForEach(CoachAIEngine.allCases) { engine in
+                            ForEach(CoachAIEngine.availableCases) { engine in
                                 let active = store.coachAIEngine == engine
                                 let accent: Color = {
                                     switch engine {
@@ -109,24 +109,94 @@ struct SettingsAIScreen: View {
                         }
 
                         if store.coachAIEngine.usesAppleIntelligence {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: appleStatus.isAvailable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(appleStatus.isAvailable ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                    .padding(.top, 1)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Apple Intelligence (en el iPhone): \(appleStatus.badgeText)")
-                                        .font(ImprovingFont.caption(12))
-                                        .fontWeight(.bold)
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: appleStatus.isAvailable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                        .font(.system(size: 13))
                                         .foregroundColor(appleStatus.isAvailable ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                    Text(
-                                        store.coachAIEngine == .appleIntelligence
-                                            ? "Procesamiento 100 % local sin nube ni API Key. Las fotos de comida usan escáner local (código de barras, etiqueta OCR y BD española)."
-                                            : "Usa Apple Intelligence en local para preguntas rápidas y resúmenes, y Gemini en la nube solo para fotos de comida, analíticas o análisis profundos."
-                                    )
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                        .padding(.top, 1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Apple Intelligence (en el iPhone): \(appleStatus.badgeText)")
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(appleStatus.isAvailable ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                        Text(
+                                            store.coachAIEngine == .appleIntelligence || !AppDistributionChannel.supportsCloudGemini
+                                                ? "Procesamiento 100 % local en tu iPhone sin enviar tus datos a la nube. Incluye Coach biométrico, análisis de comidas (código de barras, OCR y BD nutricional), lectura local de analíticas y asistente de fuerza."
+                                                : "Usa Apple Intelligence en local para preguntas rápidas y resúmenes, y Gemini en la nube solo para fotos de comida, analíticas o análisis profundos."
+                                        )
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+
+                                if !AppDistributionChannel.supportsCloudGemini {
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            testingAi = true
+                                            aiTestResult = nil
+                                            Task {
+                                                let st = AppleIntelligenceCoachService.availabilityStatus()
+                                                let ok: Bool
+                                                let msg: String
+                                                if st.isAvailable {
+                                                    let ping = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
+                                                        prompt: "Responde en una frase breve: motor local listo.",
+                                                        fullContextJson: store.buildBiometricContextJson(),
+                                                        history: [],
+                                                        userName: store.userProfile.displayFirstName,
+                                                        tone: store.coachPersonalityTone,
+                                                        detailLevel: .concise,
+                                                        memoryNotes: [],
+                                                        goalMode: store.globalGoalMode,
+                                                        dateIso: store.selectedDateIso,
+                                                        isVoiceMode: true
+                                                    )
+                                                    if ping != nil {
+                                                        ok = true
+                                                        msg = "Apple Intelligence en tu iPhone respondió correctamente en modo 100 % privado."
+                                                    } else {
+                                                        ok = false
+                                                        msg = "Apple Intelligence está cargando el modelo. Respaldo fisiológico local activo mientras tanto."
+                                                    }
+                                                } else {
+                                                    ok = false
+                                                    msg = "\(st.badgeText). En iPhones sin Apple Intelligence, Improving utiliza su motor fisiológico determinista local."
+                                                }
+                                                await MainActor.run {
+                                                    testingAi = false
+                                                    aiTestResult = (ok, msg)
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                if testingAi {
+                                                    ProgressView().scaleEffect(0.75).tint(.white)
+                                                } else {
+                                                    Image(systemName: "apple.intelligence")
+                                                }
+                                                Text(testingAi ? "Comprobando…" : "Probar Apple Intelligence")
+                                            }
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 8.5)
+                                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                                        }
+                                        .disabled(testingAi)
+                                        .buttonStyle(.plain)
+                                        Spacer()
+                                    }
+
+                                    if let tr = aiTestResult {
+                                        Text(tr.text)
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(tr.ok ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                             }
                             .padding(11)
@@ -598,7 +668,9 @@ struct SettingsNotificationsScreen: View {
                                     Text("Detectar siestas automáticamente")
                                         .font(ImprovingFont.body(13.5))
                                         .foregroundColor(BevelColors.textPrimary)
-                                    Text("Combina WHOOP BLE, Helio Strap y Apple Watch para identificar descansos diurnos reales de ≥ 20 min.")
+                                    Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                         ? "Combina WHOOP BLE, Helio Strap y Apple Watch para identificar descansos diurnos reales de ≥ 20 min."
+                                         : "Analiza tus registros de sueño y pulso en reposo de Apple Salud para identificar descansos diurnos reales de ≥ 20 min.")
                                         .font(ImprovingFont.caption(11))
                                         .foregroundColor(BevelColors.textSecondary)
                                 }

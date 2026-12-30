@@ -449,6 +449,46 @@ struct SocialMfaEnrollment: Equatable, Identifiable, Sendable {
     let friendlyName: String
 }
 
+struct SocialBlockRecord: Codable, Equatable, Sendable {
+    let blockedId: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case blockedId = "blocked_id"
+        case createdAt = "created_at"
+    }
+}
+
+enum SocialReportReason: String, CaseIterable, Identifiable, Sendable {
+    case harassment = "harassment"
+    case inappropriate = "inappropriate"
+    case spam = "spam"
+    case impersonation = "impersonation"
+    case other = "other"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .harassment: return "Acoso o trato abusivo"
+        case .inappropriate: return "Contenido inapropiado u ofensivo"
+        case .spam: return "Spam o publicidad"
+        case .impersonation: return "Suplantación de identidad"
+        case .other: return "Otro motivo"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .harassment: return "Mensajes, notas o conductas intimidatorias"
+        case .inappropriate: return "Lenguaje ofensivo, odio o contenido inadecuado"
+        case .spam: return "Invitaciones molestas o contenido repetitivo"
+        case .impersonation: return "Finge ser otra persona"
+        case .other: return "Describe brevemente lo ocurrido"
+        }
+    }
+}
+
 // MARK: - Pure Native Swift Supabase Client & Social Engine (Zero External Dependencies)
 
 @MainActor
@@ -486,6 +526,7 @@ final class ImprovingFriendsService {
     var snapshotsByUser: [String: [String: SocialDailySnapshot]] = [:] // userId -> dateIso -> snapshot
     var reactionsToday: [SocialReaction] = []
     var challenges: [SocialChallenge] = []
+    var blockedUserIds: Set<String> = []
 
     var isLoading: Bool = false
     var isAuthBusy: Bool = false
@@ -539,7 +580,8 @@ final class ImprovingFriendsService {
         guard let me = currentUserId else { return [] }
         let ids: [String] = friendships.compactMap { f in
             guard f.status == "accepted" else { return nil }
-            return (f.requesterId == me) ? f.addresseeId : f.requesterId
+            let other = (f.requesterId == me) ? f.addresseeId : f.requesterId
+            return blockedUserIds.contains(other) ? nil : other
         }
         return ids.compactMap { profilesById[$0] }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
@@ -547,24 +589,28 @@ final class ImprovingFriendsService {
     var incomingFriendRequests: [PendingFriendRequestItem] {
         guard let me = currentUserId else { return [] }
         return friendships
-            .filter { $0.status == "pending" && $0.addresseeId == me }
+            .filter { $0.status == "pending" && $0.addresseeId == me && !blockedUserIds.contains($0.requesterId) }
             .map { PendingFriendRequestItem(friendship: $0, otherProfile: profilesById[$0.requesterId]) }
     }
 
     var outgoingFriendRequests: [PendingFriendRequestItem] {
         guard let me = currentUserId else { return [] }
         return friendships
-            .filter { $0.status == "pending" && $0.requesterId == me }
+            .filter { $0.status == "pending" && $0.requesterId == me && !blockedUserIds.contains($0.addresseeId) }
             .map { PendingFriendRequestItem(friendship: $0, otherProfile: profilesById[$0.addresseeId]) }
     }
 
     var pendingIncomingChallenges: [SocialChallenge] {
         guard let me = currentUserId else { return [] }
-        return challenges.filter { $0.status == "pending" && $0.opponentId == me }
+        return challenges.filter { $0.status == "pending" && $0.opponentId == me && !blockedUserIds.contains($0.challengerId) }
     }
 
     var activeChallenges: [SocialChallenge] {
-        challenges.filter { $0.status == "active" || ($0.status == "pending" && $0.challengerId == currentUserId) }
+        challenges.filter {
+            !blockedUserIds.contains($0.challengerId)
+                && !blockedUserIds.contains($0.opponentId)
+                && ($0.status == "active" || ($0.status == "pending" && $0.challengerId == currentUserId))
+        }
     }
 
     var totalPendingActionCount: Int {
@@ -580,16 +626,19 @@ final class ImprovingFriendsService {
     }
 
     func members(in circleId: String) -> [SocialProfile] {
-        let memberIds = circleMembers.filter { $0.circleId == circleId }.map(\.userId)
+        let memberIds = circleMembers
+            .filter { $0.circleId == circleId && !blockedUserIds.contains($0.userId) }
+            .map(\.userId)
         return memberIds.compactMap { profilesById[$0] }
     }
 
     func snapshot(for userId: String, dateIso: String) -> SocialDailySnapshot? {
-        snapshotsByUser[userId]?[dateIso]
+        guard !blockedUserIds.contains(userId) else { return nil }
+        return snapshotsByUser[userId]?[dateIso]
     }
 
     func reactions(for targetUserId: String, dateIso: String) -> [SocialReaction] {
-        reactionsToday.filter { $0.targetUserId == targetUserId && $0.dateIso == dateIso }
+        reactionsToday.filter { $0.targetUserId == targetUserId && $0.dateIso == dateIso && !blockedUserIds.contains($0.senderId) }
     }
 
     func myReactionEmoji(to targetUserId: String, dateIso: String) -> String? {
@@ -1709,6 +1758,7 @@ final class ImprovingFriendsService {
         snapshotsByUser = [:]
         reactionsToday = []
         challenges = []
+        blockedUserIds = []
         mfaFactors = []
         pendingMfaEnrollment = nil
         requiresMfaVerification = false
@@ -1721,14 +1771,18 @@ final class ImprovingFriendsService {
     // MARK: - Profile & Privacy Management
 
     func activeWearableBadge(from store: ImprovingStore) -> String {
-        if store.whoopConnected || store.whoopHasSavedStrap {
-            if store.healthKitAuthorized && store.dualSensorFusionMode == .autoBestOfBoth {
-                return "Fusión Dual"
+        if AppDistributionChannel.supportsProprietaryWearableProtocols {
+            if store.whoopConnected || store.whoopHasSavedStrap {
+                if store.healthKitAuthorized && store.dualSensorFusionMode == .autoBestOfBoth {
+                    return "Fusión Dual"
+                }
+                return store.preferredWhoopModel == .whoop5mg ? "WHOOP 5.0" : "WHOOP 4.0"
             }
-            return store.preferredWhoopModel == .whoop5mg ? "WHOOP 5.0" : "WHOOP 4.0"
-        }
-        if store.helioConnected || store.helioHasSavedStrap {
-            return "Helio Strap"
+            if store.helioConnected || store.helioHasSavedStrap {
+                return "Helio Strap"
+            }
+        } else if store.helioConnected || store.helioHasSavedStrap {
+            return "Sensor FC BLE"
         }
         if store.healthKitAuthorized {
             return "Apple Watch"
@@ -1959,9 +2013,10 @@ final class ImprovingFriendsService {
             async let snapsData = authedRequest(path: "/rest/v1/social_daily_snapshots?date_iso=gte.\(since30)&select=*", method: "GET")
             async let reactsData = authedRequest(path: "/rest/v1/social_reactions?date_iso=gte.\(since2)&select=*", method: "GET")
             async let challData = authedRequest(path: "/rest/v1/social_challenges?select=*&order=created_at.desc", method: "GET")
+            async let blocksData = try? authedRequest(path: "/rest/v1/social_blocks?select=blocked_id,created_at", method: "GET")
 
-            let (pD, fD, cD, mD, gD, sD, rD, chD) = try await (
-                profilesData, friendsData, circlesData, membersData, goalsData, snapsData, reactsData, challData
+            let (pD, fD, cD, mD, gD, sD, rD, chD, bD) = try await (
+                profilesData, friendsData, circlesData, membersData, goalsData, snapsData, reactsData, challData, blocksData
             )
 
             let dec = JSONDecoder()
@@ -1973,6 +2028,7 @@ final class ImprovingFriendsService {
             let snaps = try dec.decode([SocialDailySnapshot].self, from: sD)
             let reacts = try dec.decode([SocialReaction].self, from: rD)
             let challs = try dec.decode([SocialChallenge].self, from: chD)
+            let blocks = bD.flatMap { try? dec.decode([SocialBlockRecord].self, from: $0) } ?? []
 
             var pMap: [String: SocialProfile] = [:]
             for p in profs { pMap[p.userId] = p }
@@ -1985,6 +2041,7 @@ final class ImprovingFriendsService {
             circleGoals = goals
             reactionsToday = reacts
             challenges = challs
+            blockedUserIds = Set(blocks.map(\.blockedId))
 
             var sMap: [String: [String: SocialDailySnapshot]] = [:]
             for s in snaps {
@@ -2364,6 +2421,89 @@ final class ImprovingFriendsService {
             await refreshAll(store: store)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - UGC Moderation: Block, Unblock & Report (App Store Review Guideline 1.2)
+
+    /// Immediately blocks a user, hides all their content locally and persists the block in Supabase `social_blocks`.
+    func blockUser(targetUserId: String, store: ImprovingStore) async -> Bool {
+        guard let me = currentUserId, me != targetUserId else { return false }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        blockedUserIds.insert(targetUserId)
+        do {
+            _ = try await authedRequest(
+                path: "/rest/v1/social_blocks?on_conflict=blocker_id,blocked_id",
+                method: "POST",
+                jsonBody: ["blocker_id": me, "blocked_id": targetUserId],
+                extraHeaders: ["Prefer": "resolution=merge-duplicates,return=minimal"]
+            )
+            if let fid = friendshipId(with: targetUserId) {
+                _ = try? await authedRequest(path: "/rest/v1/friendships?id=eq.\(fid)", method: "DELETE")
+            }
+            statusBanner = "Usuario bloqueado. Su contenido se ha ocultado de inmediato."
+            await refreshAll(store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func unblockUser(targetUserId: String, store: ImprovingStore) async -> Bool {
+        guard let me = currentUserId else { return false }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(
+                path: "/rest/v1/social_blocks?blocker_id=eq.\(me)&blocked_id=eq.\(targetUserId)",
+                method: "DELETE"
+            )
+            blockedUserIds.remove(targetUserId)
+            statusBanner = "Usuario desbloqueado."
+            await refreshAll(store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func reportContent(
+        targetUserId: String,
+        contentType: String = "profile",
+        contentId: String? = nil,
+        reason: SocialReportReason,
+        details: String
+    ) async -> Bool {
+        guard let me = currentUserId, me != targetUserId else { return false }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        let safeDetails = String(details.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+        var body: [String: Any] = [
+            "reporter_id": me,
+            "target_user_id": targetUserId,
+            "content_type": contentType,
+            "reason": reason.rawValue
+        ]
+        if let contentId, !contentId.isEmpty { body["content_id"] = contentId }
+        if !safeDetails.isEmpty { body["details"] = safeDetails }
+        do {
+            _ = try await authedRequest(
+                path: "/rest/v1/social_reports",
+                method: "POST",
+                jsonBody: body,
+                extraHeaders: ["Prefer": "return=minimal"]
+            )
+            statusBanner = "Reporte enviado correctamente. Revisaremos este contenido."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 
