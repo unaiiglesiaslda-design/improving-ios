@@ -902,7 +902,7 @@ struct FitnessScreen: View {
         action: @escaping () -> Void
     ) -> some View {
         let chartView = chart()
-        Button {
+        return Button {
             AppHaptics.selection()
             action()
         } label: {
