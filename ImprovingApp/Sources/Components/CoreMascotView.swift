@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - CORE Biometric Mascot State Model (7 Real-Data Physiological & AI States)
+// MARK: - CORE Biometric Mascot State Model (14 Real-Data Physiological & AI States)
 
 enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
     /// Base state / Moderate recovery (50-79%): 55-60% emerald-cyan fluid, relaxed glowing pill eyes.
@@ -18,6 +18,20 @@ enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
     case voiceCall
     /// Goal / workout / tool action completed: effervescent bubbles, joyful upward-arc eyes, air bounce.
     case goalCompleted
+    /// Active live workout (VBT Strength / Helio Cardio / Cardio Zone Coach): pulsing coral-orange athletic fluid.
+    case liveWorkout
+    /// Verified 7d HRV Peak Supercompensation Window + optimal recovery: radiant emerald-gold liquid with golden sparks.
+    case peakWindow
+    /// High mental/autonomic stress (>=72/100): shimmering violet-magenta surface agitation with tense alert eyes.
+    case highStress
+    /// Overreaching / Auto-Deload (strain past daily optimal ceiling): dense molten amber-orange load fluid.
+    case overreaching
+    /// Critical low body battery (<20%): visibly depleted ~19% twilight-cyan/amber reserve liquid.
+    case lowBattery
+    /// Vagal resonance breathing or deep restorative rest (<20 stress): silky turquoise-lavender rhythmic breath fluid.
+    case vagalCalm
+    /// Morning calibration / strap flash offload / provisional Morning Lock: serene dawn sky-to-gold waking fluid.
+    case morningCalibrating
 
     /// Resolves the live physiological & AI state from real biometrics and interaction context.
     static func resolve(
@@ -27,20 +41,37 @@ enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
         isVoiceCall: Bool = false,
         justCompletedGoal: Bool = false,
         isSleepBedtimeActive: Bool = false,
+        isLiveWorkoutActive: Bool = false,
+        isVagalBreathingActive: Bool = false,
+        isMorningCalibrating: Bool = false,
+        isHighStressActive: Bool = false,
+        isLowBatteryCritical: Bool = false,
+        isOverreachingActive: Bool = false,
+        isPeakWindowActive: Bool = false,
+        isDeepRestCalm: Bool = false,
         respectNightClock: Bool = true,
         hourOfDay: Int = Calendar.current.component(.hour, from: Date())
     ) -> CoreMascotState {
         if isVoiceCall { return .voiceCall }
         if isThinking { return .analyzing }
         if justCompletedGoal { return .goalCompleted }
+        if isLiveWorkoutActive { return .liveWorkout }
+        if isVagalBreathingActive { return .vagalCalm }
         if isSleepBedtimeActive || (respectNightClock && (hourOfDay >= 23 || hourOfDay < 6)) {
             return .restSleep
         }
+        if isMorningCalibrating { return .morningCalibrating }
+        if isHighStressActive { return .highStress }
+        if isLowBatteryCritical { return .lowBattery }
+        if isOverreachingActive { return .overreaching }
         if hasRecoveryData, let rec = recoveryPct {
+            if rec >= 80 && isPeakWindowActive { return .peakWindow }
             if rec >= 80 { return .highEnergy }
             if rec < 50 { return .fatigue }
+            if isDeepRestCalm { return .vagalCalm }
             return .defaultState
         }
+        if isDeepRestCalm { return .vagalCalm }
         return .defaultState
     }
 
@@ -53,6 +84,13 @@ enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
         case .fatigue: return "CORE indicando fatiga o recuperación baja"
         case .voiceCall: return "CORE en llamada de voz activa"
         case .goalCompleted: return "CORE celebrando objetivo completado"
+        case .liveWorkout: return "CORE en modo entrenamiento activo"
+        case .peakWindow: return "CORE en ventana de pico y supercompensación"
+        case .highStress: return "CORE detectando estrés mental elevado"
+        case .overreaching: return "CORE indicando sobreesfuerzo diario"
+        case .lowBattery: return "CORE con batería corporal en reserva"
+        case .vagalCalm: return "CORE en estado de calma vagal y respiración"
+        case .morningCalibrating: return "CORE calibrando tus métricas matutinas"
         }
     }
 }
@@ -85,6 +123,8 @@ private struct CoreVisualSpec {
         case halfLidded
         case voiceReactive
         case happyCompletedArc
+        case tenseAlert
+        case sereneSoftArc
     }
 
     static func spec(for state: CoreMascotState, isAssistantSpeaking: Bool = false) -> CoreVisualSpec {
@@ -222,6 +262,139 @@ private struct CoreVisualSpec {
                 vortexStrength: 0.0,
                 eyeStyle: .happyCompletedArc
             )
+        case .liveWorkout:
+            return CoreVisualSpec(
+                fillFraction: 0.68,
+                deepBaseLiquid: Color(hex: 0x330B10),
+                primaryLiquid: Color(hex: 0xFF4557),
+                secondaryLiquid: Color(hex: 0xFF8A2B),
+                causticCore: Color(hex: 0xFFE0CC),
+                rimGlow: Color(hex: 0xFF5A45),
+                waveAmp: 0.048,
+                waveSpeed: 2.15,
+                floatAmp: 4.4,
+                floatSpeed: 2.10,
+                baseYOffset: -3.0,
+                baseTiltDeg: 0.0,
+                bubbleCount: 30,
+                eyeGlow: Color(hex: 0xFFA485),
+                vortexStrength: 0.0,
+                eyeStyle: .focusedSlant
+            )
+        case .peakWindow:
+            return CoreVisualSpec(
+                fillFraction: 0.81,
+                deepBaseLiquid: Color(hex: 0x0A2E20),
+                primaryLiquid: Color(hex: 0x2BFF8F),
+                secondaryLiquid: Color(hex: 0xF5C84C),
+                causticCore: Color(hex: 0xFFF7CC),
+                rimGlow: Color(hex: 0x7CFF9E),
+                waveAmp: 0.042,
+                waveSpeed: 1.48,
+                floatAmp: 5.8,
+                floatSpeed: 1.55,
+                baseYOffset: -5.5,
+                baseTiltDeg: 0.0,
+                bubbleCount: 34,
+                eyeGlow: Color(hex: 0xDCFFC2),
+                vortexStrength: 0.0,
+                eyeStyle: .wideAlertPill
+            )
+        case .highStress:
+            return CoreVisualSpec(
+                fillFraction: 0.63,
+                deepBaseLiquid: Color(hex: 0x2B0C2E),
+                primaryLiquid: Color(hex: 0xD946EF),
+                secondaryLiquid: Color(hex: 0xFF5C77),
+                causticCore: Color(hex: 0xFFD6F8),
+                rimGlow: Color(hex: 0xE655D8),
+                waveAmp: 0.045,
+                waveSpeed: 2.45,
+                floatAmp: 2.4,
+                floatSpeed: 2.60,
+                baseYOffset: 0.5,
+                baseTiltDeg: 0.0,
+                bubbleCount: 24,
+                eyeGlow: Color(hex: 0xF2ADFF),
+                vortexStrength: 0.0,
+                eyeStyle: .tenseAlert
+            )
+        case .overreaching:
+            return CoreVisualSpec(
+                fillFraction: 0.78,
+                deepBaseLiquid: Color(hex: 0x301609),
+                primaryLiquid: Color(hex: 0xFF7A29),
+                secondaryLiquid: Color(hex: 0xE8483B),
+                causticCore: Color(hex: 0xFFE3BA),
+                rimGlow: Color(hex: 0xFF8C3B),
+                waveAmp: 0.026,
+                waveSpeed: 0.92,
+                floatAmp: 2.4,
+                floatSpeed: 0.85,
+                baseYOffset: 2.5,
+                baseTiltDeg: 1.6,
+                bubbleCount: 18,
+                eyeGlow: Color(hex: 0xFFC794),
+                vortexStrength: 0.0,
+                eyeStyle: .halfLidded
+            )
+        case .lowBattery:
+            return CoreVisualSpec(
+                fillFraction: 0.19,
+                deepBaseLiquid: Color(hex: 0x171B24),
+                primaryLiquid: Color(hex: 0x5B7B99),
+                secondaryLiquid: Color(hex: 0xB8824A),
+                causticCore: Color(hex: 0xCEDCE8),
+                rimGlow: Color(hex: 0x7A94AD),
+                waveAmp: 0.012,
+                waveSpeed: 0.42,
+                floatAmp: 1.2,
+                floatSpeed: 0.48,
+                baseYOffset: 7.5,
+                baseTiltDeg: -3.2,
+                bubbleCount: 4,
+                eyeGlow: Color(hex: 0x9FB9D1),
+                vortexStrength: 0.0,
+                eyeStyle: .halfLidded
+            )
+        case .vagalCalm:
+            return CoreVisualSpec(
+                fillFraction: 0.54,
+                deepBaseLiquid: Color(hex: 0x0A2433),
+                primaryLiquid: Color(hex: 0x2CE0D2),
+                secondaryLiquid: Color(hex: 0x8B7CFF),
+                causticCore: Color(hex: 0xE0F9FF),
+                rimGlow: Color(hex: 0x5CE6DF),
+                waveAmp: 0.018,
+                waveSpeed: 0.62,
+                floatAmp: 3.4,
+                floatSpeed: 0.57,
+                baseYOffset: -1.0,
+                baseTiltDeg: 0.0,
+                bubbleCount: 12,
+                eyeGlow: Color(hex: 0xB8F3FF),
+                vortexStrength: 0.0,
+                eyeStyle: .sereneSoftArc
+            )
+        case .morningCalibrating:
+            return CoreVisualSpec(
+                fillFraction: 0.50,
+                deepBaseLiquid: Color(hex: 0x0D1E3A),
+                primaryLiquid: Color(hex: 0x38BDF8),
+                secondaryLiquid: Color(hex: 0xF5B971),
+                causticCore: Color(hex: 0xFFF3D9),
+                rimGlow: Color(hex: 0x67D4F5),
+                waveAmp: 0.025,
+                waveSpeed: 1.05,
+                floatAmp: 3.0,
+                floatSpeed: 0.92,
+                baseYOffset: 0.0,
+                baseTiltDeg: 0.0,
+                bubbleCount: 20,
+                eyeGlow: Color(hex: 0xD6F0FF),
+                vortexStrength: 0.28,
+                eyeStyle: .neutralPill
+            )
         }
     }
 }
@@ -239,6 +412,16 @@ struct CoreMascotView: View {
     var gazeOffset: CGSize = .zero
     /// Enables interactive tap splash, elastic bounce & brief eye acknowledgement.
     var interactive: Bool = true
+    /// Optional 0...1 progress to animate a playful right-eye wink (used by launch motion graphic).
+    var rightEyeWinkProgress: Double = 0.0
+    /// Optional extra external tilt (degrees) & liquid slosh impulse (e.g. during choreographed launch wink).
+    var externalTiltDeg: Double = 0.0
+    var externalYawDeg: Double = 0.0
+    var externalSloshImpulse: Double = 0.0
+    /// Forces dark-studio smoked crystal optics (e.g. on pure pitch-black launch screen even in Light Mode).
+    var forceDarkStudio: Bool = false
+    /// Optional external frame timestamp driven by a parent `TimelineView` (eliminates double-nested 120 Hz timelines!).
+    var externalTime: TimeInterval? = nil
     var onTap: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -254,12 +437,35 @@ struct CoreMascotView: View {
     private var capsuleWidth: CGFloat { height * 0.60 }
 
     var body: some View {
-        let isDark = BevelColors.isDarkMode || colorScheme == .dark
+        let isDark = forceDarkStudio || BevelColors.isDarkMode || colorScheme == .dark
         let animPaused = reduceMotion || !isTabActive || scenePhase != .active
 
-        // Native ProMotion TimelineView (full 120Hz on ProMotion displays — zero artificial 60fps stutter!)
-        TimelineView(.animation(paused: animPaused)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
+        Group {
+            if let extNow = externalTime {
+                mascotFrameContent(now: extNow, isDark: isDark, animPaused: reduceMotion)
+            } else {
+                // Native ProMotion TimelineView (full 120Hz on ProMotion displays — zero artificial 60fps stutter!)
+                TimelineView(.animation(paused: animPaused)) { timeline in
+                    mascotFrameContent(
+                        now: timeline.date.timeIntervalSinceReferenceDate,
+                        isDark: isDark,
+                        animPaused: animPaused
+                    )
+                }
+            }
+        }
+        .onChange(of: state) { oldVal, newVal in
+            guard oldVal != newVal else { return }
+            previousState = oldVal
+            stateTransitionStart = Date().timeIntervalSinceReferenceDate
+            if newVal == .goalCompleted {
+                tapImpulseTime = Date().timeIntervalSinceReferenceDate
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func mascotFrameContent(now: TimeInterval, isDark: Bool, animPaused: Bool) -> some View {
             let t = animPaused ? 2.4 : now
             let transElapsed = max(0.0, now - stateTransitionStart)
             let rawP = previousState == nil ? 1.0 : min(max(transElapsed / 0.65, 0.0), 1.0)
@@ -269,7 +475,10 @@ struct CoreMascotView: View {
             let targetSpec = CoreVisualSpec.spec(for: state, isAssistantSpeaking: isAssistantSpeaking)
             let prevSpec = previousState.map { CoreVisualSpec.spec(for: $0, isAssistantSpeaking: isAssistantSpeaking) } ?? targetSpec
 
-            let fill = lerpDouble(prevSpec.fillFraction, targetSpec.fillFraction, blendP)
+            let baseFill = lerpDouble(prevSpec.fillFraction, targetSpec.fillFraction, blendP)
+            // In `.vagalCalm`, fluid level smoothly rises & falls at ~5.5 breaths/min coherence cadence!
+            let vagalBreathMod = (!animPaused && state == .vagalCalm) ? (sin(t * 0.57) * 0.075) : 0.0
+            let fill = min(max(baseFill + vagalBreathMod, 0.14), 0.88)
             let deepBaseLiquid = Color.lerp(prevSpec.deepBaseLiquid, targetSpec.deepBaseLiquid, t: blendP)
             let primaryLiquid = Color.lerp(prevSpec.primaryLiquid, targetSpec.primaryLiquid, t: blendP)
             let secondaryLiquid = Color.lerp(prevSpec.secondaryLiquid, targetSpec.secondaryLiquid, t: blendP)
@@ -313,13 +522,22 @@ struct CoreMascotView: View {
             let swayAmp = (state == .restSleep) ? 0.40 : 1.10
             let rawSway = animPaused ? 0.0 : (sin(t * floatSpeed * 0.62) * 0.72 + sin(t * floatSpeed * 1.07 + 0.9) * 0.28) * swayAmp
             let laggedSway = animPaused ? 0.0 : (sin((t - 0.36) * floatSpeed * 0.62) * 0.72 + sin((t - 0.36) * floatSpeed * 1.07 + 0.9) * 0.28) * swayAmp
-            let swayDeg = baseTilt + rawSway + living.headRollDeg + tapSlosh * 14.0
-            let fluidSloshSlope = -(laggedSway + living.laggedHeadRollDeg) * 0.024 - living.laggedHeadYawDeg * 0.0045 + tapSlosh
+            let swayDeg = baseTilt + rawSway + living.headRollDeg + externalTiltDeg + tapSlosh * 14.0
+            let fluidSloshSlope = -(laggedSway + living.laggedHeadRollDeg + externalTiltDeg * 0.72) * 0.024 - (living.laggedHeadYawDeg + externalYawDeg * 0.6) * 0.0045 + tapSlosh + externalSloshImpulse
 
             let breathScale: Double = {
                 if animPaused { return 1.0 }
                 if state == .restSleep { return 1.0 + sin(t * 0.78) * 0.015 }
-                if state == .highEnergy { return 1.0 + sin(t * 2.3) * 0.012 }
+                if state == .vagalCalm { return 1.0 + sin(t * 0.57) * 0.020 }
+                if state == .liveWorkout {
+                    // Athletic double-beat systolic pulse
+                    let phase = (t * 2.15).truncatingRemainder(dividingBy: 1.0)
+                    let beat1 = exp(-pow((phase - 0.14) / 0.065, 2.0)) * 0.026
+                    let beat2 = exp(-pow((phase - 0.32) / 0.075, 2.0)) * 0.014
+                    return 1.0 + beat1 + beat2
+                }
+                if state == .highEnergy || state == .peakWindow { return 1.0 + sin(t * 2.3) * 0.013 }
+                if state == .highStress { return 1.0 + sin(t * 5.2) * 0.008 }
                 if state == .voiceCall { return 1.0 + clampedAudio * 0.028 }
                 return 1.0 + sin(t * 1.25) * 0.006
             }()
@@ -329,8 +547,8 @@ struct CoreMascotView: View {
             // Soft circular unclipped ambient aura parameters (rendered OUTSIDE Canvas — zero box edge!)
             let auraPulse = animPaused ? 0.0 : sin(t * floatSpeed * 0.85) * 0.025
             let auraAlpha = isDark
-                ? (state == .highEnergy ? 0.34 : (state == .restSleep ? 0.16 : 0.26)) + clampedAudio * 0.14 + auraPulse
-                : (state == .highEnergy ? 0.21 : (state == .restSleep ? 0.10 : 0.16)) + clampedAudio * 0.09 + auraPulse * 0.6
+                ? ((state == .highEnergy || state == .peakWindow || state == .liveWorkout) ? 0.35 : ((state == .restSleep || state == .lowBattery) ? 0.16 : 0.26)) + clampedAudio * 0.14 + auraPulse
+                : ((state == .highEnergy || state == .peakWindow || state == .liveWorkout) ? 0.22 : ((state == .restSleep || state == .lowBattery) ? 0.10 : 0.16)) + clampedAudio * 0.09 + auraPulse * 0.6
             let auraDiameter = height * CGFloat(1.92 + clampedAudio * 0.24)
 
             Canvas { ctx, canvasSize in
@@ -624,12 +842,13 @@ struct CoreMascotView: View {
                     in: &ctx,
                     capsuleRect: capsuleRect,
                     eyeStyle: effectiveEyeStyle,
-                    blinkOpenness: blinkOpenness,
+                    blinkOpenness: rightEyeWinkProgress > 0.01 ? 1.0 : blinkOpenness,
                     eyeGlow: eyeGlow,
                     gazeOffset: clampedGaze,
-                    yawNorm: living.headYawDeg / 14.0,
+                    yawNorm: (living.headYawDeg + externalYawDeg) / 14.0,
                     audioEnergy: state == .voiceCall ? clampedAudio : 0.0,
-                    time: t
+                    time: t,
+                    rightEyeWink: rightEyeWinkProgress
                 )
 
                 // 4. Studio Smoked-Crystal Glass Optics Overlay (Curved Dome Crescent + Dual Edge Highlights)
@@ -776,7 +995,7 @@ struct CoreMascotView: View {
                     .allowsHitTesting(false)
             )
             .scaleEffect(x: CGFloat(breathScale * tapScaleX), y: CGFloat(breathScale * tapScaleY))
-            .rotation3DEffect(.degrees(living.headYawDeg), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+            .rotation3DEffect(.degrees(living.headYawDeg + externalYawDeg), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
             .rotation3DEffect(.degrees(living.headPitchDeg), axis: (x: 1, y: 0, z: 0), perspective: 0.42)
             .rotationEffect(.degrees(swayDeg))
             .offset(y: CGFloat(levitationY))
@@ -789,15 +1008,6 @@ struct CoreMascotView: View {
                 onTap?()
             }
             .accessibilityLabel(state.accessibilityDescription)
-        }
-        .onChange(of: state) { oldVal, newVal in
-            guard oldVal != newVal else { return }
-            previousState = oldVal
-            stateTransitionStart = Date().timeIntervalSinceReferenceDate
-            if newVal == .goalCompleted {
-                tapImpulseTime = Date().timeIntervalSinceReferenceDate
-            }
-        }
     }
 
     // MARK: - Realistic Gerstner Fluid Surface & Capillary Meniscus Engine
@@ -833,6 +1043,12 @@ struct CoreMascotView: View {
             let gentleNod = sin(time * 0.55) * 1.8
             return CoreLivingPose(headYawDeg: 0, headPitchDeg: 3.0 + gentleNod, headRollDeg: sin(time * 0.42) * 1.2, laggedHeadYawDeg: 0, laggedHeadRollDeg: sin((time - 0.35) * 0.42) * 1.2, eyeLookX: 0, eyeLookY: 0.01)
         }
+        if state == .vagalCalm {
+            // Serene 5.5 bpm coherent-breathing cadence: gentle inhale lift & exhale settle
+            let breathNod = -sin(time * 0.57) * 2.6
+            let softSway = sin(time * 0.285) * 1.6
+            return CoreLivingPose(headYawDeg: 0, headPitchDeg: breathNod, headRollDeg: softSway, laggedHeadYawDeg: 0, laggedHeadRollDeg: sin((time - 0.35) * 0.285) * 1.6, eyeLookX: 0, eyeLookY: breathNod * 0.004)
+        }
         if isUserTyping {
             // Attentively faces user and tilts slightly down toward the keyboard/text input
             let microScan = sin(time * 1.9) * 2.5
@@ -855,9 +1071,19 @@ struct CoreMascotView: View {
             return CoreLivingPose(headYawDeg: yaw, headPitchDeg: pitch, headRollDeg: roll, laggedHeadYawDeg: lagYaw, laggedHeadRollDeg: cos((time - 0.30) * 0.64) * 1.8, eyeLookX: yaw * 0.009, eyeLookY: pitch * 0.003)
         }
 
-        // Default / High Energy / Fatigue / GoalCompleted: rich multi-beat curious idle cycle (~16s period)
+        // Idle & physiological states: rich multi-beat curious idle cycle (~16.5s period) scaled by energy state
         func sampleIdle(at tm: TimeInterval) -> (yaw: Double, pitch: Double, roll: Double, ex: Double, ey: Double) {
-            let energyScale: Double = (state == .fatigue) ? 0.55 : (state == .highEnergy ? 1.15 : 1.0)
+            let energyScale: Double = {
+                switch state {
+                case .lowBattery: return 0.38
+                case .fatigue: return 0.55
+                case .overreaching: return 0.72
+                case .morningCalibrating: return 0.85
+                case .highEnergy, .peakWindow, .liveWorkout: return 1.18
+                case .highStress: return 1.12
+                default: return 1.0
+                }
+            }()
             // 6 smooth natural keyframes over 16.5 seconds:
             // Center -> Look Left -> Center -> Curious Right & Up -> Playful Head Tilt -> Center
             let period = 16.5
@@ -913,13 +1139,14 @@ struct CoreMascotView: View {
     }
 
     private func computeOrganicBlinkOpenness(time: TimeInterval, state: CoreMascotState, paused: Bool) -> Double {
-        if paused || state == .restSleep || state == .goalCompleted { return 1.0 }
-        let cyclePeriod: Double = (state == .fatigue) ? 4.8 : 3.45
+        if paused || state == .restSleep || state == .goalCompleted || state == .vagalCalm { return 1.0 }
+        let isSlowBlink = (state == .fatigue || state == .lowBattery || state == .overreaching)
+        let cyclePeriod: Double = (state == .lowBattery) ? 5.2 : (isSlowBlink ? 4.8 : (state == .highStress ? 2.75 : 3.45))
         let cycleIdx = floor(time / cyclePeriod)
         let local = time - cycleIdx * cyclePeriod
         let jitter = abs((sin(cycleIdx * 12.9898) * 43758.5453).truncatingRemainder(dividingBy: 1.0))
-        let blinkStart = 0.95 + jitter * 1.45
-        let blinkDur: Double = (state == .fatigue) ? 0.23 : 0.145
+        let blinkStart = 0.85 + jitter * (isSlowBlink ? 1.55 : 1.25)
+        let blinkDur: Double = (state == .lowBattery) ? 0.25 : (isSlowBlink ? 0.23 : 0.145)
 
         // Primary natural blink
         if local >= blinkStart && local <= blinkStart + blinkDur {
@@ -929,7 +1156,7 @@ struct CoreMascotView: View {
         // Occasional natural double-blink (~every 3rd cycle) for unmistakable living personality!
         let isDoubleCycle = Int(abs(cycleIdx)) % 3 == 1
         let secondStart = blinkStart + blinkDur + 0.13
-        if isDoubleCycle && state != .fatigue && local >= secondStart && local <= secondStart + blinkDur {
+        if isDoubleCycle && !isSlowBlink && local >= secondStart && local <= secondStart + blinkDur {
             let p = (local - secondStart) / blinkDur
             return max(0.05, abs(cos(p * .pi)))
         }
@@ -1239,7 +1466,8 @@ struct CoreMascotView: View {
         gazeOffset: CGSize,
         yawNorm: Double,
         audioEnergy: Double,
-        time: Double
+        time: Double,
+        rightEyeWink: Double = 0.0
     ) {
         let cw = capsuleRect.width
         let ch = capsuleRect.height
@@ -1257,18 +1485,45 @@ struct CoreMascotView: View {
         case .closedRestArc:
             let arcW = cw * 0.195
             let strokeW = max(2.1, cw * 0.042)
-            for c in [leftCenter, rightCenter] {
-                var arc = Path()
-                arc.move(to: CGPoint(x: c.x - arcW * 0.5, y: c.y - cw * 0.015))
-                arc.addQuadCurve(
-                    to: CGPoint(x: c.x + arcW * 0.5, y: c.y - cw * 0.015),
-                    control: CGPoint(x: c.x, y: c.y + cw * 0.062)
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            if wink > 0.02 {
+                // During launch wink from rest mode: left eye gently opens into a soft calm peek, right eye curls into a cheerful wink arc!
+                let leftPeekH = max(3.0, cw * (0.07 + 0.145 * CGFloat(wink)))
+                drawGlowingPillEye(
+                    in: &ctx,
+                    center: leftCenter,
+                    width: cw * 0.145 * leftWidthMul,
+                    height: leftPeekH,
+                    rotation: .zero,
+                    glowColor: eyeGlow,
+                    blurRadius: cw * 0.056
+                )
+                let winkW = cw * 0.205 * rightWidthMul
+                var winkArc = Path()
+                winkArc.move(to: CGPoint(x: rightCenter.x - winkW * 0.5, y: rightCenter.y + cw * 0.022))
+                winkArc.addQuadCurve(
+                    to: CGPoint(x: rightCenter.x + winkW * 0.5, y: rightCenter.y + cw * 0.022),
+                    control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.015 + 0.068 * CGFloat(wink)))
                 )
                 ctx.drawLayer { glow in
-                    glow.addFilter(.blur(radius: cw * 0.05))
-                    glow.stroke(arc, with: .color(eyeGlow.opacity(0.68)), style: StrokeStyle(lineWidth: strokeW * 1.9, lineCap: .round))
+                    glow.addFilter(.blur(radius: cw * 0.055))
+                    glow.stroke(winkArc, with: .color(eyeGlow.opacity(0.88)), style: StrokeStyle(lineWidth: strokeW * 2.0, lineCap: .round))
                 }
-                ctx.stroke(arc, with: .color(Color.white.opacity(0.95)), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+                ctx.stroke(winkArc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW * 1.08, lineCap: .round))
+            } else {
+                for c in [leftCenter, rightCenter] {
+                    var arc = Path()
+                    arc.move(to: CGPoint(x: c.x - arcW * 0.5, y: c.y - cw * 0.015))
+                    arc.addQuadCurve(
+                        to: CGPoint(x: c.x + arcW * 0.5, y: c.y - cw * 0.015),
+                        control: CGPoint(x: c.x, y: c.y + cw * 0.062)
+                    )
+                    ctx.drawLayer { glow in
+                        glow.addFilter(.blur(radius: cw * 0.05))
+                        glow.stroke(arc, with: .color(eyeGlow.opacity(0.68)), style: StrokeStyle(lineWidth: strokeW * 1.9, lineCap: .round))
+                    }
+                    ctx.stroke(arc, with: .color(Color.white.opacity(0.95)), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+                }
             }
 
         case .happyCompletedArc:
@@ -1291,35 +1546,163 @@ struct CoreMascotView: View {
         case .focusedSlant:
             let pillW = cw * 0.145
             let pillH = max(3.0, cw * 0.152 * CGFloat(blinkOpenness))
-            let eyeConfigs: [(CGPoint, CGFloat, Angle)] = [
-                (leftCenter, leftWidthMul, .degrees(13.0)),
-                (rightCenter, rightWidthMul, .degrees(-13.0))
-            ]
-            for (c, wMul, tiltAngle) in eyeConfigs {
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            drawGlowingPillEye(
+                in: &ctx,
+                center: leftCenter,
+                width: pillW * leftWidthMul,
+                height: pillH * CGFloat(1.0 + wink * 0.08),
+                rotation: .degrees(13.0),
+                glowColor: eyeGlow,
+                blurRadius: cw * 0.06
+            )
+            if wink < 0.02 {
                 drawGlowingPillEye(
                     in: &ctx,
-                    center: c,
-                    width: pillW * wMul,
+                    center: rightCenter,
+                    width: pillW * rightWidthMul,
                     height: pillH,
-                    rotation: tiltAngle,
+                    rotation: .degrees(-13.0),
                     glowColor: eyeGlow,
                     blurRadius: cw * 0.06
                 )
+            } else {
+                let arcCurve = wink * wink * (3.0 - 2.0 * wink)
+                let arcW = cw * 0.205 * rightWidthMul
+                let strokeW = max(2.3, cw * 0.046)
+                var arc = Path()
+                arc.move(to: CGPoint(x: rightCenter.x - arcW * 0.5, y: rightCenter.y + cw * 0.024))
+                arc.addQuadCurve(
+                    to: CGPoint(x: rightCenter.x + arcW * 0.5, y: rightCenter.y + cw * 0.024),
+                    control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.018 + 0.068 * CGFloat(arcCurve)))
+                )
+                ctx.drawLayer { glow in
+                    glow.addFilter(.blur(radius: cw * 0.056))
+                    glow.stroke(arc, with: .color(eyeGlow.opacity(0.90)), style: StrokeStyle(lineWidth: strokeW * 2.0, lineCap: .round))
+                }
+                ctx.stroke(arc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            }
+
+        case .tenseAlert:
+            let pillW = cw * 0.148
+            let pillH = max(3.0, cw * 0.175 * CGFloat(blinkOpenness))
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            drawGlowingPillEye(
+                in: &ctx,
+                center: leftCenter,
+                width: pillW * leftWidthMul,
+                height: pillH,
+                rotation: .degrees(8.5),
+                glowColor: eyeGlow,
+                blurRadius: cw * 0.065
+            )
+            if wink < 0.02 {
+                drawGlowingPillEye(
+                    in: &ctx,
+                    center: rightCenter,
+                    width: pillW * rightWidthMul,
+                    height: pillH,
+                    rotation: .degrees(-8.5),
+                    glowColor: eyeGlow,
+                    blurRadius: cw * 0.065
+                )
+            } else {
+                let arcCurve = wink * wink * (3.0 - 2.0 * wink)
+                let arcW = cw * 0.205 * rightWidthMul
+                let strokeW = max(2.3, cw * 0.046)
+                var arc = Path()
+                arc.move(to: CGPoint(x: rightCenter.x - arcW * 0.5, y: rightCenter.y + cw * 0.024))
+                arc.addQuadCurve(
+                    to: CGPoint(x: rightCenter.x + arcW * 0.5, y: rightCenter.y + cw * 0.024),
+                    control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.018 + 0.068 * CGFloat(arcCurve)))
+                )
+                ctx.drawLayer { glow in
+                    glow.addFilter(.blur(radius: cw * 0.056))
+                    glow.stroke(arc, with: .color(eyeGlow.opacity(0.90)), style: StrokeStyle(lineWidth: strokeW * 2.0, lineCap: .round))
+                }
+                ctx.stroke(arc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            }
+
+        case .sereneSoftArc:
+            let arcW = cw * 0.195
+            let strokeW = max(2.2, cw * 0.044)
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            if wink > 0.02 {
+                drawGlowingPillEye(
+                    in: &ctx,
+                    center: leftCenter,
+                    width: cw * 0.140 * leftWidthMul,
+                    height: max(3.0, cw * (0.14 + 0.09 * CGFloat(wink))),
+                    rotation: .zero,
+                    glowColor: eyeGlow,
+                    blurRadius: cw * 0.058
+                )
+                let winkW = cw * 0.210 * rightWidthMul
+                var winkArc = Path()
+                winkArc.move(to: CGPoint(x: rightCenter.x - winkW * 0.5, y: rightCenter.y + cw * 0.022))
+                winkArc.addQuadCurve(
+                    to: CGPoint(x: rightCenter.x + winkW * 0.5, y: rightCenter.y + cw * 0.022),
+                    control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.02 + 0.072 * CGFloat(wink)))
+                )
+                ctx.drawLayer { glow in
+                    glow.addFilter(.blur(radius: cw * 0.056))
+                    glow.stroke(winkArc, with: .color(eyeGlow.opacity(0.90)), style: StrokeStyle(lineWidth: strokeW * 2.0, lineCap: .round))
+                }
+                ctx.stroke(winkArc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            } else {
+                for c in [leftCenter, rightCenter] {
+                    var arc = Path()
+                    arc.move(to: CGPoint(x: c.x - arcW * 0.5, y: c.y + cw * 0.012))
+                    arc.addQuadCurve(
+                        to: CGPoint(x: c.x + arcW * 0.5, y: c.y + cw * 0.012),
+                        control: CGPoint(x: c.x, y: c.y - cw * 0.045)
+                    )
+                    ctx.drawLayer { glow in
+                        glow.addFilter(.blur(radius: cw * 0.052))
+                        glow.stroke(arc, with: .color(eyeGlow.opacity(0.76)), style: StrokeStyle(lineWidth: strokeW * 1.9, lineCap: .round))
+                    }
+                    ctx.stroke(arc, with: .color(Color.white.opacity(0.96)), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+                }
             }
 
         case .halfLidded:
             let pillW = cw * 0.155
             let pillH = max(2.6, cw * 0.132 * CGFloat(blinkOpenness))
-            for (c, wMul) in [(leftCenter, leftWidthMul), (rightCenter, rightWidthMul)] {
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            drawGlowingPillEye(
+                in: &ctx,
+                center: CGPoint(x: leftCenter.x, y: leftCenter.y + cw * 0.02),
+                width: pillW * leftWidthMul,
+                height: pillH * CGFloat(1.0 + wink * 0.14),
+                rotation: .zero,
+                glowColor: eyeGlow.opacity(0.82),
+                blurRadius: cw * 0.056
+            )
+            if wink < 0.02 {
                 drawGlowingPillEye(
                     in: &ctx,
-                    center: CGPoint(x: c.x, y: c.y + cw * 0.02),
-                    width: pillW * wMul,
+                    center: CGPoint(x: rightCenter.x, y: rightCenter.y + cw * 0.02),
+                    width: pillW * rightWidthMul,
                     height: pillH,
                     rotation: .zero,
                     glowColor: eyeGlow.opacity(0.75),
                     blurRadius: cw * 0.052
                 )
+            } else {
+                let arcCurve = wink * wink * (3.0 - 2.0 * wink)
+                let arcW = cw * 0.205 * rightWidthMul
+                let strokeW = max(2.3, cw * 0.046)
+                var arc = Path()
+                arc.move(to: CGPoint(x: rightCenter.x - arcW * 0.5, y: rightCenter.y + cw * 0.028))
+                arc.addQuadCurve(
+                    to: CGPoint(x: rightCenter.x + arcW * 0.5, y: rightCenter.y + cw * 0.028),
+                    control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.015 + 0.068 * CGFloat(arcCurve)))
+                )
+                ctx.drawLayer { glow in
+                    glow.addFilter(.blur(radius: cw * 0.056))
+                    glow.stroke(arc, with: .color(eyeGlow.opacity(0.88)), style: StrokeStyle(lineWidth: strokeW * 2.0, lineCap: .round))
+                }
+                ctx.stroke(arc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
             }
 
         case .neutralPill, .wideAlertPill, .voiceReactive:
@@ -1332,16 +1715,70 @@ struct CoreMascotView: View {
             }()
             let pillW = cw * (eyeStyle == .wideAlertPill ? 0.142 : 0.138)
             let pillH = max(3.0, cw * heightScale * CGFloat(blinkOpenness))
-            for (c, wMul) in [(leftCenter, leftWidthMul), (rightCenter, rightWidthMul)] {
+            let wink = min(max(rightEyeWink, 0.0), 1.0)
+            let blurR = cw * (eyeStyle == .wideAlertPill ? 0.078 : 0.062)
+
+            // Left eye: always stays open, bright and subtly lifted during a wink
+            drawGlowingPillEye(
+                in: &ctx,
+                center: leftCenter,
+                width: pillW * leftWidthMul,
+                height: pillH * CGFloat(1.0 + wink * 0.06),
+                rotation: .zero,
+                glowColor: eyeGlow,
+                blurRadius: blurR * CGFloat(1.0 + wink * 0.18)
+            )
+
+            // Right eye: morphs smoothly into a cheerful luminous upward wink arc when `wink > 0`
+            if wink < 0.02 {
                 drawGlowingPillEye(
                     in: &ctx,
-                    center: c,
-                    width: pillW * wMul,
+                    center: rightCenter,
+                    width: pillW * rightWidthMul,
                     height: pillH,
                     rotation: .zero,
                     glowColor: eyeGlow,
-                    blurRadius: cw * (eyeStyle == .wideAlertPill ? 0.078 : 0.062)
+                    blurRadius: blurR
                 )
+            } else {
+                // Closing vertical pill phase (0.0 -> 0.42)
+                if wink < 0.45 {
+                    let closeFrac = max(0.0, 1.0 - wink / 0.45)
+                    let squashedH = max(2.8, pillH * CGFloat(closeFrac))
+                    ctx.drawLayer { layer in
+                        layer.opacity = closeFrac
+                        drawGlowingPillEye(
+                            in: &layer,
+                            center: CGPoint(x: rightCenter.x, y: rightCenter.y + cw * 0.012 * CGFloat(wink)),
+                            width: pillW * rightWidthMul * CGFloat(1.0 + (1.0 - closeFrac) * 0.22),
+                            height: squashedH,
+                            rotation: .zero,
+                            glowColor: eyeGlow,
+                            blurRadius: blurR
+                        )
+                    }
+                }
+                // Crisp luminous upward wink arc phase (0.24 -> 1.0)
+                if wink > 0.22 {
+                    let arcAppear = min(max((wink - 0.22) / 0.38, 0.0), 1.0)
+                    let arcCurve = arcAppear * arcAppear * (3.0 - 2.0 * arcAppear)
+                    let arcW = cw * (0.205 + 0.02 * CGFloat(arcCurve)) * rightWidthMul
+                    let strokeW = max(2.4, cw * 0.048)
+                    var arc = Path()
+                    arc.move(to: CGPoint(x: rightCenter.x - arcW * 0.5, y: rightCenter.y + cw * 0.024))
+                    arc.addQuadCurve(
+                        to: CGPoint(x: rightCenter.x + arcW * 0.5, y: rightCenter.y + cw * 0.024),
+                        control: CGPoint(x: rightCenter.x, y: rightCenter.y - cw * (0.02 + 0.072 * CGFloat(arcCurve)))
+                    )
+                    ctx.drawLayer { winkLayer in
+                        winkLayer.opacity = arcCurve
+                        winkLayer.drawLayer { glow in
+                            glow.addFilter(.blur(radius: cw * 0.058))
+                            glow.stroke(arc, with: .color(eyeGlow.opacity(0.92)), style: StrokeStyle(lineWidth: strokeW * 2.1, lineCap: .round))
+                        }
+                        winkLayer.stroke(arc, with: .color(Color.white), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+                    }
+                }
             }
         }
     }
@@ -1478,16 +1915,54 @@ struct CoreMascotMiniBadge: View {
                 )
             }
 
-            // Two luminous glowing vertical pill eyes with subtle cyan halo
+            // State-aware luminous eyes with subtle halo (matches full CORE mascot states)
             let eyeY = rect.minY + ch * 0.355
-            let eyeW = max(1.6, cw * 0.165)
-            let eyeH = max(2.6, cw * 0.275)
             let eyeDx = cw * 0.21
-            for dx in [-eyeDx, eyeDx] {
-                let haloR = CGRect(x: rect.midX + dx - eyeW * 1.15, y: eyeY - eyeH * 0.82, width: eyeW * 2.3, height: eyeH * 1.64)
-                ctx.fill(Path(ellipseIn: haloR), with: .color(Color(hex: 0x9BE8FF).opacity(0.36)))
-                let er = CGRect(x: rect.midX + dx - eyeW * 0.5, y: eyeY - eyeH * 0.5, width: eyeW, height: eyeH)
-                ctx.fill(Path(roundedRect: er, cornerRadius: eyeW * 0.5), with: .color(.white))
+            switch spec.eyeStyle {
+            case .closedRestArc:
+                let arcW = max(2.2, cw * 0.22)
+                for dx in [-eyeDx, eyeDx] {
+                    let cx = rect.midX + dx
+                    var arc = Path()
+                    arc.move(to: CGPoint(x: cx - arcW * 0.5, y: eyeY - 0.3))
+                    arc.addQuadCurve(
+                        to: CGPoint(x: cx + arcW * 0.5, y: eyeY - 0.3),
+                        control: CGPoint(x: cx, y: eyeY + arcW * 0.42)
+                    )
+                    ctx.stroke(arc, with: .color(spec.eyeGlow.opacity(0.45)), style: StrokeStyle(lineWidth: max(1.6, cw * 0.11), lineCap: .round))
+                    ctx.stroke(arc, with: .color(.white.opacity(0.92)), style: StrokeStyle(lineWidth: max(1.0, cw * 0.065), lineCap: .round))
+                }
+            case .happyCompletedArc, .sereneSoftArc:
+                let arcW = max(2.2, cw * 0.22)
+                for dx in [-eyeDx, eyeDx] {
+                    let cx = rect.midX + dx
+                    var arc = Path()
+                    arc.move(to: CGPoint(x: cx - arcW * 0.5, y: eyeY + 0.6))
+                    arc.addQuadCurve(
+                        to: CGPoint(x: cx + arcW * 0.5, y: eyeY + 0.6),
+                        control: CGPoint(x: cx, y: eyeY - arcW * (spec.eyeStyle == .sereneSoftArc ? 0.30 : 0.45))
+                    )
+                    ctx.stroke(arc, with: .color(spec.eyeGlow.opacity(0.55)), style: StrokeStyle(lineWidth: max(1.8, cw * 0.12), lineCap: .round))
+                    ctx.stroke(arc, with: .color(.white), style: StrokeStyle(lineWidth: max(1.1, cw * 0.07), lineCap: .round))
+                }
+            case .halfLidded:
+                let eyeW = max(1.7, cw * 0.175)
+                let eyeH = max(1.7, cw * 0.175)
+                for dx in [-eyeDx, eyeDx] {
+                    let haloR = CGRect(x: rect.midX + dx - eyeW * 1.1, y: eyeY - eyeH * 0.85, width: eyeW * 2.2, height: eyeH * 1.7)
+                    ctx.fill(Path(ellipseIn: haloR), with: .color(spec.eyeGlow.opacity(0.32)))
+                    let er = CGRect(x: rect.midX + dx - eyeW * 0.5, y: eyeY - eyeH * 0.35, width: eyeW, height: eyeH)
+                    ctx.fill(Path(roundedRect: er, cornerRadius: eyeH * 0.45), with: .color(.white.opacity(0.92)))
+                }
+            case .wideAlertPill, .neutralPill, .focusedSlant, .voiceReactive, .tenseAlert:
+                let eyeW = max(1.6, cw * (spec.eyeStyle == .wideAlertPill ? 0.175 : 0.165))
+                let eyeH = max(2.2, cw * (spec.eyeStyle == .wideAlertPill ? 0.305 : (spec.eyeStyle == .tenseAlert || spec.eyeStyle == .focusedSlant ? 0.215 : 0.275)))
+                for dx in [-eyeDx, eyeDx] {
+                    let haloR = CGRect(x: rect.midX + dx - eyeW * 1.15, y: eyeY - eyeH * 0.82, width: eyeW * 2.3, height: eyeH * 1.64)
+                    ctx.fill(Path(ellipseIn: haloR), with: .color(spec.eyeGlow.opacity(0.38)))
+                    let er = CGRect(x: rect.midX + dx - eyeW * 0.5, y: eyeY - eyeH * 0.5, width: eyeW, height: eyeH)
+                    ctx.fill(Path(roundedRect: er, cornerRadius: eyeW * 0.5), with: .color(.white))
+                }
             }
 
             // Crisp chromatic glass rim light
@@ -1520,5 +1995,301 @@ struct CoreMascotMiniBadge: View {
                 .allowsHitTesting(false)
         )
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Full-Screen Pure-Black CORE Wink + Sparkle Star Launch Motion Graphic (120Hz ProMotion)
+
+struct CoreLaunchMotionGraphicView: View {
+    var state: CoreMascotState = .defaultState
+    let onFinished: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var launchStartRef: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var hasTriggeredFinish: Bool = false
+
+    private let mascotHeight: CGFloat = 176
+    private let totalDuration: TimeInterval = 1.92
+
+    private func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        let t = min(max((x - edge0) / max(edge1 - edge0, 0.0001), 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    private func smootherstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        let t = min(max((x - edge0) / max(edge1 - edge0, 0.0001), 0.0), 1.0)
+        return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+
+    private func triggerFinishOnce() {
+        guard !hasTriggeredFinish else { return }
+        hasTriggeredFinish = true
+        onFinished()
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let elapsed: Double = reduceMotion
+                ? 0.92
+                : max(0.0, timeline.date.timeIntervalSinceReferenceDate - launchStartRef)
+
+            // 1. Entrance (0.00s -> 0.44s) with soft elastic settle
+            let enterP = smootherstep(0.0, 0.42, elapsed)
+            let enterAlpha = smoothstep(0.0, 0.24, elapsed)
+            let enterOvershoot = sin(min(elapsed / 0.48, 1.0) * .pi) * 0.032 * (1.0 - smoothstep(0.35, 0.55, elapsed))
+            let enterScale = 0.80 + 0.20 * enterP + enterOvershoot
+            let enterY = (1.0 - enterP) * 20.0
+
+            // 2. Playful Wink (0.62s -> 1.18s)
+            let winkIn = smootherstep(0.62, 0.74, elapsed)
+            let winkOut = 1.0 - smootherstep(1.02, 1.18, elapsed)
+            let winkProgress = reduceMotion ? 1.0 : min(winkIn, winkOut)
+
+            // Cheeky head tilt, yaw & joyful micro-bounce coupled with liquid slosh inertia
+            let anticipation = smootherstep(0.42, 0.64, elapsed) * (1.0 - smootherstep(1.16, 1.46, elapsed))
+            let tiltDeg = anticipation * 3.0 + winkProgress * 4.2
+            let yawDeg = anticipation * 8.5 + winkProgress * 4.0
+            let winkBounceY = -winkProgress * 5.5
+            let sloshDelta = max(0.0, elapsed - 0.62)
+            let sloshImpulse = elapsed >= 0.62 ? (sin(sloshDelta * 10.5) * exp(-sloshDelta * 3.6) * 0.14) : 0.0
+
+            // Subtle eye gaze following the launched sparkle star
+            let starTrack = smootherstep(0.70, 0.92, elapsed) * (1.0 - smootherstep(1.24, 1.48, elapsed))
+            let gaze = CGSize(width: CGFloat(starTrack * 4.2), height: CGFloat(-starTrack * 2.2))
+
+            // 3. Cinematic Dissolve into App (1.56s -> 1.92s)
+            let exitP = reduceMotion ? 0.0 : smootherstep(1.56, totalDuration, elapsed)
+            let exitAlpha = 1.0 - exitP
+            let backdropAlpha = reduceMotion ? 1.0 : (1.0 - smootherstep(1.60, totalDuration, elapsed))
+            let exitScale = 1.0 + exitP * 0.07
+            let launchSpec = CoreVisualSpec.spec(for: state)
+            let starAccentA = launchSpec.eyeGlow
+            let starAccentB = launchSpec.primaryLiquid
+
+            ZStack {
+                // Pure OLED pitch-black canvas matching `LaunchBlack.colorset` seamlessly (zero flash!)
+                Color.black
+                    .opacity(backdropAlpha)
+                    .ignoresSafeArea()
+
+                CoreMascotView(
+                    state: state,
+                    height: mascotHeight,
+                    gazeOffset: gaze,
+                    interactive: false,
+                    rightEyeWinkProgress: winkProgress,
+                    externalTiltDeg: tiltDeg,
+                    externalYawDeg: yawDeg,
+                    externalSloshImpulse: sloshImpulse,
+                    forceDarkStudio: true,
+                    externalTime: timeline.date.timeIntervalSinceReferenceDate
+                )
+                .scaleEffect(CGFloat(enterScale * exitScale))
+                .offset(y: CGFloat(enterY + winkBounceY))
+                .opacity(enterAlpha * exitAlpha)
+
+                // Full-screen unclipped 120Hz sparkle star, comet ribbon & stardust burst
+                Canvas { ctx, sz in
+                    let center = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5 + CGFloat(enterY + winkBounceY))
+                    let cw = mascotHeight * 0.60
+                    let ch = mascotHeight
+
+                    // Star launch origin right beside CORE's winking right eye
+                    let startPt = CGPoint(
+                        x: center.x + cw * 0.34,
+                        y: center.y - ch * 0.165
+                    )
+                    let ctrlPt = CGPoint(
+                        x: startPt.x + cw * 0.42,
+                        y: startPt.y - ch * 0.52
+                    )
+                    let endPt = CGPoint(
+                        x: startPt.x + cw * 0.96,
+                        y: startPt.y - ch * 0.38
+                    )
+
+                    func bezierPt(_ t: Double) -> CGPoint {
+                        let u = 1.0 - t
+                        let bx = u * u * Double(startPt.x) + 2.0 * u * t * Double(ctrlPt.x) + t * t * Double(endPt.x)
+                        let by = u * u * Double(startPt.y) + 2.0 * u * t * Double(ctrlPt.y) + t * t * Double(endPt.y)
+                        return CGPoint(x: bx, y: by)
+                    }
+
+                    // Star flight timeline (0.72s -> 1.56s)
+                    let starRaw = (elapsed - 0.72) / 0.84
+                    guard starRaw > 0.0 && starRaw < 1.05 else { return }
+                    let tFlight = min(max(starRaw, 0.0), 1.0)
+                    let flightPosT = 1.0 - pow(1.0 - tFlight, 2.35)
+                    let starPt = bezierPt(flightPosT)
+
+                    ctx.blendMode = .plusLighter
+
+                    // A. Origin wink flash ring (0.72s -> 1.04s)
+                    let burstP = min(max((elapsed - 0.72) / 0.32, 0.0), 1.0)
+                    if burstP > 0.0 && burstP < 1.0 {
+                        let ringR = CGFloat(4.0 + burstP * 24.0)
+                        let ringAlpha = (1.0 - burstP) * (1.0 - burstP) * 0.75 * exitAlpha
+                        var ring = Path()
+                        ring.addEllipse(in: CGRect(x: startPt.x - ringR, y: startPt.y - ringR, width: ringR * 2, height: ringR * 2))
+                            ctx.stroke(
+                                ring,
+                                with: .color(starAccentA.opacity(ringAlpha)),
+                                style: StrokeStyle(lineWidth: max(0.8, CGFloat(2.4 * (1.0 - burstP))))
+                            )
+                        }
+
+                        // B. Shimmering curved comet tail behind the star
+                        let tailHead = flightPosT
+                        let tailLength = min(0.42, tailHead) * (1.0 - smoothstep(0.62, 1.0, tFlight))
+                        let tailStart = max(0.0, tailHead - tailLength)
+                        if tailLength > 0.02 {
+                            var trail = Path()
+                            let segs = 18
+                            for i in 0...segs {
+                                let frac = Double(i) / Double(segs)
+                                let p = bezierPt(tailStart + frac * (tailHead - tailStart))
+                                if i == 0 { trail.move(to: p) } else { trail.addLine(to: p) }
+                            }
+                            let tailAlpha = (1.0 - smoothstep(0.55, 1.0, tFlight)) * exitAlpha
+                            ctx.stroke(
+                                trail,
+                                with: .linearGradient(
+                                    Gradient(stops: [
+                                        .init(color: Color.clear, location: 0.0),
+                                        .init(color: starAccentB.opacity(0.32 * tailAlpha), location: 0.45),
+                                        .init(color: starAccentA.opacity(0.75 * tailAlpha), location: 1.0)
+                                    ]),
+                                    startPoint: bezierPt(tailStart),
+                                    endPoint: starPt
+                                ),
+                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                            )
+                        }
+
+                        // C. 7 delicate twinkling micro-stardust sparkles along the arc
+                        let dustSpecs: [(Double, CGFloat, CGFloat, CGFloat, Double)] = [
+                            (0.14, -7, 5, 3.4, 0.0),
+                            (0.26, 6, -9, 2.8, 0.6),
+                            (0.38, -9, -6, 3.8, 1.3),
+                            (0.52, 8, 7, 2.5, 2.1),
+                            (0.66, -5, -11, 3.2, 2.8),
+                            (0.79, 10, -4, 2.6, 3.5),
+                            (0.90, -4, 9, 2.2, 4.1)
+                        ]
+                        for (spawnFrac, offX, offY, maxSize, phase) in dustSpecs {
+                            guard flightPosT >= spawnFrac else { continue }
+                            let age = min(max((flightPosT - spawnFrac) / 0.55, 0.0), 1.0)
+                            let alpha = sin(age * .pi) * (0.65 + 0.35 * sin(elapsed * 16.0 + phase)) * exitAlpha
+                            guard alpha > 0.02 else { continue }
+                            let base = bezierPt(spawnFrac)
+                            let dp = CGPoint(
+                                x: base.x + offX * CGFloat(age),
+                                y: base.y + offY * CGFloat(age) - CGFloat(age * 9.0)
+                            )
+                            let szStar = maxSize * CGFloat(0.55 + 0.45 * sin(age * .pi))
+                            let tint = (Int(phase) % 2 == 0) ? starAccentA : starAccentB
+                            drawFourPointStar(
+                                in: &ctx,
+                                center: dp,
+                                radius: szStar,
+                                rotation: .degrees(phase * 25.0 + elapsed * 45.0),
+                                glowColor: tint,
+                                opacity: alpha
+                            )
+                        }
+
+                        // D. Hero 4-Point Crystal Sparkle Star (`✦`)
+                        let scalePop = smoothstep(0.0, 0.22, tFlight) * (1.26 - 0.24 * smoothstep(0.22, 0.62, tFlight))
+                        let starFadeOut = 1.0 - smootherstep(0.68, 1.0, tFlight)
+                        let twinkle = 0.90 + 0.14 * sin(elapsed * 22.0)
+                        let starOpacity = min(1.0, smoothstep(0.0, 0.12, tFlight)) * starFadeOut * exitAlpha
+                        let heroRadius = CGFloat(19.5 * scalePop * twinkle)
+
+                        if starOpacity > 0.01 && heroRadius > 0.5 {
+                            let bloomR = heroRadius * 2.5
+                            ctx.fill(
+                                Path(ellipseIn: CGRect(x: starPt.x - bloomR, y: starPt.y - bloomR, width: bloomR * 2, height: bloomR * 2)),
+                                with: .radialGradient(
+                                    Gradient(stops: [
+                                        .init(color: Color.white.opacity(0.62 * starOpacity), location: 0.0),
+                                        .init(color: starAccentA.opacity(0.42 * starOpacity), location: 0.30),
+                                        .init(color: starAccentB.opacity(0.18 * starOpacity), location: 0.62),
+                                        .init(color: Color.clear, location: 1.0)
+                                    ]),
+                                    center: starPt,
+                                    startRadius: 0,
+                                    endRadius: bloomR
+                                )
+                            )
+
+                            drawFourPointStar(
+                                in: &ctx,
+                                center: starPt,
+                                radius: heroRadius * 0.54,
+                                rotation: .degrees(45.0 + tFlight * 58.0),
+                                glowColor: starAccentB,
+                                opacity: starOpacity * 0.72
+                            )
+
+                            drawFourPointStar(
+                                in: &ctx,
+                                center: starPt,
+                                radius: heroRadius,
+                                rotation: .degrees(-18.0 + tFlight * 58.0),
+                                glowColor: starAccentA,
+                                opacity: starOpacity
+                            )
+                        }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            launchStartRef = Date().timeIntervalSinceReferenceDate
+            let waitSec: TimeInterval = reduceMotion ? 0.72 : (totalDuration + 0.04)
+            DispatchQueue.main.asyncAfter(deadline: .now() + waitSec) {
+                triggerFinishOnce()
+            }
+        }
+    }
+
+    private func drawFourPointStar(
+        in ctx: inout GraphicsContext,
+        center: CGPoint,
+        radius: CGFloat,
+        rotation: Angle,
+        glowColor: Color,
+        opacity: Double
+    ) {
+        let inner = radius * 0.22
+        let ctrlR = inner * 0.58
+        var star = Path()
+        let firstAngle = -Double.pi / 2.0
+        let firstPt = CGPoint(x: CGFloat(cos(firstAngle)) * radius, y: CGFloat(sin(firstAngle)) * radius)
+        star.move(to: firstPt)
+        for i in 1...8 {
+            let idx = i % 8
+            let prevAngle = (Double(i - 1) * .pi / 4.0) - (.pi / 2.0)
+            let angle = (Double(i) * .pi / 4.0) - (.pi / 2.0)
+            let midAngle = (prevAngle + angle) * 0.5
+            let r = (idx % 2 == 0) ? radius : inner
+            let pt = CGPoint(x: CGFloat(cos(angle)) * r, y: CGFloat(sin(angle)) * r)
+            let ctrl = CGPoint(x: CGFloat(cos(midAngle)) * ctrlR, y: CGFloat(sin(midAngle)) * ctrlR)
+            star.addQuadCurve(to: pt, control: ctrl)
+        }
+        star.closeSubpath()
+
+        ctx.drawLayer { layer in
+            layer.opacity = opacity
+            layer.translateBy(x: center.x, y: center.y)
+            layer.rotate(by: rotation)
+
+            layer.drawLayer { halo in
+                halo.addFilter(.blur(radius: max(1.5, radius * 0.28)))
+                halo.fill(star, with: .color(glowColor.opacity(0.92)))
+            }
+            layer.fill(star, with: .color(Color.white))
+        }
     }
 }

@@ -95,7 +95,7 @@ enum CoachConsciousnessEngine {
     // MARK: - 2. Category Inference & Text Normalization
 
     static func normalizeText(_ text: String) -> String {
-        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .replacingOccurrences(of: "[^a-z0-9 ]", with: " ", options: .regularExpression)
             .split(separator: " ")
             .joined(separator: " ")

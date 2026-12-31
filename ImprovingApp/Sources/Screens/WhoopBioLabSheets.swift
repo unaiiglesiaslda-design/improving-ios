@@ -347,7 +347,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                             Image(systemName: "waveform.path.ecg")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(DetailSemanticColors.recoveryGreen)
-                            Text(String(format: "Tu frecuencia de resonancia calibrada: %.1f rpm", locale: Locale(identifier: "es_ES"), savedRpm))
+                            Text(String(format: "Tu frecuencia de resonancia calibrada: %.1f rpm", locale: AppFormatters.esLocale, savedRpm))
                                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                 .foregroundColor(AiRedesignPalette.isDark ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textPrimary)
                         }
@@ -444,7 +444,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                                 Text(bio.vagalActive ? bio.vagalMetrics.breathPhase.spanishLabel : "Listo")
                                     .font(.system(size: 16, weight: .bold, design: .rounded))
                                     .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
-                                Text(String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), bio.vagalActive ? bio.vagalTargetRpm : manualTargetRpm))
+                                Text(String(format: "%.1f rpm", locale: AppFormatters.esLocale, bio.vagalActive ? bio.vagalTargetRpm : manualTargetRpm))
                                     .font(.system(size: 12, weight: .medium, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.primaryAccentOnSolid.opacity(0.88))
@@ -460,7 +460,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                         .padding(.top, 6)
 
                         if bio.vagalActive && bio.vagalIsSweepMode {
-                            Text("Etapa \(bio.vagalStageIndex + 1)/\(VagalResonanceAnalyzer.sweepFrequenciesRpm.count) · probando \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), bio.vagalTargetRpm)) rpm (45 s por nivel)")
+                            Text("Etapa \(bio.vagalStageIndex + 1)/\(VagalResonanceAnalyzer.sweepFrequenciesRpm.count) · probando \(String(format: "%.1f", locale: AppFormatters.esLocale, bio.vagalTargetRpm)) rpm (45 s por nivel)")
                                 .font(ImprovingFont.caption(11.5))
                                 .foregroundColor(AiRedesignPalette.primaryAccent)
                         }
@@ -527,7 +527,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                 // Live 4-Metric Coherence Readout
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     statTile(title: "COHERENCIA", value: "\(bio.vagalMetrics.coherencePct) %", accent: DetailSemanticColors.recoveryGreen)
-                    statTile(title: "SWING RSA", value: String(format: "+%.1f ppm", locale: Locale(identifier: "es_ES"), bio.vagalMetrics.rsaSwingBpm), accent: AiRedesignPalette.primaryAccent)
+                    statTile(title: "SWING RSA", value: String(format: "+%.1f ppm", locale: AppFormatters.esLocale, bio.vagalMetrics.rsaSwingBpm), accent: AiRedesignPalette.primaryAccent)
                     statTile(title: "VFC EN VIVO", value: bio.vagalMetrics.liveRmssdMs.map { "\(Int($0.rounded())) ms" } ?? "--", accent: AiRedesignPalette.textPrimary)
                     statTile(title: "PULSO", value: bio.vagalMetrics.liveBeatHrBpm.map { "\($0) ppm" } ?? "--", accent: DetailSemanticColors.hrCoral)
                 }
@@ -541,7 +541,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                                     .font(ImprovingFont.caption(13))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                                 Spacer()
-                                Text(String(format: "%.1f resp/min", locale: Locale(identifier: "es_ES"), manualTargetRpm))
+                                Text(String(format: "%.1f resp/min", locale: AppFormatters.esLocale, manualTargetRpm))
                                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
@@ -580,12 +580,12 @@ struct VagalResonanceBiofeedbackSheet: View {
                                 .foregroundColor(AiRedesignPalette.textMuted)
                             ForEach(bio.vagalSweepResults) { st in
                                 HStack {
-                                    Text(String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), st.rpm))
+                                    Text(String(format: "%.1f rpm", locale: AppFormatters.esLocale, st.rpm))
                                         .font(.system(size: 13, weight: .bold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(AiRedesignPalette.textPrimary)
                                     Spacer()
-                                    Text("Coherencia \(st.coherencePct)% · RSA \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), st.rsaSwingBpm)) ppm")
+                                    Text("Coherencia \(st.coherencePct)% · RSA \(String(format: "%.1f", locale: AppFormatters.esLocale, st.rsaSwingBpm)) ppm")
                                         .font(ImprovingFont.caption(12))
                                         .monospacedDigit()
                                         .foregroundColor(AiRedesignPalette.textSecondary)
@@ -1127,7 +1127,7 @@ struct OrthostaticTestSheet: View {
                     orthoMetricTile("De pie", "\(Int(rec.standingHrBpm.rounded())) ppm", valueColor: AiRedesignPalette.textPrimary)
                     orthoMetricTile("Δ Ortost.", "+\(Int(rec.deltaHrBpm.rounded())) ppm", valueColor: accent)
                     if let r = rec.ewingRatio3015 {
-                        orthoMetricTile("Ratio 30:15", String(format: "%.2f", locale: Locale(identifier: "es_ES"), r), valueColor: AiRedesignPalette.textPrimary)
+                        orthoMetricTile("Ratio 30:15", String(format: "%.2f", locale: AppFormatters.esLocale, r), valueColor: AiRedesignPalette.textPrimary)
                     }
                 }
 
@@ -1144,7 +1144,7 @@ struct OrthostaticTestSheet: View {
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(AiRedesignPalette.primaryAccent)
                         HStack {
-                            Text("Índice reflexión dicrótica: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), aw.reflectionIndexPct))%")
+                            Text("Índice reflexión dicrótica: \(String(format: "%.1f", locale: AppFormatters.esLocale, aw.reflectionIndexPct))%")
                             Spacer()
                             Text("Δt \(aw.peakToDicroticMs) ms · \(aw.averagedCyclesCount) ciclos")
                         }

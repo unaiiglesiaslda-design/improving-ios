@@ -392,7 +392,7 @@ enum ShortcutsHealthSyncImporter {
 
     private static func classifyMetricKey(_ rawKey: String) -> SyncMetricKind? {
         let k = rawKey
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
@@ -1140,7 +1140,7 @@ enum ShortcutsHealthSyncImporter {
         if day.sleepSourceName == nil { day.sleepSourceName = sourceName }
         let span = s...e
         let low = stageRaw
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if low == "4" || low.contains("deep") || low.contains("profund") {

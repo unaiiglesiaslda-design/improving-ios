@@ -33,7 +33,7 @@ struct NocturnalHrMorphologyCard: View {
                                 .font(ImprovingFont.cardTitle(15.5))
                                 .foregroundColor(BevelColors.textPrimary)
                             if let r = report {
-                                let dipPiece = r.dipPct.map { String(format: " · Dip %.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? ""
+                                let dipPiece = r.dipPct.map { String(format: " · Dip %.1f%%", locale: AppFormatters.esLocale, $0) } ?? ""
                                 Text("Restaurador \(r.restorativePct)% · Mín \(Int(r.nadirHrBpm.rounded())) ppm\(dipPiece)")
                                     .font(ImprovingFont.caption(11.5))
                                     .monospacedDigit()
@@ -89,7 +89,7 @@ struct NocturnalHrMorphologyCard: View {
 
                             nocturnalKpiCell(
                                 label: "Dip nocturno",
-                                value: r.dipPct.map { String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                                value: r.dipPct.map { String(format: "%.1f%%", locale: AppFormatters.esLocale, $0) } ?? "--",
                                 detail: r.dipClass?.shortBadge ?? "Requiere FC diurna",
                                 accent: r.dipClass.map { Color(hex: $0.accentHex) } ?? BevelColors.textMuted
                             )
@@ -128,7 +128,7 @@ struct NocturnalHrMorphologyCard: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
                                 let riseTxt = r.preWakeRiseBpm >= 1.5
-                                    ? String(format: " · Subida pre-despertar +%.0f ppm", locale: Locale(identifier: "es_ES"), r.preWakeRiseBpm)
+                                    ? String(format: " · Subida pre-despertar +%.0f ppm", locale: AppFormatters.esLocale, r.preWakeRiseBpm)
                                     : ""
                                 Text("Zona restauradora ≤ \(Int(r.restorativeThresholdBpm.rounded())) ppm\(riseTxt) · Fuente: \(r.sourceLabel).")
                                     .font(ImprovingFont.caption(11))
@@ -414,7 +414,7 @@ private struct NocturnalHrCurveCanvas: View {
                             let tx = min(max(value.location.x, 0), w)
                             if let nearest = pts.indices.min(by: { abs(xFor(pts[$0].elapsedMinutes) - tx) < abs(xFor(pts[$1].elapsedMinutes) - tx) }) {
                                 if selectedIdx != nearest {
-                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    AppHaptics.selection()
                                     selectedIdx = nearest
                                 }
                             }
@@ -1548,12 +1548,12 @@ struct HrvStabilityAndPeakCard: View {
                         HStack(spacing: 8) {
                             metricChip(
                                 label: "CV% (7d)",
-                                value: String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), cv),
+                                value: String(format: "%.1f%%", locale: AppFormatters.esLocale, cv),
                                 color: band == .unstable ? DetailSemanticColors.hrCoral : (band == .elevatedVariance ? DetailSemanticColors.strainWarm : DetailSemanticColors.recoveryGreen)
                             )
                             metricChip(
                                 label: "Z-Score (30d)",
-                                value: report.todayLnZScore.map { String(format: "%+.1f σ", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                                value: report.todayLnZScore.map { String(format: "%+.1f σ", locale: AppFormatters.esLocale, $0) } ?? "--",
                                 color: DetailSemanticColors.recoveryGreen
                             )
                             metricChip(
@@ -1663,11 +1663,11 @@ private struct HrvStabilitySevenDayChart: View {
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
                         .foregroundColor(AiRedesignPalette.textPrimary)
-                    Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), pt.hrvMs))
+                    Text(String(format: "%.1f ms", locale: AppFormatters.esLocale, pt.hrvMs))
                         .font(.system(size: 12.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(accent)
-                    Text(String(format: "(%+.0f%%)", locale: Locale(identifier: "es_ES"), pctDiff))
+                    Text(String(format: "(%+.0f%%)", locale: AppFormatters.esLocale, pctDiff))
                         .font(ImprovingFont.caption(10.5))
                         .monospacedDigit()
                         .foregroundColor(isOutlier ? DetailSemanticColors.strainWarm : AiRedesignPalette.textSecondary)

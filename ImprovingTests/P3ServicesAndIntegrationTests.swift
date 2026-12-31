@@ -9238,8 +9238,82 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             CoreMascotState.resolve(recoveryPct: 34, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 15),
             .fatigue
         )
-        // All 7 cases covered
-        XCTAssertEqual(CoreMascotState.allCases.count, 7)
+        // All 14 cases covered (7 base + 7 physiological states, excluding immuneAlert)
+        XCTAssertEqual(CoreMascotState.allCases.count, 14)
+
+        // New physiological states & strict priority resolution
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 85, hasRecoveryData: true, isThinking: false, isLiveWorkoutActive: true, hourOfDay: 18),
+            .liveWorkout
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 70, hasRecoveryData: true, isThinking: false, isVagalBreathingActive: true, hourOfDay: 20),
+            .vagalCalm
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: nil, hasRecoveryData: false, isThinking: false, isMorningCalibrating: true, hourOfDay: 8),
+            .morningCalibrating
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 78, hasRecoveryData: true, isThinking: false, isHighStressActive: true, hourOfDay: 15),
+            .highStress
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 82, hasRecoveryData: true, isThinking: false, isLowBatteryCritical: true, hourOfDay: 21),
+            .lowBattery
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 72, hasRecoveryData: true, isThinking: false, isOverreachingActive: true, hourOfDay: 19),
+            .overreaching
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 88, hasRecoveryData: true, isThinking: false, isPeakWindowActive: true, hourOfDay: 10),
+            .peakWindow
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 68, hasRecoveryData: true, isThinking: false, isDeepRestCalm: true, hourOfDay: 21),
+            .vagalCalm
+        )
+    }
+
+    @MainActor
+    func testCoreMascotExitsNightModeImmediatelyOnceSleepOrRecoveryArrives() {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("core_mascot_wake_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let store = ImprovingStore(persistenceURL: tempURL, headlessBackground: true)
+
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let lightsOut0030 = cal.date(byAdding: .minute, value: 30, to: todayStart)!
+        let morning0830 = cal.date(byAdding: .minute, value: 8 * 60 + 30, to: todayStart)!
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: lightsOut0030)
+
+        // 1. User tapped Lights Out at 00:30, no sleep/recovery recorded yet -> still in night mode
+        store.beginLightsOutSleep(at: lightsOut0030)
+        XCTAssertNotNil(store.activeLightsOutDate(now: morning0830))
+        XCTAssertTrue(store.isBedtimeRestModeActive(now: morning0830))
+        XCTAssertEqual(store.liveCoreMascotState(now: morning0830), .restSleep)
+
+        // 2. At 08:30, sleep + optimal recovery (88%) syncs -> MUST immediately switch to .highEnergy (NOT wait until 14:30!)
+        var day = RealBiometricDaySummary(dateIso: wakeIso)
+        day.asleepMinutes = 450
+        day.recoveryPct = 88
+        day.sleepPct = 90
+        store.realHistory[wakeIso] = day
+        store.dayOffset = 0
+
+        XCTAssertNil(store.activeLightsOutDate(now: morning0830))
+        XCTAssertFalse(store.isBedtimeRestModeActive(now: morning0830))
+        XCTAssertEqual(store.liveCoreMascotState(now: morning0830), .highEnergy)
+
+        // Raw lights-out timestamp MUST still be preserved for exact sleep-latency calculations
+        XCTAssertNotNil(store.notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso])
+
+        // 3. Low recovery (<50%) immediately triggers .fatigue
+        day.recoveryPct = 38
+        store.realHistory[wakeIso] = day
+        XCTAssertEqual(store.liveCoreMascotState(now: morning0830), .fatigue)
     }
 
     // MARK: - v1.19.1: Helio Strap Skin Temperature Full-Night Protection, Cross-Midnight Union & Isolated Baseline

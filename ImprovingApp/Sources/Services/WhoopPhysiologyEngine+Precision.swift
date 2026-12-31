@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import AppleWatchReader
 
 // MARK: - Precision Masterplan Engines (Phases 1–6)
@@ -458,9 +459,11 @@ extension WhoopPhysiologyEngine {
             var sin2 = 0.0
             var cos2 = 0.0
             for i in 0..<n {
-                let a2 = 2.0 * omega * timesSec[i]
-                sin2 += sin(a2)
-                cos2 += cos(a2)
+                var sn2 = 0.0
+                var cs2 = 0.0
+                __sincos(2.0 * omega * timesSec[i], &sn2, &cs2)
+                sin2 += sn2
+                cos2 += cs2
             }
             let tau = atan2(sin2, cos2) / (2.0 * omega)
 
@@ -469,9 +472,9 @@ extension WhoopPhysiologyEngine {
             var sNum = 0.0
             var sDen = 0.0
             for i in 0..<n {
-                let phase = omega * (timesSec[i] - tau)
-                let c = cos(phase)
-                let sn = sin(phase)
+                var sn = 0.0
+                var c = 0.0
+                __sincos(omega * (timesSec[i] - tau), &sn, &c)
                 cNum += y[i] * c
                 cDen += c * c
                 sNum += y[i] * sn
@@ -741,7 +744,7 @@ extension WhoopPhysiologyEngine {
             let z = (r - (st.mean + lutealRhrShift)) / st.sigma
             if z >= 1.15 {
                 alignedCount += 1
-                signals.append(String(format: "FCR +%.1f ppm", locale: Locale(identifier: "es_ES"), r - st.mean))
+                signals.append(String(format: "FCR +%.1f ppm", locale: AppFormatters.esLocale, r - st.mean))
             }
             return z
         }()
@@ -751,7 +754,7 @@ extension WhoopPhysiologyEngine {
             let z = (rr - st.mean) / st.sigma
             if z >= 1.25 {
                 alignedCount += 1
-                signals.append(String(format: "FR +%.1f rpm", locale: Locale(identifier: "es_ES"), rr - st.mean))
+                signals.append(String(format: "FR +%.1f rpm", locale: AppFormatters.esLocale, rr - st.mean))
             }
             return z
         }()
@@ -763,7 +766,7 @@ extension WhoopPhysiologyEngine {
                 let z = adjDelta / st.sigma
                 if z >= 1.20 && adjDelta >= 0.25 {
                     alignedCount += 1
-                    signals.append(String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), ct - st.mean))
+                    signals.append(String(format: "Temp. muñeca +%.2f °C", locale: AppFormatters.esLocale, ct - st.mean))
                 }
                 return z
             } else if let rel = cur.wristTempDeltaC {
@@ -771,7 +774,7 @@ extension WhoopPhysiologyEngine {
                 let z = adjDelta / 0.25
                 if z >= 1.40 && adjDelta >= 0.30 {
                     alignedCount += 1
-                    signals.append(String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), rel))
+                    signals.append(String(format: "Temp. muñeca +%.2f °C", locale: AppFormatters.esLocale, rel))
                 }
                 return z
             }

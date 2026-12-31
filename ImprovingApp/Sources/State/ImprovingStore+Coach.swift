@@ -60,10 +60,10 @@ extension ImprovingStore {
         if av.hasRecoveryData { highlights.append("recuperación del \(recoveryPercent)%") }
         if av.hasStrainData { highlights.append("esfuerzo del \(strainPercent)%") }
         if av.hasSleepData { highlights.append("sueño de \(sleepDurationText) con puntuación \(sleepPercent)%") }
-        if av.hasHrvData { highlights.append(String(format: "VFC de %.1f ms", locale: Locale(identifier: "es_ES"), hrvMs)) }
-        if av.hasRestingHrData { highlights.append(String(format: "FC en reposo de %.1f ppm", locale: Locale(identifier: "es_ES"), restingHrBpm)) }
-        if av.hasRespData { highlights.append(String(format: "FR de %.1f rpm", locale: Locale(identifier: "es_ES"), respRateRpm)) }
-        if let sp = spo2Value { highlights.append(String(format: "SpO2 de %.1f%%", locale: Locale(identifier: "es_ES"), sp)) }
+        if av.hasHrvData { highlights.append(String(format: "VFC de %.1f ms", locale: AppFormatters.esLocale, hrvMs)) }
+        if av.hasRestingHrData { highlights.append(String(format: "FC en reposo de %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm)) }
+        if av.hasRespData { highlights.append(String(format: "FR de %.1f rpm", locale: AppFormatters.esLocale, respRateRpm)) }
+        if let sp = spo2Value { highlights.append(String(format: "SpO2 de %.1f%%", locale: AppFormatters.esLocale, sp)) }
         if av.hasStressData { highlights.append("estrés actual de \(displayStressScore) y media diaria de \(stressAvg ?? stressScore) sobre 100") }
         if av.hasEnergyData { highlights.append("batería de energía al \(energyPercent)%") }
         if let steps = stepsCount { highlights.append("\(steps) pasos") }
@@ -1794,7 +1794,7 @@ extension ImprovingStore {
             AppFormatters.hhmmString(from: Date())
         }
         func fold(_ s: String) -> String {
-            s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
@@ -2024,7 +2024,7 @@ extension ImprovingStore {
                 switch bucket {
                 case "hidratacion": return ("Hidratación añadida", String(format: "+%.0f ml", amount), "drop.fill")
                 case "cafeina": return ("Cafeína añadida", String(format: "+%.0f mg", amount), "cup.and.saucer.fill")
-                case "alcohol": return ("Alcohol registrado", String(format: "+%.1f bebida(s)", locale: Locale(identifier: "es_ES"), amount), "wineglass.fill")
+                case "alcohol": return ("Alcohol registrado", String(format: "+%.1f bebida(s)", locale: AppFormatters.esLocale, amount), "wineglass.fill")
                 default: return ("Nutriente añadido", String(format: "+%.0f mg", amount), "pills.fill")
                 }
             }()
@@ -2669,8 +2669,8 @@ extension ImprovingStore {
                 diastolicBp: dia
             )
             var bits: [String] = []
-            if let w { bits.append(String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), w)) }
-            if let bf { bits.append(String(format: "%.1f%% grasa", locale: Locale(identifier: "es_ES"), bf)) }
+            if let w { bits.append(String(format: "%.1f kg", locale: AppFormatters.esLocale, w)) }
+            if let bf { bits.append(String(format: "%.1f%% grasa", locale: AppFormatters.esLocale, bf)) }
             if let sys, let dia { bits.append("\(sys)/\(dia) mmHg") }
             let action = CoachAppliedAction(
                 id: UUID().uuidString,

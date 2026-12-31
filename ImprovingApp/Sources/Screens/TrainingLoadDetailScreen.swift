@@ -14,7 +14,7 @@ struct TrainingLoadDetailScreen: View {
     @State private var scrubbedPoint: TrainingLoadDayPoint? = nil
     @State private var showInfoSheet: Bool = false
     @State private var selectedResource: FitnessResourceItem? = nil
-    @State private var scrollCollapseSignal: Int = 0
+    @State private var collapseBus = FloatingCoachCollapseBus()
 
     private var spanDays: Int {
         FitnessRangeControlBar.spanDays(for: selectedRange, anchorDate: store.selectedDate)
@@ -288,15 +288,16 @@ struct TrainingLoadDetailScreen: View {
                 .padding(.bottom, 165)
             }
             .background(AiRedesignPalette.canvas.ignoresSafeArea())
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
+            .onVerticalScrollCollapse { collapseBus.collapse() }
 
             if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "tl_\(selectedTab.rawValue)_\(selectedRange)_\(windowPageOffset)",
                     metricTitle: isCardio ? "Carga cardíaca" : "Carga muscular",
                     insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: isCardio ? "🚴" : "🏋️"
+                    collapseBus: collapseBus,
+                    leadingEmoji: isCardio ? "🚴" : "🏋️",
+                    mascotState: store.liveCoreMascotState()
                 )
             }
         }

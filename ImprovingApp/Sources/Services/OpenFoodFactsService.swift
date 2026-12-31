@@ -87,10 +87,10 @@ struct BarcodeProductResult: Equatable, Identifiable {
             summaryParts.append("Nutri-Score \(ns).")
         }
         if sugar >= 1.0 {
-            summaryParts.append(String(format: "Azúcares %.1fg.", locale: Locale(identifier: "es_ES"), sugar))
+            summaryParts.append(String(format: "Azúcares %.1fg.", locale: AppFormatters.esLocale, sugar))
         }
         if fiber >= 1.0 {
-            summaryParts.append(String(format: "Fibra %.1fg.", locale: Locale(identifier: "es_ES"), fiber))
+            summaryParts.append(String(format: "Fibra %.1fg.", locale: AppFormatters.esLocale, fiber))
         }
 
         // Respect official barcode label kcal when present (alcoholic drinks, polyols, sugar-free items have non-4/4/9 energy!)

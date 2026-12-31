@@ -11,7 +11,7 @@ extension ImprovingStore {
 
     static func normalizedNutrientBucketKey(_ raw: String) -> String {
         let low = raw
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if low.contains("carb") { return "carbohidratos" }
         if low.contains("prote") { return "proteina" }
@@ -287,7 +287,7 @@ extension ImprovingStore {
         let mult = max(servingsCount, 0.25)
         let meal = NutritionMealItem(
             id: UUID().uuidString,
-            title: "\(recipe.title) (\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), mult)) rac.)",
+            title: "\(recipe.title) (\(String(format: "%.1f", locale: AppFormatters.esLocale, mult)) rac.)",
             timeLabel: AppFormatters.hhmmString(from: Date()),
             kcal: Int((Double(recipe.kcalPerServing) * mult).rounded()),
             proteinG: Int((Double(recipe.proteinPerServing) * mult).rounded()),

@@ -223,7 +223,7 @@ struct TrainingLoadOptimalBandChart: View {
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = points.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                         if selectedIdx != nearest {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             selectedIdx = nearest
                                             onPointSelected(points[nearest])
                                         }
@@ -456,7 +456,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                 let tx = min(max(val.location.x, 0), w)
                                 if let nearest = curSeries.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                     if selectedIdx != nearest {
-                                        UISelectionFeedbackGenerator().selectionChanged()
+                                        AppHaptics.selection()
                                         selectedIdx = nearest
                                     }
                                 }
@@ -637,7 +637,7 @@ struct Vo2AmberAreaChart: View {
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = validPairs.min(by: { abs(xFor($0.idx) - tx) < abs(xFor($1.idx) - tx) }) {
                                         if selectedIdx != nearest.idx {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             selectedIdx = nearest.idx
                                         }
                                     }
@@ -648,11 +648,11 @@ struct Vo2AmberAreaChart: View {
                     .frame(height: 152)
 
                     VStack(alignment: .trailing) {
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMax))
+                        Text(String(format: "%.1f", locale: AppFormatters.esLocale, yMax))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin + ySpan * 0.50))
+                        Text(String(format: "%.1f", locale: AppFormatters.esLocale, yMin + ySpan * 0.50))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin))
+                        Text(String(format: "%.1f", locale: AppFormatters.esLocale, yMin))
                     }
                     .font(ImprovingFont.caption(10.5))
                     .monospacedDigit()
@@ -830,7 +830,7 @@ struct HrZonesSixBarChart: View {
                             let isSel = selectedZone == idx
 
                             Button {
-                                UISelectionFeedbackGenerator().selectionChanged()
+                                AppHaptics.selection()
                                 selectedZone = idx
                             } label: {
                                 VStack(spacing: 8) {
@@ -987,8 +987,19 @@ struct AnatomicalMuscleMapCanvas: View {
         AiRedesignPalette.isDark ? Color(hex: 0x242830) : Color(hex: 0xDCE1E6)
     }
 
-    private func fillColor(for muscle: MuscleGroupKind) -> Color {
-        guard let snap = snapshots.first(where: { $0.muscle == muscle }) else {
+    private func makeSnapshotMap() -> [MuscleGroupKind: MuscleGroupSnapshot] {
+        var map: [MuscleGroupKind: MuscleGroupSnapshot] = [:]
+        map.reserveCapacity(snapshots.count)
+        for snap in snapshots {
+            if map[snap.muscle] == nil {
+                map[snap.muscle] = snap
+            }
+        }
+        return map
+    }
+
+    private func fillColor(for muscle: MuscleGroupKind, in map: [MuscleGroupKind: MuscleGroupSnapshot]) -> Color {
+        guard let snap = map[muscle] else {
             return silhouetteBase
         }
         if let f = filterState, snap.state != f {
@@ -1003,16 +1014,17 @@ struct AnatomicalMuscleMapCanvas: View {
     }
 
     var body: some View {
+        let snapMap = makeSnapshotMap()
         if showPanelBoxes {
             HStack(spacing: 12) {
-                panelBox(title: "Frontal") { frontSilhouette }
-                panelBox(title: "Posterior") { backSilhouette }
+                panelBox(title: "Frontal") { frontSilhouette(snapMap: snapMap) }
+                panelBox(title: "Posterior") { backSilhouette(snapMap: snapMap) }
             }
             .frame(height: 236)
         } else {
             HStack(spacing: compact ? 8 : 16) {
-                frontSilhouette
-                backSilhouette
+                frontSilhouette(snapMap: snapMap)
+                backSilhouette(snapMap: snapMap)
             }
             .frame(height: compact ? 92 : 240)
         }
@@ -1038,7 +1050,7 @@ struct AnatomicalMuscleMapCanvas: View {
         )
     }
 
-    private var frontSilhouette: some View {
+    private func frontSilhouette(snapMap: [MuscleGroupKind: MuscleGroupSnapshot]) -> some View {
         Canvas { ctx, sz in
             let w = sz.width
             let h = sz.height
@@ -1047,56 +1059,56 @@ struct AnatomicalMuscleMapCanvas: View {
 
             // Head & Neck
             ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.11, y: h * 0.02, width: w * 0.22, height: h * 0.12)), with: .color(base))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.055, y: h * 0.13, width: w * 0.11, height: h * 0.05), cornerRadius: 4), with: .color(fillColor(for: .cuello)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.055, y: h * 0.13, width: w * 0.11, height: h * 0.05), cornerRadius: 4), with: .color(fillColor(for: .cuello, in: snapMap)))
 
             // Torso base silhouette
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.22, y: h * 0.18, width: w * 0.44, height: h * 0.34), cornerRadius: w * 0.10), with: .color(base))
 
             // Shoulders (Deltoids L/R)
-            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.31, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros)))
-            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.18, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.31, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros, in: snapMap)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.18, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros, in: snapMap)))
 
             // Pectorals (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.20, y: h * 0.20, width: w * 0.185, height: h * 0.10), cornerRadius: 8), with: .color(fillColor(for: .pectorales)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.015, y: h * 0.20, width: w * 0.185, height: h * 0.10), cornerRadius: 8), with: .color(fillColor(for: .pectorales)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.20, y: h * 0.20, width: w * 0.185, height: h * 0.10), cornerRadius: 8), with: .color(fillColor(for: .pectorales, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.015, y: h * 0.20, width: w * 0.185, height: h * 0.10), cornerRadius: 8), with: .color(fillColor(for: .pectorales, in: snapMap)))
 
             // Biceps + Forearms (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.33, y: h * 0.28, width: w * 0.09, height: h * 0.12), cornerRadius: 6), with: .color(fillColor(for: .biceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.24, y: h * 0.28, width: w * 0.09, height: h * 0.12), cornerRadius: 6), with: .color(fillColor(for: .biceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.36, y: h * 0.41, width: w * 0.08, height: h * 0.13), cornerRadius: 5), with: .color(fillColor(for: .antebrazo)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.28, y: h * 0.41, width: w * 0.08, height: h * 0.13), cornerRadius: 5), with: .color(fillColor(for: .antebrazo)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.33, y: h * 0.28, width: w * 0.09, height: h * 0.12), cornerRadius: 6), with: .color(fillColor(for: .biceps, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.24, y: h * 0.28, width: w * 0.09, height: h * 0.12), cornerRadius: 6), with: .color(fillColor(for: .biceps, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.36, y: h * 0.41, width: w * 0.08, height: h * 0.13), cornerRadius: 5), with: .color(fillColor(for: .antebrazo, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.28, y: h * 0.41, width: w * 0.08, height: h * 0.13), cornerRadius: 5), with: .color(fillColor(for: .antebrazo, in: snapMap)))
 
             // Abs (3x2 grid) & Obliques
-            let absCol = fillColor(for: .abdominales)
+            let absCol = fillColor(for: .abdominales, in: snapMap)
             for row in 0..<3 {
                 let y = h * (0.31 + CGFloat(row) * 0.056)
                 ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.095, y: y, width: w * 0.085, height: h * 0.046), cornerRadius: 4), with: .color(absCol))
                 ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.010, y: y, width: w * 0.085, height: h * 0.046), cornerRadius: 4), with: .color(absCol))
             }
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.18, y: h * 0.32, width: w * 0.07, height: h * 0.14), cornerRadius: 5), with: .color(fillColor(for: .oblicuos)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.11, y: h * 0.32, width: w * 0.07, height: h * 0.14), cornerRadius: 5), with: .color(fillColor(for: .oblicuos)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.18, y: h * 0.32, width: w * 0.07, height: h * 0.14), cornerRadius: 5), with: .color(fillColor(for: .oblicuos, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.11, y: h * 0.32, width: w * 0.07, height: h * 0.14), cornerRadius: 5), with: .color(fillColor(for: .oblicuos, in: snapMap)))
 
             // Hip flexors / pelvis
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.48, width: w * 0.28, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .flexoresCadera)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.48, width: w * 0.28, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .flexoresCadera, in: snapMap)))
 
             // Quads + Adductors + Abductors (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps, in: snapMap)))
             // Adductors (inner thigh L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.07, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.015, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.07, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.015, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores, in: snapMap)))
             // Abductors (outer hip/thigh L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.25, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.20, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.25, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.20, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores, in: snapMap)))
 
             // Calves / Shins (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.19, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.19, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas, in: snapMap)))
         }
         .frame(maxWidth: .infinity)
     }
 
-    private var backSilhouette: some View {
+    private func backSilhouette(snapMap: [MuscleGroupKind: MuscleGroupSnapshot]) -> some View {
         Canvas { ctx, sz in
             let w = sz.width
             let h = sz.height
@@ -1105,41 +1117,41 @@ struct AnatomicalMuscleMapCanvas: View {
 
             // Head & Neck
             ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.11, y: h * 0.02, width: w * 0.22, height: h * 0.12)), with: .color(base))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.06, y: h * 0.13, width: w * 0.12, height: h * 0.05), cornerRadius: 4), with: .color(fillColor(for: .cuello)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.06, y: h * 0.13, width: w * 0.12, height: h * 0.05), cornerRadius: 4), with: .color(fillColor(for: .cuello, in: snapMap)))
 
             // Torso base
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.22, y: h * 0.18, width: w * 0.44, height: h * 0.34), cornerRadius: w * 0.10), with: .color(base))
 
             // Traps, Upper Back & Rotator Cuff (Manguito Rotador)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.18, width: w * 0.28, height: h * 0.08), cornerRadius: 7), with: .color(fillColor(for: .trapecio)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.16, y: h * 0.25, width: w * 0.32, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .espaldaAlta)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.24, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.17, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.18, width: w * 0.28, height: h * 0.08), cornerRadius: 7), with: .color(fillColor(for: .trapecio, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.16, y: h * 0.25, width: w * 0.32, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .espaldaAlta, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.24, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.17, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador, in: snapMap)))
 
             // Rear Shoulders & Triceps
-            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.31, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros)))
-            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.18, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.33, y: h * 0.28, width: w * 0.09, height: h * 0.13), cornerRadius: 6), with: .color(fillColor(for: .triceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.24, y: h * 0.28, width: w * 0.09, height: h * 0.13), cornerRadius: 6), with: .color(fillColor(for: .triceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.36, y: h * 0.42, width: w * 0.08, height: h * 0.12), cornerRadius: 5), with: .color(fillColor(for: .antebrazo)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.28, y: h * 0.42, width: w * 0.08, height: h * 0.12), cornerRadius: 5), with: .color(fillColor(for: .antebrazo)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.31, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros, in: snapMap)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.18, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.33, y: h * 0.28, width: w * 0.09, height: h * 0.13), cornerRadius: 6), with: .color(fillColor(for: .triceps, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.24, y: h * 0.28, width: w * 0.09, height: h * 0.13), cornerRadius: 6), with: .color(fillColor(for: .triceps, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.36, y: h * 0.42, width: w * 0.08, height: h * 0.12), cornerRadius: 5), with: .color(fillColor(for: .antebrazo, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.28, y: h * 0.42, width: w * 0.08, height: h * 0.12), cornerRadius: 5), with: .color(fillColor(for: .antebrazo, in: snapMap)))
 
             // Lats (Dorsales) + Lower back (Lumbares)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.30, width: w * 0.18, height: h * 0.13), cornerRadius: 8), with: .color(fillColor(for: .dorsales)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.03, y: h * 0.30, width: w * 0.18, height: h * 0.13), cornerRadius: 8), with: .color(fillColor(for: .dorsales)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.10, y: h * 0.41, width: w * 0.20, height: h * 0.08), cornerRadius: 5), with: .color(fillColor(for: .lumbares)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.30, width: w * 0.18, height: h * 0.13), cornerRadius: 8), with: .color(fillColor(for: .dorsales, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.03, y: h * 0.30, width: w * 0.18, height: h * 0.13), cornerRadius: 8), with: .color(fillColor(for: .dorsales, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.10, y: h * 0.41, width: w * 0.20, height: h * 0.08), cornerRadius: 5), with: .color(fillColor(for: .lumbares, in: snapMap)))
 
             // Glutes (L/R)
-            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.20, y: h * 0.49, width: w * 0.19, height: h * 0.11)), with: .color(fillColor(for: .gluteos)))
-            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.01, y: h * 0.49, width: w * 0.19, height: h * 0.11)), with: .color(fillColor(for: .gluteos)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.20, y: h * 0.49, width: w * 0.19, height: h * 0.11)), with: .color(fillColor(for: .gluteos, in: snapMap)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx + w * 0.01, y: h * 0.49, width: w * 0.19, height: h * 0.11)), with: .color(fillColor(for: .gluteos, in: snapMap)))
 
             // Hamstrings (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.20, y: h * 0.60, width: w * 0.15, height: h * 0.17), cornerRadius: 8), with: .color(fillColor(for: .isquiotibiales)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.05, y: h * 0.60, width: w * 0.15, height: h * 0.17), cornerRadius: 8), with: .color(fillColor(for: .isquiotibiales)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.20, y: h * 0.60, width: w * 0.15, height: h * 0.17), cornerRadius: 8), with: .color(fillColor(for: .isquiotibiales, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.05, y: h * 0.60, width: w * 0.15, height: h * 0.17), cornerRadius: 8), with: .color(fillColor(for: .isquiotibiales, in: snapMap)))
 
             // Calves (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.19, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.19, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas, in: snapMap)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas, in: snapMap)))
         }
         .frame(maxWidth: .infinity)
     }

@@ -178,7 +178,7 @@ enum MetricCalendarGridBuilder {
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 2 // Monday
         cal.timeZone = TimeZone.current
-        cal.locale = Locale(identifier: "es_ES")
+        cal.locale = AppFormatters.esLocale
         return cal
     }
 

@@ -313,7 +313,7 @@ enum WhoopPhysiologyEngine {
         if sig95 {
             badge = pVal < 0.01 ? "Muy fiable (p < 0,01)" : "Significativo (p < 0,05)"
         } else if pVal < 0.15 && n1 >= 4 && n2 >= 4 {
-            badge = "Tendencia (p ≈ \(String(format: "%.2f", locale: Locale(identifier: "es_ES"), pVal)))"
+            badge = "Tendencia (p ≈ \(String(format: "%.2f", locale: AppFormatters.esLocale, pVal)))"
         } else {
             badge = "Ruido estadístico"
         }
@@ -772,10 +772,10 @@ enum WhoopPhysiologyEngine {
 
         for item in biomarkers {
             let key = item.name
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let cat = item.category
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
             // 1. 3-tier PhenoAge clinical longevity weighting (word-boundary safe so "alt" != "alto", "got" != "gota")
             let isHdl = hasToken(key, "hdl")

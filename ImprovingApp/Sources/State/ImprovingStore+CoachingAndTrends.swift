@@ -75,8 +75,8 @@ extension ImprovingStore {
             if av.hasRecoveryData { facts.append("Recuperación \(recoveryPercent)% (\(recoveryStatusText))") }
             if av.hasStrainData { facts.append("Esfuerzo \(strainPercent)% (Strain \(String(format: "%.1f", strain21))/21, objetivo \(effortTargetRangeText))") }
             if av.hasSleepData { facts.append("Sueño \(sleepDurationText) con puntuación \(sleepPercent)%") }
-            if av.hasHrvData { facts.append(String(format: "VFC nocturna %.1f ms", locale: Locale(identifier: "es_ES"), hrvMs)) }
-            if av.hasRestingHrData { facts.append(String(format: "FCR durmiendo %.1f ppm", locale: Locale(identifier: "es_ES"), restingHrBpm)) }
+            if av.hasHrvData { facts.append(String(format: "VFC nocturna %.1f ms", locale: AppFormatters.esLocale, hrvMs)) }
+            if av.hasRestingHrData { facts.append(String(format: "FCR durmiendo %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm)) }
             if av.hasEnergyData { facts.append("Batería de energía al \(energyPercent)%") }
             if av.hasStressData {
                 if dayOffset == 0 && !stressSamplesToday.isEmpty {
@@ -90,7 +90,7 @@ extension ImprovingStore {
             if hrvStabHoy.isPossibleParasympatheticSaturation {
                 facts.append("Alerta VFC: posible saturación parasimpática (falso verde) — \(hrvStabHoy.triggers.joined(separator: ", "))")
             } else if hrvStabHoy.isPeakSupercompensationWindow, let cv = hrvStabHoy.lnHrvCvPct7d {
-                facts.append(String(format: "Ventana de Pico real detectada: VFC estable (CV %.1f%%)", locale: Locale(identifier: "es_ES"), cv))
+                facts.append(String(format: "Ventana de Pico real detectada: VFC estable (CV %.1f%%)", locale: AppFormatters.esLocale, cv))
             }
             let mpHoy = mentalPhysicalStress(for: selectedDateIso)
             if mpHoy.hasData && mpHoy.activeStressMinutes >= 15 {
@@ -150,22 +150,22 @@ extension ImprovingStore {
                 let recentHrv = trailingCalendarSummaries(days: 30).compactMap { $0.summary?.hrvMs }
                 let avg30 = recentHrv.isEmpty ? nil : (recentHrv.reduce(0, +) / Double(recentHrv.count))
                 if let a = avg30 {
-                    facts.append(String(format: "VFC nocturna %.1f ms frente a tu media de 30 días de %.1f ms", locale: Locale(identifier: "es_ES"), hrvMs, a))
+                    facts.append(String(format: "VFC nocturna %.1f ms frente a tu media de 30 días de %.1f ms", locale: AppFormatters.esLocale, hrvMs, a))
                 } else {
-                    facts.append(String(format: "VFC nocturna %.1f ms", locale: Locale(identifier: "es_ES"), hrvMs))
+                    facts.append(String(format: "VFC nocturna %.1f ms", locale: AppFormatters.esLocale, hrvMs))
                 }
             }
             if av.hasRestingHrData {
                 let recentRhr = trailingCalendarSummaries(days: 30).compactMap { $0.summary?.restingHrBpm }
                 let avg30 = recentRhr.isEmpty ? nil : (recentRhr.reduce(0, +) / Double(recentRhr.count))
                 if let a = avg30 {
-                    facts.append(String(format: "FC en reposo durmiendo %.1f ppm frente a tu media de 30 días de %.1f ppm", locale: Locale(identifier: "es_ES"), restingHrBpm, a))
+                    facts.append(String(format: "FC en reposo durmiendo %.1f ppm frente a tu media de 30 días de %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm, a))
                 } else {
-                    facts.append(String(format: "FC en reposo durmiendo %.1f ppm", locale: Locale(identifier: "es_ES"), restingHrBpm))
+                    facts.append(String(format: "FC en reposo durmiendo %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm))
                 }
             }
-            if av.hasRespData { facts.append(String(format: "Frecuencia respiratoria %.1f rpm", locale: Locale(identifier: "es_ES"), respRateRpm)) }
-            if let sp = spo2Value { facts.append(String(format: "SpO2 nocturna %.1f%%", locale: Locale(identifier: "es_ES"), sp)) }
+            if av.hasRespData { facts.append(String(format: "Frecuencia respiratoria %.1f rpm", locale: AppFormatters.esLocale, respRateRpm)) }
+            if let sp = spo2Value { facts.append(String(format: "SpO2 nocturna %.1f%%", locale: AppFormatters.esLocale, sp)) }
             if let td = resolvedWristTempDeltaC(for: d) {
                 facts.append("Desviación térmica de la muñeca \(ImprovingStore.formatTempDelta(td)) respecto a tu línea base nocturna")
             }
@@ -175,7 +175,7 @@ extension ImprovingStore {
             }
             let hrvStabRec = hrvStabilityAndPeak(for: selectedDateIso)
             if hrvStabRec.hasEnoughDataForCv, let cv = hrvStabRec.lnHrvCvPct7d, let band = hrvStabRec.stabilityBand {
-                facts.append(String(format: "Estabilidad VFC 7 días: CV %.1f%% (%@) — estado: %@", locale: Locale(identifier: "es_ES"), cv, band.title, hrvStabRec.readinessState.title))
+                facts.append(String(format: "Estabilidad VFC 7 días: CV %.1f%% (%@) — estado: %@", locale: AppFormatters.esLocale, cv, band.title, hrvStabRec.readinessState.title))
                 if hrvStabRec.isPossibleParasympatheticSaturation {
                     facts.append("Aviso de posible falso verde (saturación parasimpática): \(hrvStabRec.triggers.joined(separator: "; "))")
                 } else if hrvStabRec.isPeakSupercompensationWindow {
@@ -193,10 +193,10 @@ extension ImprovingStore {
             if let deep = d?.deepMinutes, deep > 0 { facts.append("Sueño profundo \(deep) min") }
             if let rem = d?.remMinutes, rem > 0 { facts.append("Sueño REM \(rem) min") }
             if let lat = sess?.latencyMinutes { facts.append("Latencia para dormirse \(lat) min") }
-            if let dip = sess?.hrDipPct { facts.append(String(format: "Disminución nocturna de FC %.1f%%", locale: Locale(identifier: "es_ES"), dip)) }
+            if let dip = sess?.hrDipPct { facts.append(String(format: "Disminución nocturna de FC %.1f%%", locale: AppFormatters.esLocale, dip)) }
             if let debt = d?.sleepDebtMinutes, debt > 0 { facts.append("Deuda de sueño acumulada \(debt) min") }
             if let noc = nocturnalHrMorphology(for: selectedDateIso) {
-                let dipStr = noc.dipPct.map { String(format: "Dip %.1f%% (%@)", locale: Locale(identifier: "es_ES"), $0, noc.dipClass?.shortBadge ?? "") } ?? ""
+                let dipStr = noc.dipPct.map { String(format: "Dip %.1f%% (%@)", locale: AppFormatters.esLocale, $0, noc.dipClass?.shortBadge ?? "") } ?? ""
                 facts.append("Curva nocturna de FC: patrón \(noc.pattern.title), nadir \(Int(noc.nadirHrBpm.rounded())) ppm a las \(noc.nadirTimeLabel) (\(noc.minutesToNadirFormatted))\(dipStr.isEmpty ? "" : ", \(dipStr)")")
                 facts.append("Sueño verdaderamente restaurador: \(noc.restorativeFormatted) (\(noc.restorativePct)% del tiempo dormido) con \(noc.silentArousalsCount) micro-despertares autonómicos ocultos")
             }
@@ -269,7 +269,7 @@ extension ImprovingStore {
                 let avg7 = Int((Double(strain7.reduce(0, +)) / Double(strain7.count)).rounded())
                 facts.append("Esfuerzo medio 7 días: \(avg7)%; fuerza 7 días: \(strMin7) min")
             }
-            if let vo2 = latestVo2Max { facts.append(String(format: "VO2 máx. %.1f mL/kg·min", locale: Locale(identifier: "es_ES"), vo2)) }
+            if let vo2 = latestVo2Max { facts.append(String(format: "VO2 máx. %.1f mL/kg·min", locale: AppFormatters.esLocale, vo2)) }
             if let hrr = latestHrRecoveryBpm { facts.append("Recuperación de FC 1 min: \(Int(hrr.rounded())) ppm") }
             if av.hasRecoveryData { facts.append("Recuperación actual para entrenar: \(recoveryPercent)%") }
             if !workoutsToday.isEmpty {
@@ -302,7 +302,7 @@ extension ImprovingStore {
             if av.hasRecoveryData || av.hasHrvData {
                 var bio: [String] = []
                 if av.hasRecoveryData { bio.append("Recuperación \(recoveryPercent)%") }
-                if av.hasHrvData { bio.append(String(format: "VFC %.1f ms", locale: Locale(identifier: "es_ES"), hrvMs)) }
+                if av.hasHrvData { bio.append(String(format: "VFC %.1f ms", locale: AppFormatters.esLocale, hrvMs)) }
                 if av.hasSleepData { bio.append("Sueño \(sleepPercent)%") }
                 facts.append("Biometría actual: \(bio.joined(separator: ", "))")
             }
@@ -727,7 +727,7 @@ extension ImprovingStore {
             buildTrendItem(
                 id: "r_hrv", title: "VFC en reposo",
                 currentValue: currentDaySummary?.hrvMs,
-                valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "ms",
+                valueFormatter: { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }, unitText: "ms",
                 series: window.map { $0.summary?.hrvMs },
                 bandLow: hrvBand.low, bandHigh: hrvBand.high, lineColorHex: 0x3BD671,
                 detailNote: "Variabilidad de la frecuencia cardíaca consolidada durante el sueño."
@@ -735,7 +735,7 @@ extension ImprovingStore {
             buildTrendItem(
                 id: "r_rhr", title: "FC en reposo",
                 currentValue: currentDaySummary?.restingHrBpm,
-                valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "ppm",
+                valueFormatter: { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }, unitText: "ppm",
                 series: window.map { $0.summary?.restingHrBpm },
                 bandLow: rhrBand.low, bandHigh: rhrBand.high, lineColorHex: 0x3BD671,
                 detailNote: "Frecuencia cardíaca media sostenida durante el descanso nocturno.",
@@ -744,7 +744,7 @@ extension ImprovingStore {
             buildTrendItem(
                 id: "r_resp", title: "Frecuencia respiratoria",
                 currentValue: currentDaySummary?.respRateRpm,
-                valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "rpm",
+                valueFormatter: { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }, unitText: "rpm",
                 series: window.map { $0.summary?.respRateRpm },
                 bandLow: respBand.low, bandHigh: respBand.high, lineColorHex: 0x3BD671,
                 detailNote: "Respiraciones por minuto registradas durante el sueño.",
@@ -753,7 +753,7 @@ extension ImprovingStore {
             buildTrendItem(
                 id: "r_spo2", title: "Saturación de oxígeno",
                 currentValue: currentDaySummary?.spo2Percent,
-                valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "%",
+                valueFormatter: { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }, unitText: "%",
                 series: window.map { $0.summary?.spo2Percent },
                 bandLow: spo2Band.low, bandHigh: spo2Band.high, lineColorHex: 0x3BD671,
                 detailNote: "Porcentaje de saturación capilar periférica de oxígeno.",
@@ -1018,6 +1018,12 @@ extension ImprovingStore {
         spanDays: Int,
         windowPageOffset: Int
     ) -> MetricWindowSeries {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        let cacheKey = "\(kind.rawValue)#\(spanDays)#\(windowPageOffset)"
+        if let hit = cachedMetricWindowSeries[cacheKey] {
+            return hit
+        }
+
         let cal = Calendar.current
         let anchorToday = cal.startOfDay(for: selectedDate)
         let endDate = cal.date(byAdding: .day, value: -(windowPageOffset * spanDays), to: anchorToday) ?? anchorToday
@@ -1064,11 +1070,11 @@ extension ImprovingStore {
         }
 
         let rangeLabel = "\(rangeFmt.string(from: startDate).replacingOccurrences(of: ".", with: "")) – \(rangeFmt.string(from: endDate).replacingOccurrences(of: ".", with: ""))"
-        let earliestIso = activeHistory.keys.min() ?? "2020-01-01"
+        let earliestIso = latestBiometricsIndex.earliestDateIso ?? "2020-01-01"
         let earliestDt = isoFormatter.date(from: earliestIso) ?? earliestAvailableDate
         let canBack = startDate > earliestDt
 
-        return MetricWindowSeries(
+        let series = MetricWindowSeries(
             dates: labels,
             values: values,
             realPoints: realPts,
@@ -1077,6 +1083,11 @@ extension ImprovingStore {
             canStepBackward: canBack,
             priorValues: priorVals
         )
+        if cachedMetricWindowSeries.count >= 36 {
+            cachedMetricWindowSeries.removeAll(keepingCapacity: true)
+        }
+        cachedMetricWindowSeries[cacheKey] = series
+        return series
     }
 
     func customWindowSeries(
@@ -1116,7 +1127,7 @@ extension ImprovingStore {
             if let v { realPts.append(v) }
         }
         let rangeLabel = "\(rangeFmt.string(from: startDate).replacingOccurrences(of: ".", with: "")) – \(rangeFmt.string(from: endDate).replacingOccurrences(of: ".", with: ""))"
-        let earliestIso = activeHistory.keys.min() ?? "2020-01-01"
+        let earliestIso = latestBiometricsIndex.earliestDateIso ?? "2020-01-01"
         let earliestDt = isoFormatter.date(from: earliestIso) ?? earliestAvailableDate
         return MetricWindowSeries(
             dates: labels,

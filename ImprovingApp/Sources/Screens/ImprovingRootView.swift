@@ -224,7 +224,10 @@ struct ImprovingRootView: View {
                 .zIndex(40)
 
             if showLaunchSplash {
-                LaunchMotionGraphicOverlay(isOnboardingNext: !store.userProfile.onboardingCompleted) {
+                LaunchMotionGraphicOverlay(
+                    isOnboardingNext: !store.userProfile.onboardingCompleted,
+                    mascotState: store.liveCoreMascotState()
+                ) {
                     withAnimation(.easeOut(duration: 0.35)) {
                         showLaunchSplash = false
                     }
@@ -234,9 +237,9 @@ struct ImprovingRootView: View {
         }
         .preferredColorScheme(themeSettings.isDarkMode ? .dark : .light)
         .task {
-            // Silently warm heavy pure-data caches in yielded slices while launch splash runs
-            // so the very first tap on Hoy, Diario, Fitness, or Biología renders instantaneously at 120 FPS!
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            // Wait until the 1.92s 120 Hz CORE launch motion graphic completes before warming
+            // heavy tab caches on MainActor so cold launch animations stay locked at 120 FPS!
+            try? await Task.sleep(nanoseconds: 2_050_000_000)
             guard !Task.isCancelled else { return }
             await store.prewarmTabDataCachesStaggered()
         }
@@ -641,6 +644,7 @@ private struct FloatingPillBottomBarHost: View {
                     isCollapsed: chrome.isCollapsed,
                     isExpanded: chrome.tabSwitcherExpanded,
                     isAIEnabled: store.isAIEnabled,
+                    aiMascotState: store.liveCoreMascotState(),
                     onSelectTab: { tab in
                         router.selectTab(tab, chrome: chrome, store: store)
                     },
@@ -681,6 +685,7 @@ private struct QuickActionsOverlayHost: View {
             QuickActionsOverlaySheet(
                 hydrationTodayMl: Int(store.totalHydrationTodayMl.rounded()),
                 isAIEnabled: store.isAIEnabled,
+                aiMascotState: store.liveCoreMascotState(),
                 onDismiss: { chrome.quickMenuOpen = false },
                 onCaptureFoodAI: {
                     store.pendingNutritionLaunchMode = .camera
@@ -958,189 +963,14 @@ private struct RootOverlayDestinationView: View {
     }
 }
 
-// MARK: - Choreographed App Icon Motion Graphic Intro (1:1 Android Motion Fidelity)
+// MARK: - Choreographed Pure-Black CORE Wink + Sparkle Star Launch Motion Graphic
 
 private struct LaunchMotionGraphicOverlay: View {
     let isOnboardingNext: Bool
+    var mascotState: CoreMascotState = .defaultState
     let onFinished: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dotScale: CGFloat = 0.0
-    @State private var rippleProgress: CGFloat = 0.0
-    @State private var trackProgress: CGFloat = 0.0
-    @State private var arcSweep: CGFloat = 0.0
-    @State private var tileElevation: CGFloat = 0.0
-    @State private var sheenProgress: CGFloat = -0.6
-    @State private var wordmarkProgress: CGFloat = 0.0
-    @State private var exitAlpha: Double = 1.0
-    @State private var finished: Bool = false
-
-    private func triggerFinish() {
-        guard !finished else { return }
-        finished = true
-        onFinished()
-    }
-
     var body: some View {
-        let isDark = BevelColors.isDarkMode
-        ZStack {
-            RadialGradient(
-                colors: isDark
-                    ? [Color(hex: 0x162420), Color(hex: 0x11151B), BevelColors.canvas]
-                    : [Color.white, Color(hex: 0xF3F8F5), BevelColors.canvas],
-                center: .center,
-                startRadius: 10,
-                endRadius: 520
-            )
-            .ignoresSafeArea()
-
-            // Ambient emerald halo + dual concentric biometric sonar ripples
-            Canvas { ctx, sz in
-                let center = CGPoint(x: sz.width / 2, y: sz.height / 2)
-                let maxR = min(sz.width, sz.height) / 2
-
-                let glowAlpha = min(max(0.16 * Double(tileElevation), 0), 0.16)
-                if glowAlpha > 0.005 {
-                    let grad = Gradient(colors: [BevelColors.greenPrimary.opacity(glowAlpha), .clear])
-                    ctx.fill(
-                        Path(ellipseIn: CGRect(x: center.x - maxR * 0.95, y: center.y - maxR * 0.95, width: maxR * 1.9, height: maxR * 1.9)),
-                        with: .radialGradient(grad, center: center, startRadius: 0, endRadius: maxR * 0.95)
-                    )
-                }
-
-                let r1 = rippleProgress
-                if r1 > 0.01 && r1 < 0.99 {
-                    let rad = maxR * (0.16 + 0.80 * r1)
-                    var p = Path()
-                    p.addEllipse(in: CGRect(x: center.x - rad, y: center.y - rad, width: rad * 2, height: rad * 2))
-                    ctx.stroke(p, with: .color(BevelColors.greenPrimary.opacity(Double(1 - r1) * 0.34)), lineWidth: max(3.5 * (1 - r1 * 0.55), 1))
-                }
-
-                let r2 = min(max((rippleProgress - 0.18) / 0.82, 0), 1)
-                if r2 > 0.01 && r2 < 0.99 {
-                    let rad = maxR * (0.14 + 0.72 * r2)
-                    var p = Path()
-                    p.addEllipse(in: CGRect(x: center.x - rad, y: center.y - rad, width: rad * 2, height: rad * 2))
-                    ctx.stroke(p, with: .color(Color(hex: 0x38D9B5).opacity(Double(1 - r2) * 0.24)), lineWidth: max(2.4 * (1 - r2 * 0.5), 1))
-                }
-            }
-            .ignoresSafeArea()
-
-            VStack(spacing: 26) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(hex: 0x161E24), Color(hex: 0x0F151A)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 132, height: 132)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
-                        )
-                        .shadow(color: BevelColors.greenPrimary.opacity(0.28 * Double(tileElevation)), radius: 26, y: 12)
-                        .scaleEffect(0.84 + 0.16 * tileElevation)
-                        .opacity(Double(tileElevation))
-
-                    Canvas { ctx, sz in
-                        let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
-                        let r: CGFloat = 38
-
-                        if trackProgress > 0.01 {
-                            var track = Path()
-                            track.addArc(center: c, radius: r, startAngle: .degrees(-90), endAngle: .degrees(-90 + 360 * Double(trackProgress)), clockwise: false)
-                            ctx.stroke(track, with: .color(Color.white.opacity(0.11)), style: StrokeStyle(lineWidth: 10.5, lineCap: .round))
-                        }
-
-                        if arcSweep > 0.01 {
-                            var arc = Path()
-                            arc.addArc(center: c, radius: r, startAngle: .degrees(-90), endAngle: .degrees(-90 + 275 * Double(arcSweep)), clockwise: false)
-                            ctx.stroke(
-                                arc,
-                                with: .linearGradient(
-                                    Gradient(colors: [Color(hex: 0x4ADE80), Color(hex: 0x10B981), Color(hex: 0x38D9B5)]),
-                                    startPoint: CGPoint(x: 0, y: 0),
-                                    endPoint: CGPoint(x: sz.width, y: sz.height)
-                                ),
-                                style: StrokeStyle(lineWidth: 10.5, lineCap: .round)
-                            )
-                        }
-                    }
-                    .frame(width: 132, height: 132)
-
-                    Circle()
-                        .fill(BevelColors.greenPrimary)
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(dotScale)
-                        .shadow(color: BevelColors.greenPrimary.opacity(0.7), radius: 8)
-
-                    LinearGradient(
-                        colors: [.clear, Color.white.opacity(0.22), .clear],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .frame(width: 60, height: 180)
-                    .rotationEffect(.degrees(24))
-                    .offset(x: sheenProgress * 160)
-                    .mask(RoundedRectangle(cornerRadius: 34, style: .continuous).frame(width: 132, height: 132))
-                }
-
-                VStack(spacing: 6) {
-                    Text("Improving")
-                        .font(ImprovingFont.displayLarge(30))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .tracking(0.6)
-                    Text("BIOMETRÍA REAL · RENDIMIENTO INTELIGENTE")
-                        .font(ImprovingFont.microLabel(10))
-                        .foregroundColor(BevelColors.greenPrimary.opacity(0.9))
-                }
-                .opacity(Double(wordmarkProgress))
-                .offset(y: (1 - wordmarkProgress) * 10)
-            }
-        }
-        .opacity(exitAlpha)
-        .onAppear {
-            if reduceMotion {
-                dotScale = 1; trackProgress = 1; arcSweep = 1; tileElevation = 1; wordmarkProgress = 1
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    withAnimation(.easeOut(duration: 0.25)) { exitAlpha = 0 }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { triggerFinish() }
-                }
-                return
-            }
-
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.68)) {
-                dotScale = 1.0
-                tileElevation = 1.0
-            }
-            withAnimation(.easeOut(duration: 1.05)) {
-                rippleProgress = 1.0
-            }
-            withAnimation(.easeOut(duration: 0.42).delay(0.14)) {
-                trackProgress = 1.0
-            }
-            withAnimation(.spring(response: 0.62, dampingFraction: 0.80).delay(0.24)) {
-                arcSweep = 1.0
-            }
-            withAnimation(.easeInOut(duration: 0.68).delay(0.55)) {
-                sheenProgress = 1.15
-            }
-            withAnimation(.easeOut(duration: 0.42).delay(0.40)) {
-                wordmarkProgress = 1.0
-            }
-
-            let hold: Double = isOnboardingNext ? 1.10 : 1.18
-            DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
-                withAnimation(.easeOut(duration: 0.32)) {
-                    exitAlpha = 0.0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
-                    triggerFinish()
-                }
-            }
-        }
+        CoreLaunchMotionGraphicView(state: mascotState, onFinished: onFinished)
     }
 }

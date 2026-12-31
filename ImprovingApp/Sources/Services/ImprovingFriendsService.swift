@@ -376,7 +376,7 @@ enum SocialRankingMetric: String, CaseIterable, Identifiable, Sendable {
         case .steps:
             let n = Int(v.rounded())
             if n >= 10_000 {
-                return String(format: "%.1fk", locale: Locale(identifier: "es_ES"), Double(n) / 1000.0)
+                return String(format: "%.1fk", locale: AppFormatters.esLocale, Double(n) / 1000.0)
             }
             return NumberFormatter.localizedString(from: NSNumber(value: n), number: .decimal)
         }

@@ -371,16 +371,16 @@ enum JournalCatalog {
 
     static func fuzzyMatch(query: String) -> JournalCatalogItem? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         guard !q.isEmpty else { return nil }
         if let exactId = byId[q] { return exactId }
         if let exactTitle = allItems.first(where: {
-            $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES")) == q
+            $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale) == q
         }) {
             return exactTitle
         }
         return allItems.first(where: {
-            let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             return t.contains(q) || q.contains(t)
         })
     }

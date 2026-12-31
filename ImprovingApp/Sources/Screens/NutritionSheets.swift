@@ -158,7 +158,7 @@ struct MisAlimentosSheet: View {
                                     Spacer()
 
                                     Button {
-                                        UISelectionFeedbackGenerator().selectionChanged()
+                                        AppHaptics.selection()
                                         store.logLibraryFoodToday(item)
                                         onClose()
                                     } label: {
@@ -698,7 +698,7 @@ struct FactorBreakdownSheet: View {
                                         .foregroundColor(factor.isPositive ? NutritionPalette.positiveMint : NutritionPalette.negativeOrange)
                                 }
                                 Spacer()
-                                Text(String(format: "%+.1f", locale: Locale(identifier: "es_ES"), dailyValue))
+                                Text(String(format: "%+.1f", locale: AppFormatters.esLocale, dailyValue))
                                     .font(ImprovingFont.metricHero(22))
                                     .monospacedDigit()
                                     .foregroundColor(abs(dailyValue) < 0.05 ? BevelColors.textMuted : (factor.isPositive ? NutritionPalette.positiveMint : NutritionPalette.negativeOrange))
@@ -734,7 +734,7 @@ struct FactorBreakdownSheet: View {
                                         Text("\(m.timeLabel) · \(m.kcal) kcal").font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textMuted)
                                     }
                                     Spacer()
-                                    Text(String(format: "%+.1f", locale: Locale(identifier: "es_ES"), v))
+                                    Text(String(format: "%+.1f", locale: AppFormatters.esLocale, v))
                                         .font(ImprovingFont.cardTitle(15))
                                         .monospacedDigit()
                                         .foregroundColor(factor.isPositive ? NutritionPalette.positiveMint : NutritionPalette.negativeOrange)
@@ -2050,7 +2050,7 @@ struct MealComposerSheet: View {
 
     private func adjustIngredientGrams(id: String, delta: Double) {
         guard let idx = ingredientsDraft.firstIndex(where: { $0.id == id }) else { return }
-        UISelectionFeedbackGenerator().selectionChanged()
+        AppHaptics.selection()
         ingredientsDraft[idx].grams = max(5, min(2000, ingredientsDraft[idx].grams + delta))
         baselineIngredients = ingredientsDraft
         activePortionScale = 1.0
@@ -2058,7 +2058,7 @@ struct MealComposerSheet: View {
     }
 
     private func removeIngredient(id: String) {
-        UISelectionFeedbackGenerator().selectionChanged()
+        AppHaptics.selection()
         ingredientsDraft.removeAll { $0.id == id }
         baselineIngredients = ingredientsDraft
         activePortionScale = 1.0
@@ -2086,7 +2086,7 @@ struct MealComposerSheet: View {
 
     private func applyPortionMultiplier(_ mult: Double) {
         guard !baselineIngredients.isEmpty else { return }
-        UISelectionFeedbackGenerator().selectionChanged()
+        AppHaptics.selection()
         activePortionScale = mult
         ingredientsDraft = baselineIngredients.map { item in
             var copy = item
@@ -2130,7 +2130,7 @@ struct MealComposerSheet: View {
         }
         let lowLabel = SpanishNutritionDatabase.normalize(option.label)
         if lowLabel == "sin aceite" || lowLabel == "ninguno" || lowLabel == "sin salsa" {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             return
         }
         runRefinement(instruction: "\(prompt.question) -> \(option.instruction)")
@@ -2692,7 +2692,7 @@ struct BarcodeScannerSheet: View {
                                     HStack(spacing: 8) {
                                         ForEach([30.0, 50.0, 100.0, 150.0, 200.0], id: \.self) { preset in
                                             Button("\(Int(preset))g") {
-                                                UISelectionFeedbackGenerator().selectionChanged()
+                                                AppHaptics.selection()
                                                 gramsAmount = preset
                                             }
                                             .font(ImprovingFont.caption(12))
@@ -2730,7 +2730,7 @@ struct BarcodeScannerSheet: View {
                                 }
 
                                 Button {
-                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    AppHaptics.selection()
                                     foundProduct = nil
                                     manualCode = ""
                                     errorText = nil

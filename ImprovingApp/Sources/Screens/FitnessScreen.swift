@@ -12,9 +12,6 @@ struct FitnessScreen: View {
     @State private var showRoutinesLibrarySheet: Bool = false
     @State private var showPinEditorSheet: Bool = false
     @State private var activeRoutineToRun: WorkoutRoutineTemplate? = nil
-    @State private var showCardioZoneCoachSheet: Bool = false
-    @State private var showVagalResonanceSheet: Bool = false
-    @State private var showOrthostaticTestSheet: Bool = false
     @State private var calendarDayToken: Int = 0
 
     private func formatHMS(_ totalMinutes: Int) -> String {
@@ -170,27 +167,7 @@ struct FitnessScreen: View {
                         store.openLiveWorkout()
                     }
 
-                    // 2. 4-Card Glossy Quick Action Row (Fuerza · Cardio · Rutinas · Manual)
-                    quickActionsRow()
-
-                    // 3. 3-Card Glossy BioLab Bar (Zonas FC · Vagal · SNC)
-                    FitnessWhoopBioLabBar(
-                        bio: store.liveBiofeedback,
-                        onOpenCardioCoach: {
-                            AppHaptics.lightImpact()
-                            showCardioZoneCoachSheet = true
-                        },
-                        onOpenVagal: {
-                            AppHaptics.lightImpact()
-                            showVagalResonanceSheet = true
-                        },
-                        onOpenOrthostatic: {
-                            AppHaptics.lightImpact()
-                            showOrthostaticTestSheet = true
-                        }
-                    )
-
-                    // 4. Inline Live AI Fitness Performance / Coaching Card
+                    // 2. Inline Live AI Fitness Performance / Coaching Card
                     DetailInlineAiCoachingCard(
                         section: .fitness,
                         store: store,
@@ -270,81 +247,6 @@ struct FitnessScreen: View {
         .sheet(isPresented: $showPinEditorSheet) {
             RoutinePinsEditorSheet(store: store) { showPinEditorSheet = false }
         }
-        .sheet(isPresented: $showCardioZoneCoachSheet) {
-            CardioZoneHapticCoachSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
-        }
-        .sheet(isPresented: $showVagalResonanceSheet) {
-            VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
-        }
-        .sheet(isPresented: $showOrthostaticTestSheet) {
-            OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
-        }
-    }
-
-    @ViewBuilder
-    private func quickActionsRow() -> some View {
-        HStack(spacing: 8) {
-            quickActionTile(
-                icon: "dumbbell.fill",
-                title: "Fuerza",
-                tint: DetailSemanticColors.recoveryGreen
-            ) {
-                AppHaptics.lightImpact()
-                store.openLiveWorkout()
-            }
-
-            quickActionTile(
-                icon: "figure.run",
-                title: "Cardio",
-                tint: DetailSemanticColors.sleepBlue
-            ) {
-                AppHaptics.lightImpact()
-                store.openHelioLiveWorkout()
-            }
-
-            quickActionTile(
-                icon: "list.bullet.rectangle",
-                title: "Rutinas",
-                tint: AiRedesignPalette.textPrimary
-            ) {
-                AppHaptics.selection()
-                showRoutinesLibrarySheet = true
-            }
-
-            quickActionTile(
-                icon: "plus.circle",
-                title: "Manual",
-                tint: DetailSemanticColors.strainWarm
-            ) {
-                AppHaptics.selection()
-                showWorkoutLoggerSheet = true
-            }
-        }
-    }
-
-    private func quickActionTile(
-        icon: String,
-        title: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            AiSurfaceCard(cornerRadius: 16) {
-                VStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(tint)
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundColor(AiRedesignPalette.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 5. Dedicated `Actividad · <fecha>` Glossy Card
@@ -834,7 +736,7 @@ struct FitnessScreen: View {
                     let vo2Color = vo2Eval?.activeColor ?? DetailSemanticColors.recoveryGreen
                     fitnessMiniChartTile(
                         title: "VO2 máx.",
-                        value: vo2Record.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0.value) } ?? "--",
+                        value: vo2Record.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0.value) } ?? "--",
                         subtitle: vo2Eval?.categoryTitle ?? "Sin datos",
                         subtitleColor: vo2Eval != nil ? vo2Color : AiRedesignPalette.textMuted
                     ) {
@@ -1174,7 +1076,7 @@ struct FitnessActivityHistoryRow: View {
         let st = sportStyle
         let summaryParts: [String] = [
             "\(workout.strainPct)% esfuerzo",
-            workout.distanceKm.flatMap { $0 > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), $0) : nil },
+            workout.distanceKm.flatMap { $0 > 0 ? String(format: "%.2f km", locale: AppFormatters.esLocale, $0) : nil },
             workout.kcal > 0 ? "\(workout.kcal) kcal" : nil
         ].compactMap { $0 }
 

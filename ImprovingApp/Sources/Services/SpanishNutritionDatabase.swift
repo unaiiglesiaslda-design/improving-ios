@@ -339,7 +339,7 @@ enum SpanishNutritionDatabase {
     // MARK: - 3. Fuzzy Spanish Food Matcher
 
     static func normalize(_ raw: String) -> String {
-        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .replacingOccurrences(of: "[^a-z0-9%\\.,/\\s]", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

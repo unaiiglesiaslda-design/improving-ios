@@ -458,8 +458,8 @@ extension GeminiCoachService {
 
         var realParts: [String] = []
         if let rec = recoveryPct { realParts.append("recuperación del \(rec)%") }
-        if let hrv = hrvMs { realParts.append(String(format: "VFC de %.1f ms", locale: Locale(identifier: "es_ES"), hrv)) }
-        if let rhr = restingHrBpm { realParts.append(String(format: "FCR de %.1f ppm", locale: Locale(identifier: "es_ES"), rhr)) }
+        if let hrv = hrvMs { realParts.append(String(format: "VFC de %.1f ms", locale: AppFormatters.esLocale, hrv)) }
+        if let rhr = restingHrBpm { realParts.append(String(format: "FCR de %.1f ppm", locale: AppFormatters.esLocale, rhr)) }
         if let slp = sleepDurationText, !slp.hasPrefix("--") { realParts.append("sueño de \(slp)") }
         if let en = energyPct { realParts.append("batería al \(en)%") }
         if let st = stressScore { realParts.append("estrés en \(st) sobre 100") }
@@ -482,7 +482,7 @@ extension GeminiCoachService {
             case 0, 5:
                 return "En esta franja nocturna reduce pantallas brillantes y desacelera el pulso para consolidar sueño profundo y VFC mañana."
             case 1, 2:
-                return "Aprovecha esta ventana matinal para hidratarte hacia los \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.hydrationGoalLiters)) L y concentrar tu estímulo principal del día."
+                return "Aprovecha esta ventana matinal para hidratarte hacia los \(String(format: "%.1f", locale: AppFormatters.esLocale, norms.hydrationGoalLiters)) L y concentrar tu estímulo principal del día."
             case 3:
                 return "A mitad de jornada prioriza proteína limpia y un paseo breve post-comida para sostener tu batería sin picos de estrés."
             default:

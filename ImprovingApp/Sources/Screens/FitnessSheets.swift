@@ -238,7 +238,7 @@ struct StrengthSessionLoggerSheet: View {
                                     onMinus: { newReps = max(1, newReps - 1) },
                                     onPlus: { newReps = min(50, newReps + 1) }
                                 )
-                                Text("\(newReps) reps · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), newWeight)) kg")
+                                Text("\(newReps) reps · \(String(format: "%.1f", locale: AppFormatters.esLocale, newWeight)) kg")
                                     .font(.system(size: 14, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
@@ -246,7 +246,7 @@ struct StrengthSessionLoggerSheet: View {
                                     .minimumScaleFactor(0.85)
                                 Spacer(minLength: 4)
                                 let live1RM = newReps <= 1 ? newWeight : newWeight * (1.0 + Double(min(newReps, 20)) / 30.0)
-                                Text("1RM est. \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), live1RM)) kg")
+                                Text("1RM est. \(String(format: "%.1f", locale: AppFormatters.esLocale, live1RM)) kg")
                                     .font(ImprovingFont.caption(11.5))
                                     .monospacedDigit()
                                     .foregroundColor(live1RM > perfSnap.bestOneRepMaxKg && perfSnap.bestOneRepMaxKg > 0 ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
@@ -434,7 +434,7 @@ struct StrengthSessionLoggerSheet: View {
                 }
                 Spacer()
                 if snap.bestOneRepMaxKg > 0 {
-                    Text("PR 1RM: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.bestOneRepMaxKg)) kg")
+                    Text("PR 1RM: \(String(format: "%.1f", locale: AppFormatters.esLocale, snap.bestOneRepMaxKg)) kg")
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
                         .monospacedDigit()
@@ -443,7 +443,7 @@ struct StrengthSessionLoggerSheet: View {
             }
 
             if let lw = snap.lastWeightKg, let lr = snap.lastReps, let lIso = snap.lastDateIso {
-                Text("Última sesión (\(lIso)): \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), lw)) kg × \(lr) reps")
+                Text("Última sesión (\(lIso)): \(String(format: "%.1f", locale: AppFormatters.esLocale, lw)) kg × \(lr) reps")
                     .font(ImprovingFont.caption(11.5))
                     .foregroundColor(AiRedesignPalette.textSecondary)
             }
@@ -459,7 +459,7 @@ struct StrengthSessionLoggerSheet: View {
                     newReps = snap.suggestedReps
                     AppHaptics.selection()
                 } label: {
-                    Text("Aplicar \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
+                    Text("Aplicar \(String(format: "%.1f", locale: AppFormatters.esLocale, snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
@@ -515,7 +515,7 @@ struct StrengthSessionLoggerSheet: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text("\(s.reps) reps · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), s.weightKg)) kg · 1RM \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), s.estimatedOneRepMaxKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
+                    Text("\(s.reps) reps · \(String(format: "%.1f", locale: AppFormatters.esLocale, s.weightKg)) kg · 1RM \(String(format: "%.1f", locale: AppFormatters.esLocale, s.estimatedOneRepMaxKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
                         .font(ImprovingFont.caption(12))
                         .monospacedDigit()
                         .foregroundColor(AiRedesignPalette.textSecondary)
@@ -720,8 +720,8 @@ private struct StrengthCatalogPickerSheet: View {
             let catOk = selectedCategory == "Todos" || ex.category == selectedCategory
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if q.isEmpty { return catOk }
-            let hay = "\(ex.name) \(ex.equipment) \(ex.primaryMuscles.map(\.rawValue).joined(separator: " "))".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
-            let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            let hay = "\(ex.name) \(ex.equipment) \(ex.primaryMuscles.map(\.rawValue).joined(separator: " "))".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             return catOk && hay.contains(needle)
         }
     }
@@ -777,7 +777,7 @@ private struct StrengthCatalogPickerSheet: View {
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.14)))
-                                    Text("\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
+                                    Text("\(String(format: "%.1f", locale: AppFormatters.esLocale, snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
                                         .font(ImprovingFont.caption(11.5))
                                         .monospacedDigit()
                                         .foregroundColor(DetailSemanticColors.recoveryGreen)

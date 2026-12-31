@@ -354,7 +354,7 @@ private struct MotionStorySlideView: View {
                             HStack(spacing: 8) {
                                 ForEach(Array(slide.floatingBadges.enumerated()), id: \.offset) { _, pair in
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(pair.0.uppercased(with: Locale(identifier: "es_ES")))
+                                        Text(pair.0.uppercased(with: AppFormatters.esLocale))
                                             .font(.system(size: 8.5, weight: .bold, design: .rounded))
                                             .foregroundColor(Color(hex: 0x475569))
                                             .lineLimit(1)
@@ -834,7 +834,7 @@ private struct ProfileCalibrationStepView: View {
                                     displayedComponents: .date
                                 )
                                 .labelsHidden()
-                                .environment(\.locale, Locale(identifier: "es_ES"))
+                                .environment(\.locale, AppFormatters.esLocale)
                             }
                             .padding(.vertical, 2)
 
@@ -849,7 +849,7 @@ private struct ProfileCalibrationStepView: View {
                                     ForEach(BiologicalSexOption.allCases, id: \.self) { opt in
                                         let active = profile.sex == opt
                                         Button {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             profile.sex = opt
                                         } label: {
                                             Text(opt.rawValue)
@@ -880,7 +880,7 @@ private struct ProfileCalibrationStepView: View {
                             VStack(spacing: 6) {
                                 profileStepperRow(
                                     label: "Peso",
-                                    value: String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), profile.weightKg),
+                                    value: String(format: "%.1f kg", locale: AppFormatters.esLocale, profile.weightKg),
                                     onMinus: { profile.weightKg = max(35, ((profile.weightKg - 0.5) * 10).rounded() / 10) },
                                     onPlus: { profile.weightKg = min(180, ((profile.weightKg + 0.5) * 10).rounded() / 10) }
                                 )
@@ -909,7 +909,7 @@ private struct ProfileCalibrationStepView: View {
                             normCell("VFC BASE", "\(Int(norms.hrvExpectedMs.rounded())) ms")
                             normCell("SUEÑO", "\(sleepH)h \(String(format: "%02d", sleepM))m")
                             normCell("KCAL / DÍA", "\(norms.maintenanceCaloriesKcal) kcal")
-                            normCell("AGUA", String(format: "%.1f L", locale: Locale(identifier: "es_ES"), norms.hydrationGoalLiters))
+                            normCell("AGUA", String(format: "%.1f L", locale: AppFormatters.esLocale, norms.hydrationGoalLiters))
                             normCell("PESO IDEAL", "\(Int(norms.healthyWeightLowKg.rounded()))–\(Int(norms.healthyWeightHighKg.rounded())) kg")
                         }
                     }
@@ -937,7 +937,7 @@ private struct ProfileCalibrationStepView: View {
             Spacer()
             HStack(spacing: 10) {
                 Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     onMinus()
                 } label: {
                     Image(systemName: "minus")
@@ -952,7 +952,7 @@ private struct ProfileCalibrationStepView: View {
                     .foregroundColor(BevelColors.textPrimary)
                     .frame(minWidth: 74)
                 Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     onPlus()
                 } label: {
                     Image(systemName: "plus")

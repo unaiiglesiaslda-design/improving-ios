@@ -193,7 +193,7 @@ extension WhoopPhysiologyEngine {
         let t3 = AppleHealthExportImporter.round1(max(b3 - decadeShift, 26.0))
         let t4 = AppleHealthExportImporter.round1(max(b4 - decadeShift, 30.0))
 
-        let fmt: (Double) -> String = { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
+        let fmt: (Double) -> String = { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }
         let labels = ["<\(fmt(t1))", fmt(t1), fmt(t2), fmt(t3), ">\(fmt(t4))"]
 
         let segIdx: Int
@@ -244,7 +244,7 @@ extension WhoopPhysiologyEngine {
         let t3 = AppleHealthExportImporter.round1(max(40.0 - ageDrop * 0.8, 28.0))
         let t4 = AppleHealthExportImporter.round1(max(49.0 - ageDrop * 0.9, 36.0))
 
-        let fmt: (Double) -> String = { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
+        let fmt: (Double) -> String = { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }
         let labels = ["<\(fmt(t1))", fmt(t1), fmt(t2), fmt(t3), ">\(fmt(t4))"]
 
         let segIdx: Int
@@ -561,14 +561,14 @@ extension WhoopPhysiologyEngine {
         recoveryPct: Int,
         deloadActive: Bool = false
     ) -> ExercisePerformanceSnapshot {
-        let key = exerciseName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = exerciseName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale).trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = logs.filter {
             $0.completed &&
             $0.setKind != .warmup &&
-            $0.exercise.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES")).trimmingCharacters(in: .whitespacesAndNewlines) == key
+            $0.exercise.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale).trimmingCharacters(in: .whitespacesAndNewlines) == key
         }
         let catalogDefault = StrengthCatalogExercise.all.first {
-            $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES")) == key
+            $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale) == key
         }
 
         guard !matching.isEmpty else {
@@ -604,12 +604,12 @@ extension WhoopPhysiologyEngine {
         if deloadActive {
             sugW = max(0, (topLastSet.weightKg * 0.85 / 2.5).rounded() * 2.5)
             badge = "Descarga −15%"
-            advice = "Modo descarga activo: reduce carga a \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), sugW)) kg × \(sugR) reps para disipar fatiga neuromuscular."
+            advice = "Modo descarga activo: reduce carga a \(String(format: "%.1f", locale: AppFormatters.esLocale, sugW)) kg × \(sugR) reps para disipar fatiga neuromuscular."
         } else if recoveryPct >= 67 {
             if topLastSet.weightKg > 0 {
                 sugW = topLastSet.weightKg + 2.5
                 badge = "Sobrecarga +2,5 kg"
-                advice = "Recuperación óptima (\(recoveryPct)%): sube de \(Int(topLastSet.weightKg)) kg a \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), sugW)) kg o añade +1 rep para superar tu 1RM (\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), best1RM)) kg)."
+                advice = "Recuperación óptima (\(recoveryPct)%): sube de \(Int(topLastSet.weightKg)) kg a \(String(format: "%.1f", locale: AppFormatters.esLocale, sugW)) kg o añade +1 rep para superar tu 1RM (\(String(format: "%.1f", locale: AppFormatters.esLocale, best1RM)) kg)."
             } else {
                 sugR = topLastSet.reps + 2
                 badge = "Sobrecarga +2 reps"
@@ -622,7 +622,7 @@ extension WhoopPhysiologyEngine {
         } else {
             sugW = max(0, (topLastSet.weightKg * 0.90 / 2.5).rounded() * 2.5)
             badge = "Protección −10%"
-            advice = "Recuperación baja (\(recoveryPct)%): prioriza técnica con \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), sugW)) kg (RPE ≤ 7)."
+            advice = "Recuperación baja (\(recoveryPct)%): prioriza técnica con \(String(format: "%.1f", locale: AppFormatters.esLocale, sugW)) kg (RPE ≤ 7)."
         }
 
         return ExercisePerformanceSnapshot(

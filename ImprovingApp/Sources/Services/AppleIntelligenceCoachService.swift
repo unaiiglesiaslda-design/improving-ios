@@ -40,7 +40,7 @@ enum ApplePromptIntent: String, Sendable {
 
     nonisolated static func classify(_ prompt: String) -> ApplePromptIntent {
         let low = prompt
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let scores: [(ApplePromptIntent, [String])] = [

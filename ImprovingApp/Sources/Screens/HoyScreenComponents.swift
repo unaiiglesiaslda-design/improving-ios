@@ -291,17 +291,17 @@ struct HomeRedesignedAiCoachingCard: View {
         let loading = store.isLoadingCoaching(for: .hoy)
         let taskKey = "\(store.coachingSlotKey(for: .hoy))_\(clockTick)"
 
-        let coreLiveState = CoreMascotState.resolve(
-            recoveryPct: store.recoveryPercent,
-            hasRecoveryData: store.dataAvailability.hasRecoveryData,
-            isThinking: loading || store.isCoachThinking,
-            isSleepBedtimeActive: store.activeLightsOutDate() != nil,
-            respectNightClock: false
+        let coreLiveState = store.liveCoreMascotState(
+            isThinking: loading || store.isCoachThinking
         )
         let cardMistTint: Color = {
             switch coreLiveState {
-            case .fatigue: return HomeRedesignPalette.strainAccent
-            case .restSleep: return HomeRedesignPalette.sleepAccent
+            case .liveWorkout: return HomeRedesignPalette.hrLine
+            case .peakWindow: return Color(hex: 0xEAB308)
+            case .highStress: return Color(hex: 0xD946EF)
+            case .fatigue, .overreaching: return HomeRedesignPalette.strainAccent
+            case .restSleep, .lowBattery, .morningCalibrating: return HomeRedesignPalette.sleepAccent
+            case .vagalCalm: return Color(hex: 0x2CE0D2)
             default: return HomeRedesignPalette.recoveryAccent
             }
         }()
@@ -1070,6 +1070,7 @@ struct HomeWeeklyReviewRedesignCard: View {
 // MARK: - Top Floating Sync Status Bubble
 
 struct SyncStatusBubbleOverlay: View {
+    @Environment(\.isTabActive) private var isTabActive
     let state: SyncBannerState
     var onDismiss: (() -> Void)? = nil
     @State private var spinRotation: Double = 0
@@ -1128,8 +1129,20 @@ struct SyncStatusBubbleOverlay: View {
                     .rotationEffect(.degrees(spinRotation))
                     .onAppear {
                         spinRotation = 0
-                        withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
-                            spinRotation = 360
+                        if isTabActive {
+                            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                                spinRotation = 360
+                            }
+                        }
+                    }
+                    .onChange(of: isTabActive) { _, active in
+                        if active {
+                            spinRotation = 0
+                            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                                spinRotation = 360
+                            }
+                        } else {
+                            withAnimation(.linear(duration: 0.01)) { spinRotation = 0 }
                         }
                     }
                     .onDisappear {

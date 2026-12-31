@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 import UIKit
 import AppleWatchReader
 
@@ -934,6 +935,7 @@ struct FloatingPillBottomBar: View {
     let isCollapsed: Bool
     var isExpanded: Bool = false
     var isAIEnabled: Bool = true
+    var aiMascotState: CoreMascotState = .defaultState
     let onSelectTab: (MainTab) -> Void
     let onSetExpanded: (Bool) -> Void
     let onToggleQuickMenu: () -> Void
@@ -1149,7 +1151,7 @@ struct FloatingPillBottomBar: View {
                             onOpenAskBevel()
                         } label: {
                             HStack(spacing: 6) {
-                                CoreMascotMiniBadge(size: 24)
+                                CoreMascotMiniBadge(size: 24, state: aiMascotState)
                                 Text("IA")
                                     .font(ImprovingFont.cardTitle(14))
                             }
@@ -1211,7 +1213,7 @@ struct FloatingPillBottomBar: View {
                     AppHaptics.lightImpact()
                     onOpenAskBevel()
                 } label: {
-                    CoreMascotMiniBadge(size: 25)
+                    CoreMascotMiniBadge(size: 25, state: aiMascotState)
                         .frame(width: orbSize, height: orbSize)
                         .background(orbGlassBackground(isAccentTint: false))
                 }
@@ -1376,12 +1378,23 @@ struct FloatingPillBottomBar: View {
 
 // MARK: - Peeking Mascot Orb Floating AI Pill
 
+/// Isolated scroll-collapse signal bus so starting a scroll drag inside heavy detail screens
+/// collapses `FloatingMetricAiCoachOverlay` WITHOUT triggering a parent `body` re-render!
+@MainActor
+@Observable
+final class FloatingCoachCollapseBus {
+    var version: Int = 0
+    func collapse() { version &+= 1 }
+}
+
 struct FloatingMetricAiCoachOverlay: View {
     let metricKey: String
     let metricTitle: String
     let insight: MetricFloatingAiInsight
-    let scrollCollapseSignal: Int
+    var scrollCollapseSignal: Int = 0
+    var collapseBus: FloatingCoachCollapseBus? = nil
     var leadingEmoji: String = "✨"
+    var mascotState: CoreMascotState = .defaultState
 
     @State private var isLoading = true
     @State private var isExpanded = false
@@ -1398,7 +1411,7 @@ struct FloatingMetricAiCoachOverlay: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             HStack(spacing: 7) {
-                                BevelMascotOrb(size: 18)
+                                BevelMascotOrb(size: 18, state: mascotState)
                                 Text(insight.expandedHeadline)
                                     .font(ImprovingFont.microLabel(10.5))
                                     .foregroundColor(BevelColors.greenPrimary)
@@ -1434,7 +1447,7 @@ struct FloatingMetricAiCoachOverlay: View {
                 }
                 .onTapGesture {
                     if hasMore {
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        AppHaptics.selection()
                         withAnimation(.easeInOut(duration: 0.24)) {
                             isFullyExpanded.toggle()
                         }
@@ -1445,14 +1458,14 @@ struct FloatingMetricAiCoachOverlay: View {
 
             Button {
                 if !isLoading {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                         isExpanded.toggle()
                     }
                 }
             } label: {
                 ZStack(alignment: .top) {
-                    BevelMascotOrb(size: 32)
+                    BevelMascotOrb(size: 32, state: mascotState)
                         .offset(y: -18)
 
                     HStack(spacing: 8) {
@@ -1498,6 +1511,15 @@ struct FloatingMetricAiCoachOverlay: View {
                 }
             }
         }
+        .onChange(of: collapseBus?.version ?? 0) { _, _ in
+            if isExpanded {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    collapsedByScroll = true
+                    isExpanded = false
+                    isFullyExpanded = false
+                }
+            }
+        }
     }
 
     private func triggerReveal() {
@@ -1524,7 +1546,7 @@ enum WorkoutSportStyle {
     }
 
     static func resolve(title: String, category: String = "") -> Style {
-        let low = "\(title) \(category)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = "\(title) \(category)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         if low.contains("bici") || low.contains("ciclism") || low.contains("cycl") || low.contains("spin") || low.contains("rodillo") {
             return Style(icon: "bicycle", fg: Color(hex: 0x9B7BF8), bg: Color(hex: 0x2E2748))
         }
@@ -1582,6 +1604,7 @@ enum WorkoutSportStyle {
 struct QuickActionsOverlaySheet: View {
     let hydrationTodayMl: Int
     var isAIEnabled: Bool = true
+    var aiMascotState: CoreMascotState = .defaultState
     let onDismiss: () -> Void
     let onCaptureFoodAI: () -> Void
     let onScanBarcode: () -> Void
@@ -1672,7 +1695,7 @@ struct QuickActionsOverlaySheet: View {
                         if isAIEnabled {
                             Button(action: onOpenAskBevel) {
                                 VStack(spacing: 8) {
-                                    BevelMascotOrb(size: 58)
+                                    BevelMascotOrb(size: 58, state: aiMascotState)
                                     Text("Coach IA")
                                         .font(ImprovingFont.caption(12))
                                         .fontWeight(.bold)
@@ -1802,20 +1825,22 @@ struct StatusDotPill: View {
 
 struct VerticalScrollDetector: ViewModifier {
     let onVerticalScroll: () -> Void
-    @State private var firedThisDrag: Bool = false
+    private final class DragFlagBox { var fired: Bool = false }
+    @State private var flagBox = DragFlagBox()
 
     func body(content: Content) -> some View {
+        let box = flagBox
         content.simultaneousGesture(
             DragGesture(minimumDistance: 14)
                 .onChanged { value in
-                    guard !firedThisDrag else { return }
+                    guard !box.fired else { return }
                     if abs(value.translation.height) > abs(value.translation.width) * 1.15 && abs(value.translation.height) > 16 {
-                        firedThisDrag = true
+                        box.fired = true
                         onVerticalScroll()
                     }
                 }
                 .onEnded { _ in
-                    firedThisDrag = false
+                    box.fired = false
                 }
         )
     }
@@ -1848,7 +1873,7 @@ struct LiveAiCoachingCard: View {
 
             let innerContent = VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
-                    BevelMascotOrb(size: 20)
+                    BevelMascotOrb(size: 20, state: store.liveCoreMascotState(isThinking: loading || store.isCoachThinking))
                     if let c = card {
                         Text("\(c.emoji) \(c.headline)")
                             .font(ImprovingFont.cardTitle(14.5))
@@ -1866,7 +1891,7 @@ struct LiveAiCoachingCard: View {
                             .tint(BevelColors.periwinkleStart)
                     } else {
                         Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                            AppHaptics.selection()
                             store.refreshCoachingIfNeeded(for: section, force: true)
                         } label: {
                             Image(systemName: "arrow.clockwise")

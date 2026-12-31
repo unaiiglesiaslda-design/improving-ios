@@ -210,8 +210,8 @@ struct WeeklyReviewScreen: View {
                             title: "VFC media",
                             icon: "waveform.path.ecg",
                             accent: DetailSemanticColors.recoveryGreen,
-                            value: periodStats.avgHrv.map { String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
-                            deltaText: periodStats.hrvDelta.map { String(format: "%+.1f ms", locale: Locale(identifier: "es_ES"), $0) },
+                            value: periodStats.avgHrv.map { String(format: "%.1f ms", locale: AppFormatters.esLocale, $0) } ?? "--",
+                            deltaText: periodStats.hrvDelta.map { String(format: "%+.1f ms", locale: AppFormatters.esLocale, $0) },
                             isGoodDelta: (periodStats.hrvDelta ?? 0) >= 0,
                             isNeutralDelta: false,
                             spark: curWindow.map { $0.summary?.hrvMs }
@@ -629,7 +629,7 @@ struct ClinicalReportExportCard: View {
 
     var body: some View {
         let _ = colorScheme
-        let exportKey = "\(periodDays)#\(store.dataRevision)#\(store.labReports.count)"
+        let exportKey = "\(periodDays)#\(store.biometricsDomainRevision)#\(store.labReports.count)"
         AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
@@ -693,8 +693,9 @@ struct ClinicalReportExportCard: View {
             }
             .padding(16)
         }
-        .task(id: exportKey) {
-            refreshExports()
+        .onChange(of: exportKey) { _, _ in
+            cachedPdfURL = nil
+            cachedCsvURL = nil
         }
     }
 }

@@ -220,7 +220,7 @@ extension WhoopPhysiologyEngine {
             phase = .luteal
             tempShift = 0.32
             lutealCal = true
-            trainAdv = "Fase lútea (Día \(dayOfCycle)): progesterona alta eleva tu temperatura basal (+\(String(format: "%.2f", locale: Locale(identifier: "es_ES"), tempShift)) °C) y FCR. Prioriza Zona 2 y controla el RPE."
+            trainAdv = "Fase lútea (Día \(dayOfCycle)): progesterona alta eleva tu temperatura basal (+\(String(format: "%.2f", locale: AppFormatters.esLocale, tempShift)) °C) y FCR. Prioriza Zona 2 y controla el RPE."
             nutAdv = "Tu gasto basal sube ~100–200 kcal/día: prioriza proteína, fibra, magnesio y electrolitos antes de dormir."
         }
 
@@ -261,20 +261,20 @@ extension WhoopPhysiologyEngine {
 
         if acwr > 1.32 {
             score += 2
-            triggers.append(String(format: "Ratio Agudo/Crónico alto (ACWR %.2f > 1,30)", locale: Locale(identifier: "es_ES"), acwr))
+            triggers.append(String(format: "Ratio Agudo/Crónico alto (ACWR %.2f > 1,30)", locale: AppFormatters.esLocale, acwr))
         } else if acwr > 1.18 {
             score += 1
-            triggers.append(String(format: "Carga aguda creciente (ACWR %.2f)", locale: Locale(identifier: "es_ES"), acwr))
+            triggers.append(String(format: "Carga aguda creciente (ACWR %.2f)", locale: AppFormatters.esLocale, acwr))
         }
 
         if last3Hrv.count >= 3 && hrvSlope <= -2.2 {
             score += 2
-            triggers.append(String(format: "VFC descendente 3 noches (%+.1f ms/día)", locale: Locale(identifier: "es_ES"), hrvSlope))
+            triggers.append(String(format: "VFC descendente 3 noches (%+.1f ms/día)", locale: AppFormatters.esLocale, hrvSlope))
         }
 
         if let avgRpe, avgRpe >= 8.4, rpeValues.count >= 2 {
             score += 1
-            triggers.append(String(format: "RPE medio exigente (%.1f/10)", locale: Locale(identifier: "es_ES"), avgRpe))
+            triggers.append(String(format: "RPE medio exigente (%.1f/10)", locale: AppFormatters.esLocale, avgRpe))
         }
 
         if latestDebt >= 75 {
@@ -409,7 +409,7 @@ extension WhoopPhysiologyEngine {
                 if highProtHrv.count >= 2 && lowProtHrv.count >= 2 {
                     let hDiff = AppleHealthExportImporter.round1((highProtHrv.reduce(0, +) / Double(highProtHrv.count)) - (lowProtHrv.reduce(0, +) / Double(lowProtHrv.count)))
                     if abs(hDiff) >= 1.0 {
-                        extraHrv = String(format: " y tu VFC varía %+.1f ms", locale: Locale(identifier: "es_ES"), hDiff)
+                        extraHrv = String(format: " y tu VFC varía %+.1f ms", locale: AppFormatters.esLocale, hDiff)
                     }
                 }
                 insights.append(UnifiedCausalInsight(
@@ -445,14 +445,14 @@ extension WhoopPhysiologyEngine {
                         recBit = String(format: " (%+d%% Recuperación)", rDiff)
                     }
                 }
-                let avgCStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), avgC)
-                let avgLStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), avgL)
+                let avgCStr = String(format: "%.1f", locale: AppFormatters.esLocale, avgC)
+                let avgLStr = String(format: "%.1f", locale: AppFormatters.esLocale, avgL)
                 insights.append(UnifiedCausalInsight(
                     id: "cross_caffeine_hrv",
                     categoryBadge: "CAFEÍNA → VFC NOCTURNA (D+1)",
                     icon: "cup.and.saucer.fill",
                     title: "Acostarte con <25 mg de cafeína residual",
-                    impactBadge: String(format: "%+.1f ms VFC", locale: Locale(identifier: "es_ES"), diff),
+                    impactBadge: String(format: "%+.1f ms VFC", locale: AppFormatters.esLocale, diff),
                     isPositive: diff >= 0,
                     detail: "Cuando llegas a dormir con cafeína residual baja, tu VFC nocturna promedia \(avgCStr) ms frente a \(avgLStr) ms con cafeína tardía\(recBit).",
                     sampleDays: cleanCaffHrv.count + lateCaffHrv.count
@@ -498,9 +498,9 @@ extension WhoopPhysiologyEngine {
                     categoryBadge: "CARDIO ZONA 2 → VFC (D+1)",
                     icon: "figure.run",
                     title: "Sesiones en Zona 2 (≥25 min) y tono vagal",
-                    impactBadge: String(format: "%+.1f ms VFC", locale: Locale(identifier: "es_ES"), diff),
+                    impactBadge: String(format: "%+.1f ms VFC", locale: AppFormatters.esLocale, diff),
                     isPositive: diff >= 0,
-                    detail: "Tras días con ≥25 min aeróbicos en Zona 1–2, tu VFC nocturna promedia \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avgZ)) ms frente a \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avgN)) ms.",
+                    detail: "Tras días con ≥25 min aeróbicos en Zona 1–2, tu VFC nocturna promedia \(String(format: "%.1f", locale: AppFormatters.esLocale, avgZ)) ms frente a \(String(format: "%.1f", locale: AppFormatters.esLocale, avgN)) ms.",
                     sampleDays: z2Hrv.count + noZ2Hrv.count
                 ))
             }
@@ -519,7 +519,7 @@ extension WhoopPhysiologyEngine {
             if let r = avgRhr14 { bioBits.append(String(format: "FCR 14d %.0f ppm", r)) }
             let bioContext = bioBits.isEmpty ? "" : " Cruzado con tu \(bioBits.joined(separator: " y ")):"
             for flag in outOfRange.prefix(2) {
-                let valStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), flag.value)
+                let valStr = String(format: "%.1f", locale: AppFormatters.esLocale, flag.value)
                 insights.append(UnifiedCausalInsight(
                     id: "cross_blood_\(flag.id)",
                     categoryBadge: "SANGRE × BIOMETRÍA × NUTRICIÓN",
@@ -833,8 +833,8 @@ extension WhoopPhysiologyEngine {
         }
 
         let calibrated = pairedDays >= 6 || validSleepBuckets.count >= 2
-        let optSleepStr = String(format: "%.1f h", locale: Locale(identifier: "es_ES"), optSleepH)
-        let sweetStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), strainSweet)
+        let optSleepStr = String(format: "%.1f h", locale: AppFormatters.esLocale, optSleepH)
+        let sweetStr = String(format: "%.1f", locale: AppFormatters.esLocale, strainSweet)
         let summary = calibrated
             ? "Tu gemelo fisiológico rinde mejor durmiendo \(optSleepStr), cortando café a las \(cutoffLabel) (\(caffLabel.lowercased())) y con techo dulce de Strain \(sweetStr)."
             : "Calibrando tu gemelo personal (\(pairedDays)/6 días cruzados): referencia actual \(optSleepStr) de sueño y corte de café \(cutoffLabel)."
@@ -875,11 +875,11 @@ extension WhoopPhysiologyEngine {
             let effTemp = lutealPhaseActive ? (relDelta - 0.30) : relDelta
             if effTemp >= 0.45 {
                 score += 2
-                let txt = String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), relDelta)
+                let txt = String(format: "Temp. muñeca +%.2f °C", locale: AppFormatters.esLocale, relDelta)
                 if !signals.contains(txt) { signals.append(txt) }
             }
         }
-        let lowNote = noteToday.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let lowNote = noteToday.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         let illnessNoteHit = ["enferm", "fiebre", "garganta", "escalofrio", "gripe", "constipad", "catarro", "anginas"]
             .contains(where: { lowNote.contains($0) })
         let hasFeverOrIllness = journalToday["fever"] == .yes || journalToday["illness"] == .yes
@@ -910,7 +910,7 @@ extension WhoopPhysiologyEngine {
         let summary: String
         if riskLevel == 2 {
             headline = "Posible enfermedad detectada"
-            let dmNote = multi.mahalanobisDistance >= 2.0 ? String(format: " (distancia multivariable %.1fσ)", locale: Locale(identifier: "es_ES"), multi.mahalanobisDistance) : ""
+            let dmNote = multi.mahalanobisDistance >= 2.0 ? String(format: " (distancia multivariable %.1fσ)", locale: AppFormatters.esLocale, multi.mahalanobisDistance) : ""
             summary = "Señales reales detectadas\(dmNote): \(signals.joined(separator: ", ")). Reduce el esfuerzo físico hoy, prioriza descanso y vigila tu evolución."
         } else {
             headline = "Sin señales de enfermedad"
@@ -1015,9 +1015,9 @@ extension WhoopPhysiologyEngine {
         let verdict: String = predRec >= 67
             ? "Mañana en verde estimado (\(predRec)%)"
             : (predRec >= 34 ? "Recuperación moderada estimada (\(predRec)%)" : "Riesgo alto de día en rojo (\(predRec)%)")
-        let hrvSign = String(format: "%+.1f ms VFC", locale: Locale(identifier: "es_ES"), cleanHrvDelta)
+        let hrvSign = String(format: "%+.1f ms VFC", locale: AppFormatters.esLocale, cleanHrvDelta)
         let deepSign = String(format: "%+d min sueño profundo", cleanDeepDelta)
-        let rhrSign = String(format: "%+.1f ppm FCR", locale: Locale(identifier: "es_ES"), cleanRhrDelta)
+        let rhrSign = String(format: "%+.1f ppm FCR", locale: AppFormatters.esLocale, cleanRhrDelta)
         let recSign = cleanRecDelta >= 0 ? "+\(cleanRecDelta)" : "\(cleanRecDelta)"
         let explanation = "Partiendo de tu base personal (\(Int(baseHrvMs.rounded())) ms VFC · \(Int(baseRhrBpm.rounded())) ppm FCR), este escenario mueve tu recuperación \(recSign)% (\(hrvSign), \(deepSign), \(rhrSign))."
 

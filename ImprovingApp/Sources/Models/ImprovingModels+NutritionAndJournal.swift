@@ -660,7 +660,7 @@ struct JournalHabitDosageSpec: Equatable {
 
     func formatValue(_ v: Double) -> String {
         if step < 1.0 {
-            return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, unit)
+            return String(format: "%.1f %@", locale: AppFormatters.esLocale, v, unit)
         }
         return "\(Int(v.rounded())) \(unit)"
     }

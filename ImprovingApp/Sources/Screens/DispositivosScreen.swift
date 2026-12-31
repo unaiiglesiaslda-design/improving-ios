@@ -150,7 +150,7 @@ struct DispositivosScreen: View {
                             Text(profile.fullName.isEmpty ? "Tu Perfil Fisiológico" : profile.fullName)
                                 .font(ImprovingFont.cardTitle(16))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("\(age) años · \(Int(profile.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profile.weightKg)) kg · VFC \(AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod))")
+                            Text("\(age) años · \(Int(profile.heightCm.rounded())) cm · \(String(format: "%.1f", locale: AppFormatters.esLocale, profile.weightKg)) kg · VFC \(AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod))")
                                 .font(ImprovingFont.caption(11.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .lineLimit(1)

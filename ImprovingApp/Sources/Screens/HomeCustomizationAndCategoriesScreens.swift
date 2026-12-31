@@ -61,7 +61,7 @@ struct HomeLayoutEditorSheet: View {
                                 HStack(spacing: 12) {
                                     VStack(spacing: 4) {
                                         Button {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             withAnimation(.easeInOut(duration: 0.2)) {
                                                 store.moveHomeSection(kind, direction: -1)
                                             }
@@ -74,7 +74,7 @@ struct HomeLayoutEditorSheet: View {
                                         .disabled(idx == 0)
 
                                         Button {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             withAnimation(.easeInOut(duration: 0.2)) {
                                                 store.moveHomeSection(kind, direction: 1)
                                             }
@@ -154,7 +154,7 @@ struct HomeLayoutEditorSheet: View {
                     }
 
                     Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        AppHaptics.selection()
                         showResetHomeLayoutConfirm = true
                     } label: {
                         Text("Restaurar orden y tarjetas por defecto")
@@ -249,10 +249,10 @@ struct AllCategoriesDirectoryScreen: View {
                 ) { onNavigate(.weeklyReview) }
             ]),
             DirectorySection(id: "vitals", title: "Monitor de Salud y Constantes", rows: [
-                DirectoryRow(id: "v_hrv", title: "VFC en reposo", subtitle: "Variabilidad cardíaca nocturna", valueText: avail.hasHrvData ? String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--", icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onSelectHealthMetric(.hrv) },
-                DirectoryRow(id: "v_rhr", title: "FC en reposo", subtitle: "Pulsaciones nocturnas", valueText: avail.hasRestingHrData ? String(format: "%.1f ppm", locale: Locale(identifier: "es_ES"), store.restingHrBpm) : "--", icon: "heart.fill", accent: BevelColors.coralHigh) { onSelectHealthMetric(.restingHeartRate) },
-                DirectoryRow(id: "v_resp", title: "Frecuencia respiratoria", subtitle: "Respiraciones por minuto", valueText: avail.hasRespData ? String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), store.respRateRpm) : "--", icon: "lungs.fill", accent: BevelColors.skyBlue) { onSelectHealthMetric(.respiratoryRate) },
-                DirectoryRow(id: "v_spo2", title: "Saturación de oxígeno (SpO₂)", subtitle: "Oxigenación nocturna", valueText: avail.hasSpo2Data ? String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), store.spo2DisplayDouble) : "--", icon: "drop.fill", accent: BevelColors.cyanBright) { onSelectHealthMetric(.oxygenSaturation) },
+                DirectoryRow(id: "v_hrv", title: "VFC en reposo", subtitle: "Variabilidad cardíaca nocturna", valueText: avail.hasHrvData ? String(format: "%.1f ms", locale: AppFormatters.esLocale, store.hrvMs) : "--", icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onSelectHealthMetric(.hrv) },
+                DirectoryRow(id: "v_rhr", title: "FC en reposo", subtitle: "Pulsaciones nocturnas", valueText: avail.hasRestingHrData ? String(format: "%.1f ppm", locale: AppFormatters.esLocale, store.restingHrBpm) : "--", icon: "heart.fill", accent: BevelColors.coralHigh) { onSelectHealthMetric(.restingHeartRate) },
+                DirectoryRow(id: "v_resp", title: "Frecuencia respiratoria", subtitle: "Respiraciones por minuto", valueText: avail.hasRespData ? String(format: "%.1f rpm", locale: AppFormatters.esLocale, store.respRateRpm) : "--", icon: "lungs.fill", accent: BevelColors.skyBlue) { onSelectHealthMetric(.respiratoryRate) },
+                DirectoryRow(id: "v_spo2", title: "Saturación de oxígeno (SpO₂)", subtitle: "Oxigenación nocturna", valueText: avail.hasSpo2Data ? String(format: "%.1f%%", locale: AppFormatters.esLocale, store.spo2DisplayDouble) : "--", icon: "drop.fill", accent: BevelColors.cyanBright) { onSelectHealthMetric(.oxygenSaturation) },
                 DirectoryRow(id: "v_temp", title: "Temperatura de muñeca", subtitle: "Desviación térmica basal", valueText: store.resolvedWristTempDeltaCToday.map { ImprovingStore.formatTempDelta($0, includeUnit: true) } ?? "--", icon: "thermometer.medium", accent: BevelColors.amberStart) { onSelectHealthMetric(.wristTemperature) },
                 DirectoryRow(id: "v_sleep_need", title: "Necesidad de sueño y Alarma", subtitle: "Deuda y despertar inteligente", valueText: "\(store.tonightSleepNeedBreakdown.totalMin / 60)h \(store.tonightSleepNeedBreakdown.totalMin % 60)m", icon: "alarm.fill", accent: BevelColors.periwinkleStart) { onNavigate(.sleepNeedDetail) }
             ]),
@@ -269,15 +269,15 @@ struct AllCategoriesDirectoryScreen: View {
             DirectorySection(id: "fitness", title: "Fitness y Rendimiento", rows: [
                 DirectoryRow(id: "f_cardio", title: "Carga cardiovascular", subtitle: cardio.currentState.rawValue, valueText: cardio.hasAnyData ? "\(cardio.currentLoad)" : "--", icon: "figure.run", accent: BevelColors.periwinkleStart) { onNavigate(.trainingLoad) },
                 DirectoryRow(id: "f_musc", title: "Carga muscular y Frescura", subtitle: muscular.currentState.rawValue, valueText: muscular.hasAnyData ? "\(muscular.currentLoad)" : "--", icon: "figure.strengthtraining.traditional", accent: BevelColors.amberStart) { onOpenCardioMetric(.muscleGroups) },
-                DirectoryRow(id: "f_vo2", title: "VO₂ máx.", subtitle: "Capacidad aeróbica", valueText: store.latestVo2Max.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--", icon: "lungs.fill", accent: BevelColors.greenPrimary) { onOpenCardioMetric(.vo2Max) },
+                DirectoryRow(id: "f_vo2", title: "VO₂ máx.", subtitle: "Capacidad aeróbica", valueText: store.latestVo2Max.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0) } ?? "--", icon: "lungs.fill", accent: BevelColors.greenPrimary) { onOpenCardioMetric(.vo2Max) },
                 DirectoryRow(id: "f_hrr", title: "Recuperación de FC (1 min)", subtitle: "Descenso post-esfuerzo", valueText: store.latestHrRecoveryRecord.map { "\(Int($0.value.rounded())) ppm" } ?? "--", icon: "heart.circle.fill", accent: BevelColors.skyBlue) { onOpenCardioMetric(.hrRecovery) },
                 DirectoryRow(id: "f_zones", title: "Zonas de frecuencia cardíaca", subtitle: "Distribución Z0–Z5", valueText: "30 d", icon: "chart.bar.fill", accent: BevelColors.coralHigh) { onOpenCardioMetric(.hrZones) }
             ]),
             DirectorySection(id: "biology", title: "Biología, Composición y Analíticas", rows: [
                 DirectoryRow(id: "b_age", title: "Edad biológica y Analíticas", subtitle: "\(store.latestBiomarkersByName.count) biomarcador(es) de sangre", valueText: "Biología", icon: "heart.text.square.fill", accent: BevelColors.bioTeal) { onSelectMainTab(.biologia) },
-                DirectoryRow(id: "b_weight", title: "Peso corporal", subtitle: "Historial y registro manual", valueText: store.latestBodyWeightKg.map { String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), $0) } ?? "--", icon: "scalemass.fill", accent: BevelColors.skyBlue) { onOpenBodyMetric(.weight) },
-                DirectoryRow(id: "b_fat", title: "Grasa corporal", subtitle: "Evolución porcentual", valueText: store.latestBodyFatPct.map { String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? "--", icon: "drop.triangle.fill", accent: BevelColors.amberStart) { onOpenBodyMetric(.bodyFat) },
-                DirectoryRow(id: "b_lean", title: "Masa magra", subtitle: "Masa libre de grasa", valueText: store.latestLeanMassKg.map { String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), $0) } ?? "--", icon: "figure.arms.open", accent: BevelColors.bioTeal) { onOpenBodyMetric(.leanMass) },
+                DirectoryRow(id: "b_weight", title: "Peso corporal", subtitle: "Historial y registro manual", valueText: store.latestBodyWeightKg.map { String(format: "%.1f kg", locale: AppFormatters.esLocale, $0) } ?? "--", icon: "scalemass.fill", accent: BevelColors.skyBlue) { onOpenBodyMetric(.weight) },
+                DirectoryRow(id: "b_fat", title: "Grasa corporal", subtitle: "Evolución porcentual", valueText: store.latestBodyFatPct.map { String(format: "%.1f%%", locale: AppFormatters.esLocale, $0) } ?? "--", icon: "drop.triangle.fill", accent: BevelColors.amberStart) { onOpenBodyMetric(.bodyFat) },
+                DirectoryRow(id: "b_lean", title: "Masa magra", subtitle: "Masa libre de grasa", valueText: store.latestLeanMassKg.map { String(format: "%.1f kg", locale: AppFormatters.esLocale, $0) } ?? "--", icon: "figure.arms.open", accent: BevelColors.bioTeal) { onOpenBodyMetric(.leanMass) },
                 DirectoryRow(id: "b_bp", title: "Presión arterial", subtitle: "Sistólica / Diastólica", valueText: store.latestBloodPressure.map { "\($0.sys)/\($0.dia)" } ?? "--", icon: "stethoscope", accent: BevelColors.coralHigh) { onOpenBodyMetric(.bloodPressure) }
             ]),
             DirectorySection(
@@ -309,12 +309,12 @@ struct AllCategoriesDirectoryScreen: View {
         ]
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
         let filteredSections: [DirectorySection] = sections.compactMap { sec in
             if query.isEmpty { return sec }
             let matching = sec.rows.filter { r in
-                let hay = "\(sec.title) \(r.title) \(r.subtitle)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                let hay = "\(sec.title) \(r.title) \(r.subtitle)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 return hay.contains(query)
             }
             return matching.isEmpty ? nil : DirectorySection(id: sec.id, title: sec.title, rows: matching)
@@ -366,7 +366,7 @@ struct AllCategoriesDirectoryScreen: View {
                                     VStack(spacing: 0) {
                                         ForEach(Array(sec.rows.enumerated()), id: \.element.id) { idx, row in
                                             Button {
-                                                UISelectionFeedbackGenerator().selectionChanged()
+                                                AppHaptics.selection()
                                                 row.action()
                                             } label: {
                                                 HStack(spacing: 12) {

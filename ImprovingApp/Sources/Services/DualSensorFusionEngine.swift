@@ -69,14 +69,22 @@ enum DualSensorFusionEngine {
             ts >= minPlausibleEpochSec && ts <= maxPlausibleTs
         }
 
+        var minuteBucketCache: [Int: (iso: String, binMod: Int, offset: Int)] = [:]
+        minuteBucketCache.reserveCapacity(1440)
+
         func dayAndBin(for unixSec: Int) -> (iso: String, minuteOfDay: Int, minuteOffset: Int, binEpoch: Int64) {
+            let minuteKey = unixSec >= 0 ? (unixSec / 60) : ((unixSec - 59) / 60)
+            let binEpoch = Int64(unixSec - ((unixSec % 300 + 300) % 300))
+            if let hit = minuteBucketCache[minuteKey] {
+                return (hit.iso, hit.binMod, hit.offset, binEpoch)
+            }
             let dt = Date(timeIntervalSince1970: TimeInterval(unixSec))
             let iso = AppFormatters.isoDayString(from: dt, calendar: calendar)
             let comps = calendar.dateComponents([.hour, .minute], from: dt)
             let rawMod = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
             let binMod = min(max((rawMod / 5) * 5, 0), 1435)
             let offset = min(max(rawMod - binMod, 0), 4)
-            let binEpoch = Int64(unixSec - ((unixSec % 300 + 300) % 300))
+            minuteBucketCache[minuteKey] = (iso, binMod, offset)
             return (iso, binMod, offset, binEpoch)
         }
 
@@ -3244,7 +3252,7 @@ enum DualSensorFusionEngine {
             divergenceParts.append("Sueño Δ\(abs(wm - whm)) min (Watch \(wm)m vs \(deviceLabel) \(whm)m)")
         }
         if let wr = d.watchBaselineRhrBpm, let whr = whoopMeasuredOvernightRhr, abs(wr - whr) > 5.0 {
-            let diffStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), abs(wr - whr))
+            let diffStr = String(format: "%.1f", locale: AppFormatters.esLocale, abs(wr - whr))
             divergenceParts.append("FCR Δ\(diffStr) ppm (Watch vs \(deviceLabel))")
         }
         let hkFallbackLabel: String = {
@@ -3573,7 +3581,7 @@ enum DualSensorFusionEngine {
         }
         if let wr = watchRhr, let wh = whoopRhr, wr > 25, wh > 25 {
             let diff = abs(wr - wh)
-            let diffStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), diff)
+            let diffStr = String(format: "%.1f", locale: AppFormatters.esLocale, diff)
             let quality = diff <= 2.0 ? "óptima" : (diff <= 4.5 ? "buena" : "revisar ajuste")
             parts.append("ΔFCR Watch/WHOOP \(diffStr) ppm (\(quality))")
         }

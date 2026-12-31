@@ -19,6 +19,15 @@ final class WatchConnectivityBridge: NSObject {
     private var processedEventIds: Set<String> = []
     private var processedEventOrder: [String] = []
     private var isActivated = false
+    private let encodeQueue = DispatchQueue(label: "com.improving.watch.encode", qos: .utility)
+
+    /// Fast O(1) gate so `ImprovingStore.pushWatchSnapshotNow` skips the 470-line `buildWatchSnapshot()`
+    /// completely when no paired Apple Watch with ImprovingWatch installed is active!
+    var canDeliverToWatch: Bool {
+        guard WCSession.isSupported() else { return false }
+        let session = WCSession.default
+        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
+    }
 
     override init() {
         super.init()
@@ -35,42 +44,43 @@ final class WatchConnectivityBridge: NSObject {
         if !isActivated {
             isActivated = true
             session.activate()
-        } else if session.activationState == .activated {
+        } else if canDeliverToWatch {
             let snap = store.buildWatchSnapshot()
             pushSnapshot(snap, force: true)
         }
     }
 
     func pushSnapshot(_ snapshot: ImprovingWatchSnapshot, force: Bool = false) {
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
-            return
-        }
+        guard canDeliverToWatch else { return }
         guard force || lastPushedSnapshot == nil || !lastPushedSnapshot!.visibleStateEquals(snapshot) else {
             return
         }
 
-        let compactSnap = snapshot.compacted(maxBytes: 50_000)
-        guard let data = try? JSONEncoder().encode(compactSnap) else { return }
-        let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
+        // Offload multi-pass `compacted(maxBytes:)` + JSON encoding off MainActor!
+        encodeQueue.async { [weak self] in
+            let compactSnap = snapshot.compacted(maxBytes: 50_000)
+            guard let data = try? JSONEncoder().encode(compactSnap) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.canDeliverToWatch else { return }
+                let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
+                let session = WCSession.default
+                var delivered = false
+                do {
+                    try session.updateApplicationContext(payload)
+                    delivered = true
+                } catch {
+                    session.transferUserInfo(payload)
+                }
 
-        var delivered = false
-        do {
-            try session.updateApplicationContext(payload)
-            delivered = true
-        } catch {
-            // Guaranteed background fallback if applicationContext throws transiently
-            session.transferUserInfo(payload)
-        }
+                if session.isReachable {
+                    session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+                    delivered = true
+                }
 
-        if session.isReachable {
-            session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
-            delivered = true
-        }
-
-        if delivered {
-            lastPushedSnapshot = snapshot
+                if delivered {
+                    self.lastPushedSnapshot = snapshot
+                }
+            }
         }
     }
 

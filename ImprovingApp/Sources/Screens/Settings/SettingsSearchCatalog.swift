@@ -255,7 +255,7 @@ enum SettingsSearchCatalog {
     ]
 
     static func normalize(_ raw: String) -> String {
-        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

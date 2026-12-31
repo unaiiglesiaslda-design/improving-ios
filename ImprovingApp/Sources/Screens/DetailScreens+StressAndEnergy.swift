@@ -592,7 +592,7 @@ private struct EstresSegmentedDial: View {
             guard hasData else { return "--" }
             if useWhoopScale {
                 let w = Double(clampedScore) * 3.0 / 100.0
-                return String(format: "%.1f", locale: Locale(identifier: "es_ES"), w)
+                return String(format: "%.1f", locale: AppFormatters.esLocale, w)
             }
             return "\(clampedScore)"
         }()
@@ -833,7 +833,7 @@ struct EnergiaScreen: View {
                             Image(systemName: "chart.line.downtrend.xyaxis")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(AiRedesignPalette.primaryAccent)
-                            Text(String(format: "Ritmo actual −%.1f %%/h · Estimación 23:30: ~%d%%", locale: Locale(identifier: "es_ES"), fc.ratePerHour, fc.projectedBedtimePct))
+                            Text(String(format: "Ritmo actual −%.1f %%/h · Estimación 23:30: ~%d%%", locale: AppFormatters.esLocale, fc.ratePerHour, fc.projectedBedtimePct))
                                 .font(ImprovingFont.caption(12))
                                 .monospacedDigit()
                                 .foregroundColor(AiRedesignPalette.textSecondary)

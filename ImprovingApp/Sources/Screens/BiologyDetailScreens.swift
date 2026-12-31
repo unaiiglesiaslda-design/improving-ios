@@ -54,11 +54,11 @@ struct BodyCompositionDetailScreen: View {
         let latestText: String = {
             switch kind {
             case .weight:
-                return store.latestBodyWeightKg.map { String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), $0) } ?? "--"
+                return store.latestBodyWeightKg.map { String(format: "%.1f kg", locale: AppFormatters.esLocale, $0) } ?? "--"
             case .bodyFat:
-                return store.latestBodyFatPct.map { String(format: "%.1f %%", locale: Locale(identifier: "es_ES"), $0) } ?? "--"
+                return store.latestBodyFatPct.map { String(format: "%.1f %%", locale: AppFormatters.esLocale, $0) } ?? "--"
             case .leanMass:
-                return store.latestLeanMassKg.map { String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), $0) } ?? "--"
+                return store.latestLeanMassKg.map { String(format: "%.1f kg", locale: AppFormatters.esLocale, $0) } ?? "--"
             case .bloodPressure:
                 return store.latestBloodPressure.map { "\($0.sys)/\($0.dia) mmHg" } ?? "--"
             }
@@ -144,7 +144,7 @@ struct BodyCompositionDetailScreen: View {
                                 }
                                 Spacer(minLength: 6)
                                 if let delta = deltaVal {
-                                    let fmt = String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)
+                                    let fmt = String(format: "%+.1f %@", locale: AppFormatters.esLocale, delta, kind.unit)
                                     Text(fmt)
                                         .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                         .monospacedDigit()
@@ -212,9 +212,9 @@ struct BodyCompositionDetailScreen: View {
                             }
 
                             HStack(spacing: 10) {
-                                statChip("Media", val: avgVal.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
-                                statChip("Mínimo", val: minVal.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
-                                statChip("Máximo", val: maxVal.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
+                                statChip("Media", val: avgVal.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0) } ?? "--")
+                                statChip("Mínimo", val: minVal.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0) } ?? "--")
+                                statChip("Máximo", val: maxVal.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0) } ?? "--")
                             }
                         }
                         .padding(16)
@@ -432,11 +432,11 @@ private struct BodyMetricGlossyLineChart: View {
             }
 
             VStack(alignment: .trailing) {
-                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), hi))
+                Text(String(format: "%.1f", locale: AppFormatters.esLocale, hi))
                 Spacer()
-                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), mid))
+                Text(String(format: "%.1f", locale: AppFormatters.esLocale, mid))
                 Spacer()
-                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), lo))
+                Text(String(format: "%.1f", locale: AppFormatters.esLocale, lo))
             }
             .font(ImprovingFont.caption(10.5))
             .monospacedDigit()
@@ -505,7 +505,7 @@ struct ManualScaleLoggerSheet: View {
                                     .font(ImprovingFont.body(14))
                                     .foregroundColor(AiRedesignPalette.textPrimary)
                                     .tint(DetailSemanticColors.recoveryGreen)
-                                    .environment(\.locale, Locale(identifier: "es_ES"))
+                                    .environment(\.locale, AppFormatters.esLocale)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                             }
@@ -1074,7 +1074,7 @@ struct LabBiomarkerBarRow: View {
 
     private func formattedDelta(_ d: Double) -> String {
         if abs(d) < 0.05 { return "0,0 años" }
-        return String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), d)
+        return String(format: "%+.1f años", locale: AppFormatters.esLocale, d)
     }
 
     private func deltaTint(_ d: Double) -> Color {
@@ -1092,7 +1092,7 @@ struct LabBiomarkerBarRow: View {
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundColor(AiRedesignPalette.textPrimary)
                     if let lo = item.refMin, let hi = item.refMax {
-                        Text(String(format: "Ref: %.1f – %.1f %@", locale: Locale(identifier: "es_ES"), lo, hi, item.unit))
+                        Text(String(format: "Ref: %.1f – %.1f %@", locale: AppFormatters.esLocale, lo, hi, item.unit))
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(AiRedesignPalette.textMuted)
                     } else {
@@ -1104,7 +1104,7 @@ struct LabBiomarkerBarRow: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2.5) {
                     HStack(spacing: 6) {
-                        Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), item.value, item.unit))
+                        Text(String(format: "%.1f %@", locale: AppFormatters.esLocale, item.value, item.unit))
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(AiRedesignPalette.textPrimary)
@@ -1422,7 +1422,7 @@ struct BioLongevityMetricDetailScreen: View {
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                             Spacer(minLength: 4)
-                            Text(abs(ageDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), ageDelta))
+                            Text(abs(ageDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: AppFormatters.esLocale, ageDelta))
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(ageDeltaColor)
@@ -1613,7 +1613,7 @@ struct LabBiomarkerDetailSheet: View {
                     AiSurfaceCard(cornerRadius: 22, ambientTint: accent) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(alignment: .firstTextBaseline) {
-                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), biomarker.value))
+                                Text(String(format: "%.1f", locale: AppFormatters.esLocale, biomarker.value))
                                     .font(.system(size: 34, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
@@ -1632,7 +1632,7 @@ struct LabBiomarkerDetailSheet: View {
                             LabBiomarkerBarRow(item: biomarker, ageDeltaYears: ageDeltaYears)
 
                             if let lo = biomarker.refMin, let hi = biomarker.refMax {
-                                Text(String(format: "Rango clínico de referencia: %.1f – %.1f %@ · Categoría: %@", locale: Locale(identifier: "es_ES"), lo, hi, biomarker.unit, biomarker.category))
+                                Text(String(format: "Rango clínico de referencia: %.1f – %.1f %@ · Categoría: %@", locale: AppFormatters.esLocale, lo, hi, biomarker.unit, biomarker.category))
                                     .font(ImprovingFont.caption(12))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                             }
@@ -1659,7 +1659,7 @@ struct LabBiomarkerDetailSheet: View {
                                                 .foregroundColor(AiRedesignPalette.textMuted)
                                         }
                                         Spacer()
-                                        Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), row.item.value, row.item.unit))
+                                        Text(String(format: "%.1f %@", locale: AppFormatters.esLocale, row.item.value, row.item.unit))
                                             .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                             .monospacedDigit()
                                             .foregroundColor(row.item.status.color)

@@ -100,6 +100,14 @@ struct Timeline24hChart: View {
                                 }
 
                                 if samples.count >= 2 {
+                                    // Batch up to ~288 segments into 5–6 grouped paths (~60× fewer GPU stroke calls, identical pixels!)
+                                    var pathA = Path() // Energy: green / Stress: teal
+                                    var pathB = Path() // Energy: amber / Stress: green
+                                    var pathC = Path() // Energy: orange / Stress: amber
+                                    var pathD = Path() // Stress: coral
+                                    var pathWkNormal = Path() // Workout orange (2.4 pt)
+                                    var pathWkHigh = Path() // Stress workout red (2.4 pt)
+
                                     for i in 0..<(samples.count - 1) {
                                         let a = samples[i]
                                         let b = samples[i + 1]
@@ -108,24 +116,62 @@ struct Timeline24hChart: View {
                                         let avg = (a.value + b.value) / 2.0
                                         let midMin = (a.minuteOfDay + b.minuteOfDay) / 2
                                         let inWkBand = (a.isWorkout == true || b.isWorkout == true) || workoutWindows.contains(where: { $0.rangeMinutes.contains(midMin) })
-                                        let segColor: Color
+                                        let pA = CGPoint(x: xForMinute(a.minuteOfDay), y: yFor(a.value))
+                                        let pB = CGPoint(x: xForMinute(b.minuteOfDay), y: yFor(b.value))
+
                                         if isEnergy {
                                             if inWkBand {
-                                                segColor = Color(hex: 0xFB923C)
+                                                pathWkNormal.move(to: pA)
+                                                pathWkNormal.addLine(to: pB)
+                                            } else if avg >= 55 {
+                                                pathA.move(to: pA)
+                                                pathA.addLine(to: pB)
+                                            } else if avg >= 32 {
+                                                pathB.move(to: pA)
+                                                pathB.addLine(to: pB)
                                             } else {
-                                                segColor = avg >= 55 ? BevelColors.greenPrimary : (avg >= 32 ? BevelColors.amberStart : BevelColors.orangeEnd)
+                                                pathC.move(to: pA)
+                                                pathC.addLine(to: pB)
                                             }
                                         } else {
                                             if inWkBand {
-                                                segColor = avg >= 70 ? Color(hex: 0xEF4444) : Color(hex: 0xFB923C)
+                                                if avg >= 70 {
+                                                    pathWkHigh.move(to: pA)
+                                                    pathWkHigh.addLine(to: pB)
+                                                } else {
+                                                    pathWkNormal.move(to: pA)
+                                                    pathWkNormal.addLine(to: pB)
+                                                }
+                                            } else if avg < 25 {
+                                                pathA.move(to: pA)
+                                                pathA.addLine(to: pB)
+                                            } else if avg < 45 {
+                                                pathB.move(to: pA)
+                                                pathB.addLine(to: pB)
+                                            } else if avg < 68 {
+                                                pathC.move(to: pA)
+                                                pathC.addLine(to: pB)
                                             } else {
-                                                segColor = avg < 25 ? BevelColors.tealLow : (avg < 45 ? BevelColors.greenPrimary : (avg < 68 ? BevelColors.amberStart : BevelColors.coralHigh))
+                                                pathD.move(to: pA)
+                                                pathD.addLine(to: pB)
                                             }
                                         }
-                                        var seg = Path()
-                                        seg.move(to: CGPoint(x: xForMinute(a.minuteOfDay), y: yFor(a.value)))
-                                        seg.addLine(to: CGPoint(x: xForMinute(b.minuteOfDay), y: yFor(b.value)))
-                                        ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: inWkBand ? 2.4 : 2.0, lineCap: .round))
+                                    }
+
+                                    let baseStyle = StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                                    let wkStyle = StrokeStyle(lineWidth: 2.4, lineCap: .round)
+                                    if isEnergy {
+                                        if !pathA.isEmpty { ctx.stroke(pathA, with: .color(BevelColors.greenPrimary), style: baseStyle) }
+                                        if !pathB.isEmpty { ctx.stroke(pathB, with: .color(BevelColors.amberStart), style: baseStyle) }
+                                        if !pathC.isEmpty { ctx.stroke(pathC, with: .color(BevelColors.orangeEnd), style: baseStyle) }
+                                        if !pathWkNormal.isEmpty { ctx.stroke(pathWkNormal, with: .color(Color(hex: 0xFB923C)), style: wkStyle) }
+                                    } else {
+                                        if !pathA.isEmpty { ctx.stroke(pathA, with: .color(BevelColors.tealLow), style: baseStyle) }
+                                        if !pathB.isEmpty { ctx.stroke(pathB, with: .color(BevelColors.greenPrimary), style: baseStyle) }
+                                        if !pathC.isEmpty { ctx.stroke(pathC, with: .color(BevelColors.amberStart), style: baseStyle) }
+                                        if !pathD.isEmpty { ctx.stroke(pathD, with: .color(BevelColors.coralHigh), style: baseStyle) }
+                                        if !pathWkNormal.isEmpty { ctx.stroke(pathWkNormal, with: .color(Color(hex: 0xFB923C)), style: wkStyle) }
+                                        if !pathWkHigh.isEmpty { ctx.stroke(pathWkHigh, with: .color(Color(hex: 0xEF4444)), style: wkStyle) }
                                     }
                                 } else if let only = samples.first {
                                     let pt = CGPoint(x: xForMinute(only.minuteOfDay), y: yFor(only.value))
@@ -191,7 +237,7 @@ struct Timeline24hChart: View {
                                     let targetMin = Double(frac) * 1440.0
                                     if let nearest = samples.enumerated().min(by: { abs(Double($0.element.minuteOfDay) - targetMin) < abs(Double($1.element.minuteOfDay) - targetMin) }) {
                                         if selectedIdx != nearest.offset {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             selectedIdx = nearest.offset
                                         }
                                     }
@@ -628,7 +674,7 @@ struct OvernightVitalChart: View {
                     let deltaPart: String = {
                         guard let refVal = referenceLineValue, refVal.isFinite else { return "" }
                         let diff = pt.value - refVal
-                        return String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), diff, unit)
+                        return String(format: "%+.1f %@", locale: AppFormatters.esLocale, diff, unit)
                     }()
                     HStack(spacing: 7) {
                         Text(timeLabel(pt))
@@ -636,7 +682,7 @@ struct OvernightVitalChart: View {
                             .fontWeight(.bold)
                             .monospacedDigit()
                             .foregroundColor(BevelColors.textPrimary)
-                        Text("\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), pt.value)) \(unit)")
+                        Text("\(String(format: "%.1f", locale: AppFormatters.esLocale, pt.value)) \(unit)")
                             .font(ImprovingFont.cardTitle(12.5))
                             .monospacedDigit()
                             .foregroundColor(accent)
@@ -841,10 +887,10 @@ struct OvernightVitalChart: View {
                                 let deltaPart: String = {
                                     guard let refVal = referenceLineValue, refVal.isFinite else { return "" }
                                     let diff = pt.value - refVal
-                                    return String(format: " (%+.1f)", locale: Locale(identifier: "es_ES"), diff)
+                                    return String(format: " (%+.1f)", locale: AppFormatters.esLocale, diff)
                                 }()
                                 HStack(spacing: 5) {
-                                    Text("\(timeLabel(pt)) · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), pt.value)) \(unit)\(deltaPart)")
+                                    Text("\(timeLabel(pt)) · \(String(format: "%.1f", locale: AppFormatters.esLocale, pt.value)) \(unit)\(deltaPart)")
                                         .font(ImprovingFont.caption(11))
                                         .fontWeight(.bold)
                                         .monospacedDigit()
@@ -876,7 +922,7 @@ struct OvernightVitalChart: View {
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = samples.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                         if selectedIdx != nearest {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             selectedIdx = nearest
                                         }
                                     }

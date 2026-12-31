@@ -230,18 +230,18 @@ struct CardioMetricDetailScreen: View {
 
         let chartFormatter: (Double) -> String = { v in
             switch selectedActivityKpi {
-            case 0: return String(format: "%.1fh", locale: Locale(identifier: "es_ES"), v)
-            case 1: return String(format: "%.1f km", locale: Locale(identifier: "es_ES"), v)
+            case 0: return String(format: "%.1fh", locale: AppFormatters.esLocale, v)
+            case 1: return String(format: "%.1f km", locale: AppFormatters.esLocale, v)
             case 2: return "\(Int(v.rounded())) m"
             case 3: return "\(Int(v.rounded())) kcal"
             case 4:
                 let totalSec = max(Int((v * 60.0).rounded()), 0)
                 return String(format: "%d:%02d/km", totalSec / 60, totalSec % 60)
-            case 5: return String(format: "%.1f km/h", locale: Locale(identifier: "es_ES"), v)
+            case 5: return String(format: "%.1f km/h", locale: AppFormatters.esLocale, v)
             case 6: return "\(Int(v.rounded())) ppm"
             case 7: return "\(Int(v.rounded())) W"
             case 8: return "\(Int(v.rounded())) rpm"
-            default: return String(format: "%.1fh", locale: Locale(identifier: "es_ES"), v)
+            default: return String(format: "%.1fh", locale: AppFormatters.esLocale, v)
             }
         }
 
@@ -263,7 +263,7 @@ struct CardioMetricDetailScreen: View {
             let durStr = String(format: "%@%d:%02d h", sign, dAbs / 60, dAbs % 60)
             if abs(distDelta) >= 0.1 {
                 let dSign = distDelta >= 0 ? "+" : "−"
-                let distStr = String(format: "%@%.2f km", locale: Locale(identifier: "es_ES"), dSign, abs(distDelta))
+                let distStr = String(format: "%@%.2f km", locale: AppFormatters.esLocale, dSign, abs(distDelta))
                 return "\(durStr) y \(distStr) frente al período anterior."
             }
             return "\(durStr) y \(curKcal) kcal acumuladas en este período."
@@ -358,8 +358,8 @@ struct CardioMetricDetailScreen: View {
                                 )
                                 activityKpiCard(
                                     idx: 1, title: "Distancia",
-                                    value: curDist > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), curDist) : "Sin datos",
-                                    deltaText: curDist > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), abs(distDelta)) : nil,
+                                    value: curDist > 0 ? String(format: "%.2f km", locale: AppFormatters.esLocale, curDist) : "Sin datos",
+                                    deltaText: curDist > 0 ? String(format: "%.2f km", locale: AppFormatters.esLocale, abs(distDelta)) : nil,
                                     isUp: distDelta >= 0
                                 )
                                 activityKpiCard(
@@ -385,7 +385,7 @@ struct CardioMetricDetailScreen: View {
                                 )
                                 activityKpiCard(
                                     idx: 5, title: "Velocidad",
-                                    value: speedKmh.map { String(format: "%.1f km/h", locale: Locale(identifier: "es_ES"), $0) } ?? "Sin datos",
+                                    value: speedKmh.map { String(format: "%.1f km/h", locale: AppFormatters.esLocale, $0) } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                                 activityKpiCard(
@@ -547,7 +547,7 @@ struct CardioMetricDetailScreen: View {
         let insightShort: String = {
             guard rec != nil else { return "Realiza caminatas o carreras al aire libre para estimarlo." }
             if let d = d30 {
-                return String(format: "%+.1f puntos en los últimos 30 días.", locale: Locale(identifier: "es_ES"), d)
+                return String(format: "%+.1f puntos en los últimos 30 días.", locale: AppFormatters.esLocale, d)
             }
             return eval?.cohortSubtitle ?? "Capacidad aeróbica registrada."
         }()
@@ -555,8 +555,8 @@ struct CardioMetricDetailScreen: View {
             guard let r = rec, let e = eval else {
                 return "Realiza caminatas o carreras al aire libre con Apple Watch o banda compatible para registrar tu VO2 máximo."
             }
-            let dTxt = d30.map { String(format: " Varió %+.1f mL/kg·min en 30 días.", locale: Locale(identifier: "es_ES"), $0) } ?? ""
-            return "Tu VO2 máximo está en \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), r.value)) dentro de la banda \(e.categoryTitle) (\(e.cohortSubtitle)).\(dTxt)"
+            let dTxt = d30.map { String(format: " Varió %+.1f mL/kg·min en 30 días.", locale: AppFormatters.esLocale, $0) } ?? ""
+            return "Tu VO2 máximo está en \(String(format: "%.1f", locale: AppFormatters.esLocale, r.value)) dentro de la banda \(e.categoryTitle) (\(e.cohortSubtitle)).\(dTxt)"
         }()
 
         return ScrollView(showsIndicators: false) {
@@ -579,7 +579,7 @@ struct CardioMetricDetailScreen: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(rec.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0.value) } ?? "Sin datos")
+                                Text(rec.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0.value) } ?? "Sin datos")
                                     .font(.system(size: rec != nil ? 34 : 24, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(rec != nil ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
@@ -603,7 +603,7 @@ struct CardioMetricDetailScreen: View {
                             dates: win.shortLabels,
                             lineStartColor: DetailSemanticColors.strainWarm,
                             lineEndColor: DetailSemanticColors.strainWarm,
-                            valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
+                            valueFormatter: { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }
                         )
 
                         FitnessRangeControlBar(
@@ -664,7 +664,7 @@ struct CardioMetricDetailScreen: View {
 
                                     Spacer(minLength: 4)
 
-                                    Text(row.delta.map { String(format: "%+.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "—")
+                                    Text(row.delta.map { String(format: "%+.1f", locale: AppFormatters.esLocale, $0) } ?? "—")
                                         .font(.system(size: 14, weight: .bold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundColor(trendLabelAndColor.1 == AiRedesignPalette.textSecondary ? AiRedesignPalette.textPrimary : trendLabelAndColor.1)
@@ -751,39 +751,11 @@ struct CardioMetricDetailScreen: View {
         let rec = store.latestHrRecoveryRecord
         let eval = rec.map { WhoopPhysiologyEngine.standardizeHrRecovery($0.value, profile: store.userProfile) }
 
-        let insightTitle: String = {
-            guard let e = eval else { return "Sin lecturas de HRR" }
-            return "HRR en rango \(e.categoryTitle)"
-        }()
-        let insightShort: String = {
-            guard let r = rec else { return "Registra entrenamientos con pulso para calcular tu recuperación." }
-            return "Descenso de \(Int(r.value.rounded())) ppm al minuto tras esfuerzo."
-        }()
-        let insightLong: String = {
-            guard let r = rec, let e = eval else {
-                return AppDistributionChannel.supportsProprietaryWearableProtocols
-                    ? "Tras tus sesiones con Apple Watch, WHOOP o Helio Strap, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
-                    : "Tras tus sesiones con Apple Watch o un sensor cardíaco Bluetooth, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
-            }
-            return "Tu última recuperación de frecuencia cardíaca fue de \(Int(r.value.rounded())) ppm (\(e.categoryTitle))." + (avgHrr.map { " El promedio del período seleccionado se sitúa en \($0) ppm." } ?? "")
-        }()
-
         return ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "Recuperación de frecuencia cardíaca")
 
                 activityFilterChipsBar
-
-                if store.shouldShowEmbeddedAiMessages {
-                    metricInsightBanner(
-                        icon: "heart",
-                        iconTint: eval?.activeColor ?? DetailSemanticColors.recoveryGreen,
-                        iconBg: (eval?.activeColor ?? DetailSemanticColors.recoveryGreen).opacity(AiRedesignPalette.isDark ? 0.18 : 0.14),
-                        title: insightTitle,
-                        shortText: insightShort,
-                        longText: insightLong
-                    )
-                }
 
                 AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1136,32 +1108,11 @@ struct CardioMetricDetailScreen: View {
             "Esfuerzo máximo para sprints cortos y pico anaeróbico."
         ]
 
-        let insightTitle = totalM == 0 ? "Sin zonas registradas" : (dominantIdx <= 2 ? "Mucho movimiento suave" : "Buena carga cardiovascular")
-        let domMins = minutes6[dominantIdx]
-        let domText = domMins >= 60 ? "\(domMins / 60) h \(domMins % 60) min" : "\(domMins) min"
-        let insightShort = totalM == 0
-            ? "Todavía no se acumularon minutos por zonas en este período."
-            : "\(domText) en Zona \(dominantIdx) favoreciendo \(dominantIdx <= 2 ? "recuperación" : "adaptación")."
-        let insightLong = totalM == 0
-            ? "Todavía no se acumularon minutos por zonas en este período."
-            : "Tu zona predominante es Zona \(dominantIdx) con \(domText) (\(bpmRanges[dominantIdx].low)–\(bpmRanges[dominantIdx].high) ppm). Total acumulado: \(totalM / 60) h \(totalM % 60) min."
-
         return ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "Zonas de frecuencia cardíaca")
 
                 activityFilterChipsBar
-
-                if store.shouldShowEmbeddedAiMessages {
-                    metricInsightBanner(
-                        icon: "waveform.path.ecg",
-                        iconTint: AiRedesignPalette.primaryAccent,
-                        iconBg: AiRedesignPalette.bluePillBg,
-                        title: insightTitle,
-                        shortText: insightShort,
-                        longText: insightLong
-                    )
-                }
 
                 AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -1342,7 +1293,7 @@ struct CardioMetricDetailScreen: View {
         }()
         let fmt: (Double) -> String = { v in
             if selectedStrengthKpi == 1 {
-                return v >= 1000 ? String(format: "%.2fk", locale: Locale(identifier: "es_ES"), v / 1000.0) : "\(Int(v.rounded()))"
+                return v >= 1000 ? String(format: "%.2fk", locale: AppFormatters.esLocale, v / 1000.0) : "\(Int(v.rounded()))"
             }
             return "\(Int(v.rounded()))"
         }

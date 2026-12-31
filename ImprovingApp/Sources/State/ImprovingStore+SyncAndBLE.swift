@@ -535,49 +535,65 @@ extension ImprovingStore {
 
     func scanAutoSyncInboxIfNeeded(force: Bool = false, showBanner: Bool = false) {
         // Never silently drop a fresh sync event while another scan is still running: queue it!
-        if isAutoSyncing {
+        if isAutoSyncing || isScanningAutoSyncInbox {
             let prev = pendingInboxRescan
             pendingInboxRescan = (force: (prev?.force ?? false) || force, showBanner: (prev?.showBanner ?? false) || showBanner)
             return
         }
-        let files = ShortcutsHealthSyncImporter.discoverInboxFiles()
-        let pending: [(URL, String)] = files.compactMap { url in
-            let sig = ShortcutsHealthSyncImporter.fileSignature(for: url)
-            let alreadySeen = processedAutoSyncSignatures.contains(sig)
-            if !force && alreadySeen { return nil }
-            // On forced refresh (pull-to-refresh / shortcut callback), avoid re-parsing multi-MB exportar.zip archives whose signature didn't change!
-            if force && alreadySeen && !ShortcutsHealthSyncImporter.isLightweightAutoSyncFile(url: url) {
-                return nil
-            }
-            return (url, sig)
-        }
-        guard !pending.isEmpty else {
-            if force {
-                let hhmm = Self.currentHHMM()
-                autoSyncStatusText = "Revisado a las \(hhmm) · Sin archivos nuevos en Atajos/Carpeta"
-                if showBanner {
-                    presentSyncBanner(.synced("Sincronizado"), autoDismissAfter: 1.8)
-                }
-            }
-            return
-        }
-
-        isAutoSyncing = true
-        autoSyncStatusText = "Sincronizando desde Atajos / Carpeta..."
-        if showBanner || syncBannerState != .hidden {
-            presentSyncBanner(.syncing("Sincronizando…"))
-        }
+        isScanningAutoSyncInbox = true
+        let seenSigsSnapshot = processedAutoSyncSignatures
         let profileSnapshot = userProfile
         let priorSnapshot = realHistory
-        let pendingURLs = pending.map(\.0)
-        let pendingSigs = pending.map(\.1)
-        let newestFileName = pendingURLs.last?.lastPathComponent ?? "Atajos"
 
-        let sigKey = pendingSigs.sorted().joined(separator: "|")
+        // Offload directory enumeration + stat() signature checks off MainActor so foreground resume NEVER stalls!
+        Task.detached(priority: .utility) { [weak self] in
+            let files = ShortcutsHealthSyncImporter.discoverInboxFiles()
+            let pending: [(URL, String)] = files.compactMap { url in
+                let sig = ShortcutsHealthSyncImporter.fileSignature(for: url)
+                let alreadySeen = seenSigsSnapshot.contains(sig)
+                if !force && alreadySeen { return nil }
+                if force && alreadySeen && !ShortcutsHealthSyncImporter.isLightweightAutoSyncFile(url: url) {
+                    return nil
+                }
+                return (url, sig)
+            }
+            guard !pending.isEmpty else {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isScanningAutoSyncInbox = false
+                    if force {
+                        let hhmm = Self.currentHHMM()
+                        self.autoSyncStatusText = "Revisado a las \(hhmm) · Sin archivos nuevos en Atajos/Carpeta"
+                        if showBanner {
+                            self.presentSyncBanner(.synced("Sincronizado"), autoDismissAfter: 1.8)
+                        }
+                    }
+                    if let queued = self.pendingInboxRescan {
+                        self.pendingInboxRescan = nil
+                        self.scanAutoSyncInboxIfNeeded(force: queued.force, showBanner: queued.showBanner)
+                    }
+                }
+                return
+            }
 
-        Task.detached(priority: .userInitiated) {
+            let pendingURLs = pending.map(\.0)
+            let pendingSigs = pending.map(\.1)
+            let newestFileName = pendingURLs.last?.lastPathComponent ?? "Atajos"
+            let sigKey = pendingSigs.sorted().joined(separator: "|")
+
+            await MainActor.run {
+                guard let self else { return }
+                self.isAutoSyncing = true
+                self.autoSyncStatusText = "Sincronizando desde Atajos / Carpeta..."
+                if showBanner || self.syncBannerState != .hidden {
+                    self.presentSyncBanner(.syncing("Sincronizando…"))
+                }
+            }
+
             let result = WhoopExportImporter.importURLs(pendingURLs, profile: profileSnapshot, priorHistory: priorSnapshot)
             await MainActor.run {
+                guard let self else { return }
+                self.isScanningAutoSyncInbox = false
                 self.isAutoSyncing = false
                 if !result.days.isEmpty {
                     self.inboxRetryCountBySignature.removeValue(forKey: sigKey)
@@ -885,8 +901,12 @@ extension ImprovingStore {
 
     /// Verified 90-day observed workout peak HR (0 when no sustained peak exceeds Tanaka).
     var observedPeakHrBpm90d: Int {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedObservedPeakHrBpm90d { return hit }
         let recent90 = Array(activeHistory.keys.sorted().suffix(90)).compactMap { activeHistory[$0] }
-        return WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: recent90, profile: userProfile)
+        let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: recent90, profile: userProfile)
+        cachedObservedPeakHrBpm90d = peak
+        return peak
     }
 
     /// Auto-calibrated personal Max HR combining Tanaka age norm with verified 90-day observed workout peaks.
@@ -1066,7 +1086,7 @@ extension ImprovingStore {
         var current = activeHistory[targetIso]?.workouts.first(where: { $0.id == workout.id }) ?? workout
         var mutated = false
 
-        let lowCat = "\(current.title) \(current.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let lowCat = "\(current.title) \(current.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         let isPotentiallyOutdoor = !lowCat.contains("indoor") && !lowCat.contains("cinta") && !lowCat.contains("fuerza")
             && (lowCat.contains("bici") || lowCat.contains("ciclism") || lowCat.contains("carrera") || lowCat.contains("run") || lowCat.contains("caminat") || lowCat.contains("sender"))
         let samplePeakMismatch: Bool = {
@@ -1336,8 +1356,12 @@ extension ImprovingStore {
     ) {
         realHistory = reconciled
         _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
-        physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
-        hasImportedOrPairedRealData = true
+        if physiologyCalibrationVersion != Self.currentPhysiologyCalibrationVersion {
+            physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+        }
+        if !hasImportedOrPairedRealData {
+            hasImportedOrPairedRealData = true
+        }
         clearPreviewSeededArtifactsOnRealData()
         dataRevision += 1
         if triggerNapNotifications {
@@ -1349,9 +1373,10 @@ extension ImprovingStore {
         }
         if persist {
             persistState()
+        } else {
+            publishWidgetSnapshot(triggerReload: true, forceReload: false)
         }
         refreshSmartNotificationSchedules(promptPermission: false)
-        publishWidgetSnapshot(triggerReload: true, forceReload: false)
         if customPersistenceURL == nil {
             friendsService.syncMyBiometricsIfNeeded(from: self)
         }
@@ -4384,44 +4409,58 @@ extension ImprovingStore {
             UserDefaults.standard.set(true, forKey: Self.helioHrvBackfillV1DefaultsKey)
         }
         let nowEp = Date().timeIntervalSince1970
+        let profileSnap = userProfile
+        let placementBicep = helioTelemetry.placementIsBicep
+        let autoWorkoutEnabled = notificationSettings.autoHelioWorkoutDetectionEnabled
         var knownSleepSpans: [String: ClosedRange<Int64>] = [:]
+        knownSleepSpans.reserveCapacity(watchRawByDate.count)
         for (iso, raw) in watchRawByDate {
             if let s = raw.sleepSession?.startEpochSec, let e = raw.sleepSession?.endEpochSec, e > s {
                 knownSleepSpans[iso] = s...e
             }
         }
-        let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(
-            from: bundle,
-            profile: userProfile,
-            placementIsBicep: helioTelemetry.placementIsBicep,
-            autoWorkoutDetectionEnabled: notificationSettings.autoHelioWorkoutDetectionEnabled,
-            knownSleepSpansByDate: knownSleepSpans,
-            nowEpoch: nowEp
-        )
-        guard !snapshots.isEmpty else {
-            helioTelemetry.lastDirectSyncDate = Date()
-            return
-        }
-        var totalAutoWorkouts = 0
-        for (iso, incoming) in snapshots {
-            totalAutoWorkouts += incoming.workouts.count
-            watchRawByDate[iso] = WatchRawDaySnapshot.mergeNonRegressively(
-                existing: watchRawByDate[iso],
-                incoming: incoming,
-                allowExplicitClear: false
+        let knownSpansImmutable = knownSleepSpans
+
+        // Offload multi-day 1-min + 1 Hz Helio aggregation off MainActor for silky 120 FPS BLE sync!
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+                from: bundle,
+                profile: profileSnap,
+                placementIsBicep: placementBicep,
+                autoWorkoutDetectionEnabled: autoWorkoutEnabled,
+                knownSleepSpansByDate: knownSpansImmutable,
+                nowEpoch: nowEp
             )
-        }
-        helioTelemetry.lastDirectSyncDate = Date()
-        if !hasImportedOrPairedRealData {
-            hasImportedOrPairedRealData = true
-            clearPreviewSeededArtifactsOnRealData()
-        }
-        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
-        pushWatchSnapshotNow(force: true)
-        let wkNote = totalAutoWorkouts > 0 ? " · \(totalAutoWorkouts) entreno(s)" : ""
-        appendHelioBleLog("✓ \(snapshots.count) días actualizados desde la memoria interna de Helio Strap\(wkNote).")
-        if helioTelemetry.autoExportHealthKitEnabled {
-            exportHelioDataToAppleHealthNow(daysBack: 7)
+            await MainActor.run {
+                guard let self else { return }
+                guard !snapshots.isEmpty else {
+                    self.helioTelemetry.lastDirectSyncDate = Date()
+                    return
+                }
+                var updatedRaw = self.watchRawByDate
+                var totalAutoWorkouts = 0
+                for (iso, incoming) in snapshots {
+                    totalAutoWorkouts += incoming.workouts.count
+                    updatedRaw[iso] = WatchRawDaySnapshot.mergeNonRegressively(
+                        existing: updatedRaw[iso],
+                        incoming: incoming,
+                        allowExplicitClear: false
+                    )
+                }
+                // Single batched assignment triggers only ONE `@Observable` & `watchRawRevision` update!
+                self.watchRawByDate = updatedRaw
+                self.helioTelemetry.lastDirectSyncDate = Date()
+                if !self.hasImportedOrPairedRealData {
+                    self.hasImportedOrPairedRealData = true
+                    self.clearPreviewSeededArtifactsOnRealData()
+                }
+                self.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+                let wkNote = totalAutoWorkouts > 0 ? " · \(totalAutoWorkouts) entreno(s)" : ""
+                self.appendHelioBleLog("✓ \(snapshots.count) días actualizados desde la memoria interna de Helio Strap\(wkNote).")
+                if self.helioTelemetry.autoExportHealthKitEnabled {
+                    self.exportHelioDataToAppleHealthNow(daysBack: 7)
+                }
+            }
         }
     }
 

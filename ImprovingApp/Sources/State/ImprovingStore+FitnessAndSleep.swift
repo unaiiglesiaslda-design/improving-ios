@@ -559,14 +559,139 @@ extension ImprovingStore {
         pushWatchSnapshotNow(force: true)
     }
 
+    /// Detects whether the user has already woken up and completed the sleep cycle associated with `wakeIso`,
+    /// so an explicit "Apagar luces" timestamp never keeps the app or CORE mascot stuck in night mode into the afternoon.
+    /// Note: The raw timestamp in `bedtimeLightsOutEpochByWakeDate[wakeIso]` is preserved intact for sleep-latency calculations!
+    func hasFinishedSleepCycle(forWakeIso wakeIso: String, since lightsOut: Date, now: Date = Date()) -> Bool {
+        let lightsOutEp = lightsOut.timeIntervalSince1970
+        let nowEp = now.timeIntervalSince1970
+
+        // 1. Smart Alarm already fired/dismissed after lights-out
+        if helioSmartAlarmLastFiredDateIso == wakeIso {
+            return true
+        }
+        if notificationSettings.smartAlarmWakeHistory.contains(where: {
+            $0.dateIso == wakeIso && $0.actualWakeDate > lightsOut
+        }) {
+            return true
+        }
+
+        // 2. Real sleep or recovery is already recorded for `wakeIso`
+        if let day = realHistory[wakeIso] ?? activeHistory[wakeIso] {
+            if validRecoveryPct(for: day) != nil {
+                return true
+            }
+            if day.hasRecordedSleep || (day.asleepMinutes ?? 0) >= RealBiometricDaySummary.minimumPrimarySleepMinutes {
+                if let endSec = day.sleepSession?.endEpochSec {
+                    let endEp = Double(endSec)
+                    if endEp > lightsOutEp && endEp <= nowEp + 600 {
+                        return true
+                    }
+                } else {
+                    return true
+                }
+            }
+            // 3. Daytime workout started >= 2h after lights-out
+            if day.workouts.contains(where: { wk in
+                if let st = wk.startEpochSec {
+                    return Double(st) > lightsOutEp + 2 * 3600
+                }
+                return false
+            }) {
+                return true
+            }
+            // 4. Meaningful daytime ambulation (>= 120 steps once >= 4h past lights-out)
+            if let steps = day.stepsCount, steps >= 120, (nowEp - lightsOutEp) >= 4 * 3600 {
+                return true
+            }
+        }
+
+        return false
+    }
+
     func activeLightsOutDate(now: Date = Date()) -> Date? {
         let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: now)
         if let ep = notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso] {
             let d = Date(timeIntervalSince1970: ep)
             let age = now.timeIntervalSince(d)
-            if age >= -60 && age <= 14 * 3600 { return d }
+            if age >= -60 && age <= 14 * 3600 {
+                if hasFinishedSleepCycle(forWakeIso: wakeIso, since: d, now: now) {
+                    return nil
+                }
+                return d
+            }
         }
         return nil
+    }
+
+    /// True ONLY when viewing Today and the user has an active, unfinished Lights-Out bedtime session.
+    func isBedtimeRestModeActive(now: Date = Date()) -> Bool {
+        guard dayOffset == 0 else { return false }
+        return activeLightsOutDate(now: now) != nil
+    }
+
+    /// Single source of truth for CORE mascot visual state across Launch, Home, Tab Bar, Diario, Fitness, and Coach Chat.
+    /// Connects all 14 real-data physiological & AI states (excluding immuneAlert per user preference) and reacts immediately
+    /// to live workouts, vagal breathing, morning calibration, stress, body battery, overreaching, HRV peak window, and recovery.
+    func liveCoreMascotState(
+        isThinking: Bool = false,
+        isVoiceCall: Bool = false,
+        justCompletedGoal: Bool = false,
+        now: Date = Date()
+    ) -> CoreMascotState {
+        let avail = dataAvailability
+        let isToday = (dayOffset == 0)
+
+        let liveWorkoutOn = liveStrengthSession.isSessionActive
+            || helioLiveWorkout.isActive
+            || liveBiofeedback.cardioActive
+        let vagalBreathingOn = liveBiofeedback.vagalActive
+
+        let morningSyncing: Bool = isToday && (
+            whoopOffloadingHistory
+            || ((helioConnected || helioHasSavedStrap) && helioTelemetry.isSyncingDirectHistory)
+            || (!avail.hasRecoveryData && morningLockDisplayStatus?.isProvisional == true)
+        )
+
+        let highStressOn: Bool = isToday && avail.hasStressData && currentStressScore >= 72
+        let lowBatteryOn: Bool = isToday && avail.hasEnergyData && energyPercent > 0 && energyPercent < 20
+
+        let overreachingOn: Bool = isToday && (
+            autoDeloadModeActive
+            || {
+                guard avail.hasStrainData && strainPercent > 0 else { return false }
+                let optimalUpperPct = Int((optimalEffortRange.upperBound * 100.0).rounded())
+                return optimalUpperPct > 0 && strainPercent > optimalUpperPct + 8
+            }()
+        )
+
+        let peakWindowOn: Bool = avail.hasRecoveryData
+            && recoveryPercent >= 80
+            && hrvStabilityAndPeak(for: selectedDateIso).isPeakSupercompensationWindow
+
+        let deepRestCalmOn: Bool = isToday
+            && avail.hasStressData
+            && currentStressScore > 0
+            && currentStressScore <= 18
+
+        return CoreMascotState.resolve(
+            recoveryPct: avail.hasRecoveryData ? recoveryPercent : nil,
+            hasRecoveryData: avail.hasRecoveryData,
+            isThinking: isThinking,
+            isVoiceCall: isVoiceCall,
+            justCompletedGoal: justCompletedGoal,
+            isSleepBedtimeActive: isBedtimeRestModeActive(now: now),
+            isLiveWorkoutActive: liveWorkoutOn,
+            isVagalBreathingActive: vagalBreathingOn,
+            isMorningCalibrating: morningSyncing,
+            isHighStressActive: highStressOn,
+            isLowBatteryCritical: lowBatteryOn,
+            isOverreachingActive: overreachingOn,
+            isPeakWindowActive: peakWindowOn,
+            isDeepRestCalm: deepRestCalmOn,
+            respectNightClock: false,
+            hourOfDay: Calendar.current.component(.hour, from: now)
+        )
     }
 
     func beginLightsOutSleep(at date: Date = Date()) {
@@ -999,7 +1124,7 @@ extension ImprovingStore {
         lowAeroPct: Int,
         lowAeroPts: Int
     ) {
-        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         let isStrength = w.categoryLabel == "Fuerza" || low.contains("fuerza") || low.contains("strength") || low.contains("pesa") || low.contains("gym") || low.contains("core") || !(w.loggedExercises?.isEmpty ?? true)
         let isCycling = w.categoryLabel == "Ciclismo" || low.contains("bici") || low.contains("ciclismo") || low.contains("cycling")
         let isRunning = w.categoryLabel == "Carrera" || low.contains("carrera") || low.contains("run") || low.contains("trail")

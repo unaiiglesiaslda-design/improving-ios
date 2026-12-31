@@ -124,11 +124,22 @@ final class AppBiometricLockManager {
         #endif
     }
 
-    var biometryDisplayName: String {
+    @ObservationIgnored private var cachedBiometryType: LABiometryType? = nil
+    @ObservationIgnored private var cachedCanEvaluateDeviceAuth: Bool? = nil
+
+    private func refreshBiometryCapabilitiesIfNeeded(force: Bool = false) {
+        if !force && cachedBiometryType != nil && cachedCanEvaluateDeviceAuth != nil { return }
         let ctx = LAContext()
         var err: NSError?
         _ = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
-        switch ctx.biometryType {
+        cachedBiometryType = ctx.biometryType
+        var authErr: NSError?
+        cachedCanEvaluateDeviceAuth = ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authErr)
+    }
+
+    var biometryDisplayName: String {
+        refreshBiometryCapabilitiesIfNeeded()
+        switch cachedBiometryType ?? .none {
         case .faceID: return "Face ID"
         case .touchID: return "Touch ID"
         case .opticID: return "Optic ID"
@@ -137,10 +148,8 @@ final class AppBiometricLockManager {
     }
 
     var biometrySystemImage: String {
-        let ctx = LAContext()
-        var err: NSError?
-        _ = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
-        switch ctx.biometryType {
+        refreshBiometryCapabilitiesIfNeeded()
+        switch cachedBiometryType ?? .none {
         case .faceID: return "faceid"
         case .touchID: return "touchid"
         case .opticID: return "opticid"
@@ -149,9 +158,8 @@ final class AppBiometricLockManager {
     }
 
     var canEvaluateDeviceAuthentication: Bool {
-        let ctx = LAContext()
-        var err: NSError?
-        return ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err)
+        refreshBiometryCapabilitiesIfNeeded()
+        return cachedCanEvaluateDeviceAuth ?? false
     }
 
     func syncFromStore(biometricEnabled: Bool, privacyBlurEnabled: Bool) {

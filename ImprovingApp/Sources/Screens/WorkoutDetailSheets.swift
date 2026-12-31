@@ -1200,7 +1200,7 @@ struct WorkoutChartsModalSheet: View {
                                         .foregroundColor(AiRedesignPalette.textPrimary)
                                     Spacer()
                                     if let mx = speedPoints.max() {
-                                        Text(String(format: "Máx. %.1f km/h", locale: Locale(identifier: "es_ES"), mx))
+                                        Text(String(format: "Máx. %.1f km/h", locale: AppFormatters.esLocale, mx))
                                             .font(ImprovingFont.caption(12))
                                             .monospacedDigit()
                                             .foregroundColor(AiRedesignPalette.primaryAccent)
@@ -1319,7 +1319,7 @@ struct WorkoutRouteMapModalSheet: View {
                             .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                             .foregroundColor(.white)
                         if let dist = workout.distanceKm {
-                            Text("· \(String(format: "%.2f km", locale: Locale(identifier: "es_ES"), dist))")
+                            Text("· \(String(format: "%.2f km", locale: AppFormatters.esLocale, dist))")
                                 .font(ImprovingFont.caption(13))
                                 .monospacedDigit()
                                 .foregroundColor(.white.opacity(0.8))

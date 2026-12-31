@@ -79,8 +79,8 @@ struct WeatherPhysiologySnapshot: Codable, Equatable, Hashable {
     }
 
     var effortImpactSummary: String {
-        let tStr = String(format: "%.0f °C", locale: Locale(identifier: "es_ES"), temperatureC)
-        let uvStr = String(format: "UV %.0f", locale: Locale(identifier: "es_ES"), uvIndex)
+        let tStr = String(format: "%.0f °C", locale: AppFormatters.esLocale, temperatureC)
+        let uvStr = String(format: "UV %.0f", locale: AppFormatters.esLocale, uvIndex)
         if estimatedHrDriftBpm >= 5 {
             var bits: [String] = ["\(tStr) · \(humidityPct)% hum. · \(uvStr): el calor puede elevar tu FC +\(estimatedHrDriftBpm) ppm"]
             if extraHydrationMl > 0 { bits.append("añade +\(extraHydrationMl) ml con electrolitos") }

@@ -19,6 +19,7 @@ struct InspectedFinishedSetContext: Identifiable, Equatable {
 // MARK: - In-App Live Workout Activity Banner (HoyScreen & FitnessScreen)
 
 struct LiveWorkoutFloatingBanner: View {
+    @Environment(\.isTabActive) private var isTabActive
     var store: ImprovingStore
     let onOpenLive: () -> Void
 
@@ -29,7 +30,7 @@ struct LiveWorkoutFloatingBanner: View {
         let helioLive = store.helioLiveWorkout
         if helioLive.isActive && !live.isSessionActive {
             TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                let sec = helioLive.activeElapsedSeconds(at: ctx.date)
+                let sec = isTabActive ? helioLive.activeElapsedSeconds(at: ctx.date) : helioLive.activeElapsedSeconds(at: Date())
                 Button {
                     AppHaptics.selection()
                     store.openHelioLiveWorkout()
@@ -40,7 +41,7 @@ struct LiveWorkoutFloatingBanner: View {
                                 Circle()
                                     .fill(BevelColors.emeraldEnd.opacity(0.26))
                                     .frame(width: 14, height: 14)
-                                    .scaleEffect(pulse ? 1.35 : 0.9)
+                                    .scaleEffect((pulse && isTabActive) ? 1.35 : 0.9)
                                 Circle()
                                     .fill(BevelColors.emeraldEnd)
                                     .frame(width: 7, height: 7)
@@ -84,8 +85,19 @@ struct LiveWorkoutFloatingBanner: View {
                 .buttonStyle(.plain)
             }
             .onAppear {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulse = true
+                if isTabActive {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                }
+            }
+            .onChange(of: isTabActive) { _, active in
+                if active {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                } else {
+                    withAnimation(.linear(duration: 0.01)) { pulse = false }
                 }
             }
         } else if live.isSessionActive {
@@ -100,7 +112,7 @@ struct LiveWorkoutFloatingBanner: View {
                                 Circle()
                                     .fill(BevelColors.coralHigh.opacity(0.28))
                                     .frame(width: 14, height: 14)
-                                    .scaleEffect(pulse ? 1.35 : 0.9)
+                                    .scaleEffect((pulse && isTabActive) ? 1.35 : 0.9)
                                 Circle()
                                     .fill(BevelColors.coralHigh)
                                     .frame(width: 7, height: 7)
@@ -178,8 +190,19 @@ struct LiveWorkoutFloatingBanner: View {
             }
             .buttonStyle(.plain)
             .onAppear {
-                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                    pulse = true
+                if isTabActive {
+                    withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                }
+            }
+            .onChange(of: isTabActive) { _, active in
+                if active {
+                    withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                } else {
+                    withAnimation(.linear(duration: 0.01)) { pulse = false }
                 }
             }
         }
@@ -211,7 +234,7 @@ struct LiveStrengthVbtScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     liveHeaderCard
                     exerciseAndWeightCard
                     livePhaseWaveformCard
@@ -614,7 +637,7 @@ struct LiveStrengthVbtScreen: View {
                         Text("PESO ACTUAL")
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(BevelColors.textMuted)
-                        Text(weightInput <= 0 ? "Peso corporal" : String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), weightInput))
+                        Text(weightInput <= 0 ? "Peso corporal" : String(format: "%.1f kg", locale: AppFormatters.esLocale, weightInput))
                             .font(ImprovingFont.sectionTitle(18))
                             .monospacedDigit()
                             .foregroundColor(BevelColors.textPrimary)
@@ -1738,7 +1761,7 @@ struct CompletedSetVbtDetailSheet: View {
                         Text(exerciseName)
                             .font(ImprovingFont.sectionTitle(18))
                             .foregroundColor(BevelColors.textPrimary)
-                        let wText = draftWeightKg > 0 ? String(format: "%.1f kg × ", locale: Locale(identifier: "es_ES"), draftWeightKg) : "Peso corporal × "
+                        let wText = draftWeightKg > 0 ? String(format: "%.1f kg × ", locale: AppFormatters.esLocale, draftWeightKg) : "Peso corporal × "
                         Text("Serie \(setNumber) · \(wText)\(draftReps) reps")
                             .font(ImprovingFont.body(14))
                             .foregroundColor(BevelColors.textSecondary)
@@ -1798,7 +1821,7 @@ struct CompletedSetVbtDetailSheet: View {
                                     .background(Capsule().fill(BevelColors.cardSubtle))
                             }
                             .buttonStyle(.plain)
-                            Text(draftWeightKg <= 0 ? "Corporal" : String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), draftWeightKg))
+                            Text(draftWeightKg <= 0 ? "Corporal" : String(format: "%.1f kg", locale: AppFormatters.esLocale, draftWeightKg))
                                 .font(ImprovingFont.cardTitle(14))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textPrimary)

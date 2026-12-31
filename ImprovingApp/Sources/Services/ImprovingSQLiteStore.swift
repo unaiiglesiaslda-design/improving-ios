@@ -323,9 +323,11 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
     private static func blobFingerprint(_ data: Data) -> (Int, UInt64) {
         var h: UInt64 = 14695981039346656037
-        for b in data {
-            h ^= UInt64(b)
-            h = h &* 1099511628211
+        data.withUnsafeBytes { raw in
+            for b in raw {
+                h ^= UInt64(b)
+                h = h &* 1099511628211
+            }
         }
         return (data.count, h)
     }

@@ -21,27 +21,32 @@ extension ImprovingStore {
     /// in tiny yielded slices right after cold launch so the splash & 120 Hz scroll stay silky smooth
     /// AND the very first tap on any bottom tab hits warm O(1) caches with zero frame hitch.
     func prewarmTabDataCachesStaggered() async {
+        let slicePauseNs: UInt64 = 16_000_000 // 16 ms gap keeps ProMotion 120 Hz scroll/animations fluid
         guard !Task.isCancelled else { return }
         _ = intradayHeartRateSummary(includeLiveTelemetry: false)
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = latestBiometricsIndex
-        await Task.yield()
+        _ = trainingLoadAnalysis(tab: .cardio, spanDays: 14)
+        try? await Task.sleep(nanoseconds: slicePauseNs)
+        guard !Task.isCancelled else { return }
+        _ = computeWeeklyReview()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = muscleGroupSnapshots()
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = trainingLoadAnalysis(tab: .cardio, spanDays: 31)
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = trainingLoadAnalysis(tab: .muscular, spanDays: 31)
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = biologicalAgeSnapshot()
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = paceOfAgingSnapshot()
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: slicePauseNs)
         guard !Task.isCancelled else { return }
         _ = activeJournalCatalogItems
     }

@@ -35,14 +35,10 @@ struct AskBevelScreen: View {
     }
 
     private var liveCoreState: CoreMascotState {
-        CoreMascotState.resolve(
-            recoveryPct: store.recoveryPercent,
-            hasRecoveryData: store.dataAvailability.hasRecoveryData,
+        store.liveCoreMascotState(
             isThinking: store.isCoachThinking,
             isVoiceCall: false,
-            justCompletedGoal: justCompletedGoal,
-            isSleepBedtimeActive: store.activeLightsOutDate() != nil,
-            respectNightClock: false
+            justCompletedGoal: justCompletedGoal
         )
     }
 

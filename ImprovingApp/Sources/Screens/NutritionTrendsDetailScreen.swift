@@ -15,7 +15,7 @@ struct NutritionTrendsDetailScreen: View {
     @State private var macroPercentMode: Bool = false
     @State private var showTotalInsteadOfAvg: Bool = false
     @State private var activeResourceGuide: NutritionResourceGuide? = nil
-    @State private var scrollCollapseSignal: Int = 0
+    @State private var collapseBus = FloatingCoachCollapseBus()
 
     private struct NutritionResourceGuide: Identifiable {
         let id: String
@@ -258,15 +258,16 @@ struct NutritionTrendsDetailScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 185)
             }
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
+            .onVerticalScrollCollapse { collapseBus.collapse() }
 
             if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "nut_trend_\(activeTab.rawValue)_\(store.selectedDateIso)",
                     metricTitle: activeTab.rawValue,
                     insight: buildAiInsight(todayTotals: todayTotals, todayNet: todayNet),
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: activeTab == .score ? "📉" : (activeTab == .macroBalance ? "🍪" : "🔥")
+                    collapseBus: collapseBus,
+                    leadingEmoji: activeTab == .score ? "📉" : (activeTab == .macroBalance ? "🍪" : "🔥"),
+                    mascotState: store.liveCoreMascotState()
                 )
             }
         }
@@ -617,7 +618,7 @@ struct NutritionTrendsDetailScreen: View {
         let formatK: (Double) -> String = { v in
             if v <= 0 { return "0" }
             if v >= 1000 {
-                return String(format: "%.2fK", locale: Locale(identifier: "es_ES"), v / 1000.0)
+                return String(format: "%.2fK", locale: AppFormatters.esLocale, v / 1000.0)
             }
             return "\(Int(v.rounded()))"
         }
@@ -998,17 +999,17 @@ struct NutritionTrendsDetailScreen: View {
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
                                     .frame(width: 78, alignment: .leading)
-                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.fat))
+                                Text(String(format: "%.1f", locale: AppFormatters.esLocale, row.fat))
                                     .font(ImprovingFont.cardTitle(14))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.carbs))
+                                Text(String(format: "%.1f", locale: AppFormatters.esLocale, row.carbs))
                                     .font(ImprovingFont.cardTitle(14))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), row.protein))
+                                Text(String(format: "%.1f", locale: AppFormatters.esLocale, row.protein))
                                     .font(ImprovingFont.cardTitle(14))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.textPrimary)
@@ -1315,7 +1316,7 @@ struct NutritionTrendsDetailScreen: View {
         case .macroBalance:
             let pPct = Double(goals.proteinG) > 0 ? todayTotals.proteinG / Double(goals.proteinG) : 0
             let pill = todayTotals.mealCount == 0 ? "Sin macros registrados" : (pPct < 0.45 ? "Proteína muy baja" : (pPct >= 0.85 ? "Objetivo proteico en ruta" : "Equilibrio en progreso"))
-            let msg = String(format: "Hoy llevas %.1f g de grasas, %.1f g de carbos y %.1f g de proteína frente a tu meta de %d g de proteína.", locale: Locale(identifier: "es_ES"), todayTotals.fatG, todayTotals.carbsG, todayTotals.proteinG, goals.proteinG)
+            let msg = String(format: "Hoy llevas %.1f g de grasas, %.1f g de carbos y %.1f g de proteína frente a tu meta de %d g de proteína.", locale: AppFormatters.esLocale, todayTotals.fatG, todayTotals.carbsG, todayTotals.proteinG, goals.proteinG)
             return MetricFloatingAiInsight(shortPillText: pill, expandedHeadline: "EQUILIBRIO MACRO", shortExpandedMessage: msg, expandedMessage: msg, structureIndex: 1, variationSeed: 2)
 
         case .netEnergy:

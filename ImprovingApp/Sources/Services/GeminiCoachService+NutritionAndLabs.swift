@@ -935,7 +935,7 @@ extension GeminiCoachService {
     }
 
     nonisolated static func inferEmoji(forTitle title: String) -> String {
-        let low = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         if low.contains("galleta") || low.contains("cookie") { return "🍪" }
         if low.contains("colacao") || low.contains("leche") || low.contains("batido") { return "🥛" }
         if low.contains("huevo") || low.contains("tortilla") { return "🍳" }
@@ -955,7 +955,7 @@ extension GeminiCoachService {
     }
 
     nonisolated static func inferQualityFactors(title: String, qualityScore: Int, alcoholDrinks: Double = 0) -> NutritionQualityFactors {
-        let low = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         var f = NutritionQualityFactors()
 
         if low.contains("avena") || low.contains("integral") || low.contains("quinoa") || low.contains("centeno") || low.contains("cereal") {

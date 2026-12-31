@@ -436,7 +436,7 @@ struct HealthMetricBaselineChart: View {
                                     // Snap cleanly to the nearest REAL data point
                                     if let nearest = validPairs.min(by: { abs(xFor($0.idx) - touchX) < abs(xFor($1.idx) - touchX) }) {
                                         if selectedIdx != nearest.idx {
-                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            AppHaptics.selection()
                                             selectedIdx = nearest.idx
                                             withAnimation(.easeOut(duration: 0.18)) {
                                                 animatedDisplayVal = nearest.val
@@ -460,7 +460,7 @@ struct HealthMetricBaselineChart: View {
                         if abs(chartMax) >= 300 {
                             return "\(Int(val.rounded()))"
                         }
-                        return String(format: "%.1f", locale: Locale(identifier: "es_ES"), val)
+                        return String(format: "%.1f", locale: AppFormatters.esLocale, val)
                     }
                     VStack(alignment: .trailing) {
                         Text(formatYAxis(chartMax - chartSpan * 0.1))
@@ -1068,12 +1068,12 @@ struct BioAgeCurvedDial: View {
                 .frame(height: 215)
 
                 VStack(spacing: 4) {
-                    Text(hasData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), bioAgeYears) : "--")
+                    Text(hasData ? String(format: "%.1f", locale: AppFormatters.esLocale, bioAgeYears) : "--")
                         .font(ImprovingFont.displayLarge(48))
                         .monospacedDigit()
                         .foregroundColor(hasData ? BevelColors.textPrimary : BevelColors.textMuted)
                     if hasData {
-                        Text(String(format: "%.1f años %@", locale: Locale(identifier: "es_ES"), abs(diffYears), diffYears <= 0 ? "menos" : "más"))
+                        Text(String(format: "%.1f años %@", locale: AppFormatters.esLocale, abs(diffYears), diffYears <= 0 ? "menos" : "más"))
                             .font(ImprovingFont.cardTitle(15))
                             .foregroundColor(accent)
                     } else {
@@ -1085,7 +1085,7 @@ struct BioAgeCurvedDial: View {
                 .offset(y: -26)
             }
 
-            Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), chronoAgeYears))
+            Text(String(format: "%.1f", locale: AppFormatters.esLocale, chronoAgeYears))
                 .font(ImprovingFont.caption(12.5))
                 .fontWeight(.semibold)
                 .foregroundColor(BevelColors.textPrimary)
@@ -1164,188 +1164,162 @@ struct BioDotRangeSlider: View {
 
     var body: some View {
         let clampedFrac = min(max(positionFrac, 0.03), 0.97)
-        let content = VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundColor(AiRedesignPalette.textPrimary)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 6)
-                if onTap != nil {
-                    AiGlassIconBadge(systemName: "arrow.right", tint: accentColor, size: 26, iconSize: 11)
-                }
-            }
+        let dark = AiRedesignPalette.isDark
+        let resolvedDeltaColor: Color = {
+            if let dc = deltaColor { return dc }
+            return accentColor
+        }()
+        let formattedDeltaSuffix: String = {
+            guard !deltaText.isEmpty else { return "" }
+            return deltaUnit.isEmpty ? deltaText : "\(deltaText) \(deltaUnit)"
+        }()
 
-            if let badge = statusBadgeText {
-                HStack(spacing: 5) {
-                    Text(badge)
-                        .font(ImprovingFont.caption(13))
-                        .fontWeight(.semibold)
-                        .foregroundColor(accentColor)
-                    Text("·")
-                        .foregroundColor(AiRedesignPalette.textMuted)
-                    Text(valueLabel)
-                        .font(ImprovingFont.caption(13))
-                        .fontWeight(.bold)
+        let content = VStack(alignment: .leading, spacing: 9) {
+            // Top Row: Biomarker title + Prominent Glossy Real-Mean Pill Badge
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         .foregroundColor(AiRedesignPalette.textPrimary)
+                        .multilineTextAlignment(.leading)
+                    if let badge = statusBadgeText {
+                        Text(badge)
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(accentColor)
+                    }
                 }
+                Spacer(minLength: 6)
+                Text(valueLabel)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 10.5)
+                    .padding(.vertical, 4.5)
+                    .background(AiLiquidPrimaryPill(tint: accentColor))
             }
 
-            HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    // Prominent floating glossy numeric value callout aligned dynamically with the chart cursor below!
-                    GeometryReader { geo in
-                        let w = max(geo.size.width, 1)
-                        let estHalfW = min(max(CGFloat(valueLabel.count) * 4.4 + 16, 30), w * 0.42)
-                        let rawX = w * CGFloat(clampedFrac)
-                        let pillX = min(max(rawX, estHalfW), max(estHalfW, w - estHalfW))
-                        let pointerX = min(max(rawX, 10), max(10, w - 10))
+            // Middle: 15-Capsule Glossy Biomarker Range Visualizer (Real Mean stands out clearly!) + 3-Zone Bar
+            Canvas { ctx, sz in
+                let w = max(sz.width, 1)
+                let count = 15
+                let capsuleW: CGFloat = min(max(w / 46.0, 5.2), 7.2)
+                let stepX = count > 1 ? (w - capsuleW) / CGFloat(count - 1) : 0
+                let cursorIdx = min(max(Int((clampedFrac * Double(count - 1)).rounded()), 0), count - 1)
+                let startIdx = min(max(Int((fillStartFrac * Double(count - 1)).rounded()), 0), count - 1)
+                let endIdx = min(max(Int((fillEndFrac * Double(count - 1)).rounded()), 0), count - 1)
+                let bandLo = min(startIdx, endIdx)
+                let bandHi = max(startIdx, endIdx)
+                let midY: CGFloat = 11.5
 
-                        ZStack(alignment: .topLeading) {
-                            Text(valueLabel)
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(AiLiquidPrimaryPill(tint: accentColor))
-                                .position(x: pillX, y: 12)
+                let inactiveColor = dark ? Color.white.opacity(0.14) : Color(hex: 0x26231D, alpha: 0.14)
 
-                            Path { p in
-                                p.move(to: CGPoint(x: pointerX - 4.0, y: 24))
-                                p.addLine(to: CGPoint(x: pointerX + 4.0, y: 24))
-                                p.addLine(to: CGPoint(x: pointerX, y: 28.5))
-                                p.closeSubpath()
-                            }
-                            .fill(accentColor)
-                        }
-                    }
-                    .frame(height: 30)
+                for i in 0..<count {
+                    let isMean = (i == cursorIdx)
+                    let distFromMean = abs(i - cursorIdx)
+                    let inOptimalBand = (i >= bandLo && i <= bandHi)
 
-                    Canvas { ctx, sz in
-                        let w = max(sz.width, 1)
-                        let count = 34
-                        let gap: CGFloat = 2.6
-                        let barW = max((w - gap * CGFloat(count - 1)) / CGFloat(count), 2)
-                        let cursorIdx = min(max(Int((clampedFrac * Double(count - 1)).rounded()), 0), count - 1)
-                        let startIdx = Int((fillStartFrac * Double(count - 1)).rounded())
-                        let endIdx = Int((fillEndFrac * Double(count - 1)).rounded())
+                    let bw: CGFloat = isMean ? (capsuleW + 1.5) : capsuleW
+                    let bh: CGFloat = {
+                        if isMean { return 21.0 }
+                        if distFromMean == 1 { return inOptimalBand ? 14.5 : 11.5 }
+                        if inOptimalBand { return distFromMean == 2 ? 12.5 : 11.0 }
+                        return 7.5
+                    }()
 
-                        var trackPath = Path()
-                        var bandPath = Path()
-                        var cursorPath = Path()
-                        let midY: CGFloat = 10.0
+                    let centerX = CGFloat(i) * stepX + capsuleW * 0.5
+                    let rect = CGRect(x: centerX - bw * 0.5, y: midY - bh * 0.5, width: bw, height: bh)
+                    let pill = Path(roundedRect: rect, cornerRadius: bw * 0.5)
 
-                        for i in 0..<count {
-                            let isCursor = (i == cursorIdx)
-                            let bw = isCursor ? (barW + 1.5) : barW
-                            let bh: CGFloat = isCursor ? 18.0 : 9.0
-                            let x = CGFloat(i) * (barW + gap) - (isCursor ? 0.75 : 0)
-                            let rect = CGRect(x: x, y: midY - bh * 0.5, width: bw, height: bh)
-                            let r = bw * 0.5
-                            if isCursor {
-                                cursorPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
-                            } else if i >= startIdx && i <= endIdx {
-                                bandPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
-                            } else {
-                                trackPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
-                            }
-                        }
-
-                        if !trackPath.isEmpty {
-                            ctx.fill(trackPath, with: .color(AiRedesignPalette.trackFill))
-                        }
-                        if !bandPath.isEmpty {
-                            ctx.fill(bandPath, with: .color(accentColor.opacity(AiRedesignPalette.isDark ? 0.52 : 0.48)))
-                        }
-                        if !cursorPath.isEmpty {
-                            ctx.drawLayer { layer in
-                                layer.addFilter(.shadow(color: accentColor.opacity(AiRedesignPalette.isDark ? 0.78 : 0.42), radius: 4))
-                                layer.fill(cursorPath, with: .color(accentColor))
-                            }
-                        }
-
-                        if showMinMax {
-                            let segs = zoneSegments
-                            let stripY: CGFloat = 26.0
-                            let stripH: CGFloat = 3.5
-                            for (idx, seg) in segs.enumerated() {
-                                let x1 = CGFloat(seg.start) * w
-                                let segW = max(CGFloat(seg.end - seg.start) * w - (idx < segs.count - 1 ? 1.8 : 0), 2)
-                                let segRect = CGRect(x: x1, y: stripY, width: segW, height: stripH)
-                                ctx.fill(
-                                    Path(roundedRect: segRect, cornerRadius: stripH * 0.5),
-                                    with: .color(seg.color.opacity(0.88))
-                                )
-                            }
-                        }
-                    }
-                    .frame(height: showMinMax ? 30 : 20)
-
-                    if showMinMax {
-                        HStack(spacing: 4) {
-                            Text(minLabel)
-                                .font(ImprovingFont.caption(10.5))
-                                .monospacedDigit()
-                                .foregroundColor(AiRedesignPalette.textMuted)
-
-                            Spacer(minLength: 4)
-
-                            HStack(spacing: 6) {
-                                if zoneMode == .lowerIsBetter {
-                                    Text("Óptimo")
-                                        .foregroundColor(DetailSemanticColors.sleepBlue)
-                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
-                                    Text("Normal")
-                                        .foregroundColor(DetailSemanticColors.recoveryGreen)
-                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
-                                    Text("Malo")
-                                        .foregroundColor(DetailSemanticColors.hrCoral)
-                                } else {
-                                    Text("Malo")
-                                        .foregroundColor(DetailSemanticColors.hrCoral)
-                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
-                                    Text("Normal")
-                                        .foregroundColor(DetailSemanticColors.recoveryGreen)
-                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
-                                    Text("Óptimo")
-                                        .foregroundColor(DetailSemanticColors.sleepBlue)
-                                }
-                            }
-                            .font(.system(size: 9.8, weight: .semibold, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-
-                            Spacer(minLength: 4)
-
-                            Text(maxLabel)
-                                .font(ImprovingFont.caption(10.5))
-                                .monospacedDigit()
-                                .foregroundColor(AiRedesignPalette.textMuted)
-                        }
+                    if isMean {
+                        // Luminous halo around user's real mean capsule
+                        let haloRect = rect.insetBy(dx: -2.2, dy: -2.2)
+                        ctx.fill(
+                            Path(roundedRect: haloRect, cornerRadius: haloRect.width * 0.5),
+                            with: .color(accentColor.opacity(dark ? 0.30 : 0.22))
+                        )
+                        ctx.fill(pill, with: .color(accentColor))
+                        // Top glossy specular glint inside mean capsule
+                        let glintRect = CGRect(x: rect.minX + 1.2, y: rect.minY + 1.4, width: max(rect.width - 2.4, 1.5), height: rect.height * 0.36)
+                        ctx.fill(
+                            Path(roundedRect: glintRect, cornerRadius: glintRect.width * 0.5),
+                            with: .color(Color.white.opacity(dark ? 0.44 : 0.38))
+                        )
+                    } else if inOptimalBand || distFromMean == 1 {
+                        let op: Double = distFromMean == 1
+                            ? (dark ? 0.68 : 0.62)
+                            : (dark ? 0.44 : 0.42)
+                        ctx.fill(pill, with: .color(accentColor.opacity(op)))
+                    } else {
+                        ctx.fill(pill, with: .color(inactiveColor))
                     }
                 }
 
-                if !deltaText.isEmpty {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text(deltaText)
-                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                // Sleek 3-Zone Range Indicator Strip directly underneath
+                if showMinMax {
+                    let segs = zoneSegments
+                    let stripY: CGFloat = 27.5
+                    let stripH: CGFloat = 3.2
+                    for (idx, seg) in segs.enumerated() {
+                        let x1 = CGFloat(seg.start) * w
+                        let segW = max(CGFloat(seg.end - seg.start) * w - (idx < segs.count - 1 ? 2.2 : 0), 2)
+                        let segRect = CGRect(x: x1, y: stripY, width: segW, height: stripH)
+                        ctx.fill(
+                            Path(roundedRect: segRect, cornerRadius: stripH * 0.5),
+                            with: .color(seg.color.opacity(dark ? 0.84 : 0.78))
+                        )
+                    }
+                }
+            }
+            .frame(height: showMinMax ? 32 : 23)
+
+            // Bottom Row: Min · Malo · Normal · Óptimo · Max · Impact Years
+            if showMinMax {
+                HStack(spacing: 4) {
+                    Text(minLabel)
+                        .font(ImprovingFont.caption(10.5))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textMuted)
+
+                    Spacer(minLength: 4)
+
+                    Text(zoneMode == .lowerIsBetter ? "Óptimo · Normal · Malo" : "Malo · Normal · Óptimo")
+                        .font(.system(size: 10.2, weight: .medium, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 3) {
+                        Text(maxLabel)
+                            .font(ImprovingFont.caption(10.5))
                             .monospacedDigit()
-                            .foregroundColor(deltaColor ?? accentColor)
-                        if !deltaUnit.isEmpty {
-                            Text(deltaUnit)
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                        if !formattedDeltaSuffix.isEmpty {
+                            Text("·")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(AiRedesignPalette.textMuted.opacity(0.65))
+                            Text(formattedDeltaSuffix)
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(deltaText == "0,0" ? AiRedesignPalette.textMuted : resolvedDeltaColor)
                         }
                     }
-                    .frame(minWidth: 48, alignment: .trailing)
-                    .padding(.bottom, showMinMax ? 14 : 2)
+                }
+            } else if !formattedDeltaSuffix.isEmpty {
+                HStack {
+                    Spacer()
+                    Text(formattedDeltaSuffix)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(resolvedDeltaColor)
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .contentShape(Rectangle())
 
         if let action = onTap {

@@ -16,7 +16,7 @@ struct NutrientDetailScreen: View {
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
         let goals = store.effectiveNutritionGoals
         let key = store.selectedNutrientKey.isEmpty ? "Proteína" : store.selectedNutrientKey
-        let low = key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
         let spec = nutrientSpec(for: low, norms: norms, goals: goals)
         let mealsVal = spec.mealsContribution
@@ -293,7 +293,7 @@ struct NutrientDetailScreen: View {
         goals: (kcal: Int, fatG: Int, carbsG: Int, proteinG: Int)
     ) -> NutrientSpec {
         let intFmt: (Double) -> String = { "\(Int($0.rounded()))" }
-        let decFmt: (Double) -> String = { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
+        let decFmt: (Double) -> String = { String(format: "%.1f", locale: AppFormatters.esLocale, $0) }
 
         if lowKey.contains("prote") {
             return NutrientSpec(

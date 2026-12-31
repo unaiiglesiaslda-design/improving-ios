@@ -1226,13 +1226,13 @@ enum AutonomicDeepInsightsEngine {
         let isExtremeHrvSpike = (todayLnZ ?? 0) >= 1.50 && todayPctAbove30d >= 20.0
         var fatigueTriggers: [String] = []
         if acwr >= 1.25 {
-            fatigueTriggers.append(String(format: "Carga aguda elevada (ACWR %.2f)", locale: Locale(identifier: "es_ES"), acwr))
+            fatigueTriggers.append(String(format: "Carga aguda elevada (ACWR %.2f)", locale: AppFormatters.esLocale, acwr))
         }
         if mean3dStrain >= 65.0 {
             fatigueTriggers.append("Esfuerzo medio 3 días alto (\(Int(mean3dStrain.rounded()))%)")
         }
         if lnCvPct >= 9.0 {
-            fatigueTriggers.append(String(format: "VFC 7d oscilante (CV %.1f%%)", locale: Locale(identifier: "es_ES"), lnCvPct))
+            fatigueTriggers.append(String(format: "VFC 7d oscilante (CV %.1f%%)", locale: AppFormatters.esLocale, lnCvPct))
         }
         if sleepDebtMin >= 75 {
             fatigueTriggers.append("Deuda de sueño acumulada (\(sleepDebtMin) min)")
@@ -1264,7 +1264,7 @@ enum AutonomicDeepInsightsEngine {
             headline = "Posible saturación parasimpática (falso verde)"
             detail = String(
                 format: "Tu VFC hoy subió +%d%% sobre tu media de 30 días (z=+%.1f) tras carga acumulada. Este rebote vagal puede enmascarar fatiga profunda en lugar de frescura real: escucha tus sensaciones antes de buscar máximos.",
-                locale: Locale(identifier: "es_ES"),
+                locale: AppFormatters.esLocale,
                 Int(todayPctAbove30d.rounded()),
                 todayLnZ ?? 1.5
             )
@@ -1273,20 +1273,20 @@ enum AutonomicDeepInsightsEngine {
             headline = "Ventana de Pico · Supercompensación"
             detail = String(
                 format: "VFC muy estable durante 7 días (CV %.1f%%), base de carga consolidada (ACWR %.2f) y FCR en rango bajo. Momento fisiológico ideal para sesión clave o récord personal.",
-                locale: Locale(identifier: "es_ES"),
+                locale: AppFormatters.esLocale,
                 lnCvPct,
                 acwr
             )
             finalTriggers = [
-                String(format: "CV 7d muy estable (%.1f%%)", locale: Locale(identifier: "es_ES"), lnCvPct),
-                String(format: "Carga en zona óptima (ACWR %.2f)", locale: Locale(identifier: "es_ES"), acwr)
+                String(format: "CV 7d muy estable (%.1f%%)", locale: AppFormatters.esLocale, lnCvPct),
+                String(format: "Carga en zona óptima (ACWR %.2f)", locale: AppFormatters.esLocale, acwr)
             ]
         } else if isSuppressed {
             readiness = .suppressed
             headline = "Sistema nervioso bajo presión"
             detail = String(
                 format: "VFC por debajo de tu banda habitual con variación semanal de %.1f%% (CV). Prioriza sueño, carga suave y recuperación activa.",
-                locale: Locale(identifier: "es_ES"),
+                locale: AppFormatters.esLocale,
                 lnCvPct
             )
         } else if band == .elevatedVariance || band == .unstable {
@@ -1294,7 +1294,7 @@ enum AutonomicDeepInsightsEngine {
             headline = "Estabilidad reducida · Asimilando carga"
             detail = String(
                 format: "Aunque tu media de 7 días parezca normal (%.0f ms), el coeficiente de variación subió a %.1f%%. Tu organismo está ajustándose a la carga reciente.",
-                locale: Locale(identifier: "es_ES"),
+                locale: AppFormatters.esLocale,
                 rawMean7,
                 lnCvPct
             )
@@ -1303,7 +1303,7 @@ enum AutonomicDeepInsightsEngine {
             headline = "Adaptación autonómica estable"
             detail = String(
                 format: "Tu VFC se mantiene consistente esta semana (CV %.1f%% sobre %d noches reales, media %.0f ms). Buena asimilación del entrenamiento.",
-                locale: Locale(identifier: "es_ES"),
+                locale: AppFormatters.esLocale,
                 lnCvPct,
                 points7d.count,
                 rawMean7

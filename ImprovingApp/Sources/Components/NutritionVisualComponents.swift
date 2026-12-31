@@ -404,7 +404,7 @@ struct FoodQualityFactorRow: View {
         let isWhole = abs(absVal - absVal.rounded()) < 0.05
         let numStr = isWhole
             ? "\(Int(absVal.rounded()))"
-            : String(format: "%.1f", locale: Locale(identifier: "es_ES"), absVal)
+            : String(format: "%.1f", locale: AppFormatters.esLocale, absVal)
         return kind.isPositive ? "+\(numStr)" : "-\(numStr)"
     }
 

@@ -2246,7 +2246,7 @@ struct UserPhysiologyProfile: Codable, Equatable, Hashable {
 
     private static let displayBirthFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
+        f.locale = AppFormatters.esLocale
         f.dateFormat = "d MMM yyyy"
         return f
     }()

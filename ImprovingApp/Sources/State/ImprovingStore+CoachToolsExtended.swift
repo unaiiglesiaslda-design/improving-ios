@@ -405,7 +405,7 @@ extension ImprovingStore {
     // MARK: - 4. Exercise, Set & Muscle Parsing Helpers
 
     private func foldCoachText(_ s: String) -> String {
-        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -1552,7 +1552,7 @@ extension ImprovingStore {
         if let w = parseCoachNumber(args["weight_kg"]), (25.0...280.0).contains(w) {
             prof.weightKg = AppleHealthExportImporter.round1(w)
             profileChanged = true
-            changes.append(String(format: "Peso perfil: %.1f kg", locale: Locale(identifier: "es_ES"), prof.weightKg))
+            changes.append(String(format: "Peso perfil: %.1f kg", locale: AppFormatters.esLocale, prof.weightKg))
         }
         if let h = parseCoachNumber(args["height_cm"]), (110.0...235.0).contains(h) {
             prof.heightCm = AppleHealthExportImporter.round1(h)
@@ -1562,7 +1562,7 @@ extension ImprovingStore {
         if let bf = parseCoachNumber(args["body_fat_pct"]), (3.0...65.0).contains(bf) {
             prof.bodyFatPct = AppleHealthExportImporter.round1(bf)
             profileChanged = true
-            changes.append(String(format: "Grasa perfil: %.1f%%", locale: Locale(identifier: "es_ES"), bf))
+            changes.append(String(format: "Grasa perfil: %.1f%%", locale: AppFormatters.esLocale, bf))
         }
         if let rhrCal = parseCoachNumber(args["resting_hr_calibration_bpm"]), (32.0...110.0).contains(rhrCal) {
             prof.restingHrCalibrationBpm = AppleHealthExportImporter.round1(rhrCal)

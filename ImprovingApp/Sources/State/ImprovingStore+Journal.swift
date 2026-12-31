@@ -52,8 +52,11 @@ extension ImprovingStore {
     static let manualHabitIds: [String] = journalCatalog.filter { !$0.isAuto }.map(\.id)
 
     var allCatalogAndCustomEntries: [(id: String, emoji: String, title: String, isAuto: Bool)] {
+        ensureDerivedCacheFresh(observing: .journal)
+        if let hit = cachedAllCatalogEntries { return hit }
         var seen = Set<String>()
         var result: [(id: String, emoji: String, title: String, isAuto: Bool)] = []
+        result.reserveCapacity(JournalCatalog.allItems.count + Self.journalCatalog.count + customJournalHabits.count)
         for item in JournalCatalog.allItems where !item.isMoodSpecial && !item.isHydrationSpecial {
             if seen.insert(item.id).inserted {
                 result.append((id: item.id, emoji: item.emoji, title: item.title, isAuto: false))
@@ -69,6 +72,7 @@ extension ImprovingStore {
                 result.append((id: custom.id, emoji: custom.emoji, title: custom.title, isAuto: false))
             }
         }
+        cachedAllCatalogEntries = result
         return result
     }
 
@@ -457,21 +461,21 @@ extension ImprovingStore {
 
         case "green_tea_matcha":
             let hasMatcha = dayMeals.contains {
-                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 return t.contains("matcha") || t.contains("te verde")
             }
             return hasMatcha ? .yes : .unset
 
         case "energy_drink":
             let hasEnergy = dayMeals.contains {
-                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 return t.contains("red bull") || t.contains("monster") || t.contains("energetica") || t.contains("celsius") || t.contains("burn")
             }
             return hasEnergy ? .yes : .unset
 
         case "sugary_drinks":
             let hasSugary = dayMeals.contains {
-                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 return (t.contains("refresco") || t.contains("coca") || t.contains("fanta") || t.contains("soda") || t.contains("zumo")) && $0.effectiveSugarG >= 15
             }
             return hasSugary ? .yes : .unset
@@ -752,7 +756,7 @@ extension ImprovingStore {
     }
 
     private func mealTextContains(_ raw: String, keywords: [String]) -> Bool {
-        let norm = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let norm = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         return keywords.contains { norm.contains($0) }
     }
 
@@ -792,6 +796,8 @@ extension ImprovingStore {
 
     /// Number of distinct dates on which the user has logged at least one manual Diario entry.
     var totalManualDiarioDaysLogged: Int {
+        ensureDerivedCacheFresh(observing: .journal)
+        if let hit = cachedTotalManualDiarioDays { return hit }
         let validIds = allTrackableManualHabitIds
         var dates = Set<String>()
         for (iso, map) in journalCheckinsByDate {
@@ -803,11 +809,15 @@ extension ImprovingStore {
         for (iso, g) in hydrationGlassesByDate where g > 0 { dates.insert(iso) }
         for (iso, m) in manualNutrientsByDate where (m["hidratacion_extra_ml"] ?? 0) > 0 { dates.insert(iso) }
         for (iso, n) in journalNotesByDate where !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { dates.insert(iso) }
-        return dates.count
+        let count = dates.count
+        cachedTotalManualDiarioDays = count
+        return count
     }
 
     /// Calendar span (in days, inclusive) from the user's earliest manual Diario entry to `selectedDate`.
     var manualDiarioSpanDays: Int {
+        ensureDerivedCacheFresh(observing: .journal)
+        if let hit = cachedManualDiarioSpanDays { return hit }
         let validIds = allTrackableManualHabitIds
         var earliestIso: String? = nil
         for (iso, map) in journalCheckinsByDate {
@@ -818,10 +828,15 @@ extension ImprovingStore {
         for iso in journalMoodByDate.keys {
             if earliestIso == nil || iso < earliestIso! { earliestIso = iso }
         }
-        guard let firstIso = earliestIso, let firstDate = isoFormatter.date(from: firstIso) else { return 0 }
+        guard let firstIso = earliestIso, let firstDate = isoFormatter.date(from: firstIso) else {
+            cachedManualDiarioSpanDays = 0
+            return 0
+        }
         let cal = Calendar.current
         let diff = cal.dateComponents([.day], from: cal.startOfDay(for: firstDate), to: cal.startOfDay(for: selectedDate)).day ?? 0
-        return max(diff + 1, 1)
+        let span = max(diff + 1, 1)
+        cachedManualDiarioSpanDays = span
+        return span
     }
 
     func automaticHabitState(id: String, day: RealBiometricDaySummary?) -> JournalCheckState {

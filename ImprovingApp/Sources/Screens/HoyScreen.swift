@@ -126,12 +126,8 @@ struct HoyScreen: View {
     @State private var showEditHomeSheet: Bool = false
     @State private var editHomeFocusHealth: Bool = false
     @State private var dismissedAlertDateIso: String? = nil
-    @State private var deepPullOffset: CGFloat = 0
-    @State private var deepPullTriggered: Bool = false
-    @State private var lastDeepPullAt: Date = .distantPast
     @State private var showAgendaSummaryExpanded: Bool = false
     @State private var showCircadianTwinSheet: Bool = false
-    private let deepPullThreshold: CGFloat = 135.0
 
     var body: some View {
         let _ = colorScheme
@@ -182,44 +178,8 @@ struct HoyScreen: View {
 
         ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: compact ? 12 : 16) {
-                // Deep deliberate pull-down overscroll sensor (>= 135 pt — zero accidental reloads!)
-                GeometryReader { geo in
-                    let minY = geo.frame(in: .named("hoyScrollSpace")).minY
-                    Color.clear
-                        .onChange(of: minY) { _, newY in
-                            guard newY > 40 || deepPullOffset != 0 || deepPullTriggered else { return }
-                            let clamped = max(newY, 0)
-                            let quantized: CGFloat = clamped > 40 ? (floor(clamped / 6.0) * 6.0) : 0
-                            if quantized != deepPullOffset {
-                                deepPullOffset = quantized
-                            }
-                            if clamped >= deepPullThreshold && !deepPullTriggered && Date().timeIntervalSince(lastDeepPullAt) > 6.0 {
-                                deepPullTriggered = true
-                                lastDeepPullAt = Date()
-                                Task {
-                                    await store.handlePullToRefresh()
-                                }
-                            } else if clamped < 12 {
-                                deepPullTriggered = false
-                            }
-                        }
-                }
-                .frame(height: 0)
-
-                if deepPullOffset > 45 && store.syncBannerState == .hidden {
-                    let progress = min(max((deepPullOffset - 45) / (deepPullThreshold - 45), 0), 1)
-                    HStack(spacing: 8) {
-                        Image(systemName: progress >= 1 ? "checkmark.circle.fill" : "arrow.down.circle")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(progress >= 1 ? HomeRedesignPalette.recoveryAccent : HomeRedesignPalette.textSecondary)
-                        Text(progress >= 1 ? "Sincronizando…" : "Desliza más para sincronizar")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(HomeRedesignPalette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-                    .opacity(Double(min(progress * 1.4, 1.0)))
-                }
+                // Isolated deep deliberate pull-down overscroll sensor (>= 135 pt — zero HoyScreen re-renders on overscroll!)
+                HoyDeepPullSensorView(store: store)
 
                 // 1. Minimalist Top Bar: < Hoy > on left · [♡ 75 ppm] + [AG] on right
                 let vitalAlert = store.healthMonitorAlert(for: store.selectedDateIso)
@@ -1067,7 +1027,7 @@ struct HoyScreen: View {
         case .respiratoryRate:
             HomeHealthMiniTileView(
                 title: "FR",
-                value: avail.hasRespData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.respRateRpm) : "--",
+                value: avail.hasRespData ? String(format: "%.1f", locale: AppFormatters.esLocale, store.respRateRpm) : "--",
                 unit: "rpm",
                 systemIcon: "lungs.fill",
                 evaluation: eval,
@@ -1079,7 +1039,7 @@ struct HoyScreen: View {
         case .restingHeartRate:
             HomeHealthMiniTileView(
                 title: "FCR",
-                value: avail.hasRestingHrData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.restingHrBpm) : "--",
+                value: avail.hasRestingHrData ? String(format: "%.1f", locale: AppFormatters.esLocale, store.restingHrBpm) : "--",
                 unit: "ppm",
                 systemIcon: "heart.fill",
                 evaluation: eval,
@@ -1091,7 +1051,7 @@ struct HoyScreen: View {
         case .hrv:
             HomeHealthMiniTileView(
                 title: "VFC",
-                value: avail.hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--",
+                value: avail.hasHrvData ? String(format: "%.1f", locale: AppFormatters.esLocale, store.hrvMs) : "--",
                 unit: "ms",
                 systemIcon: "waveform.path.ecg",
                 evaluation: eval,
@@ -1103,7 +1063,7 @@ struct HoyScreen: View {
         case .oxygenSaturation:
             HomeHealthMiniTileView(
                 title: "SpO₂",
-                value: avail.hasSpo2Data ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.spo2DisplayDouble) : "--",
+                value: avail.hasSpo2Data ? String(format: "%.1f", locale: AppFormatters.esLocale, store.spo2DisplayDouble) : "--",
                 unit: "%",
                 systemIcon: "drop.fill",
                 evaluation: eval,
@@ -1206,6 +1166,57 @@ struct HoyScreen: View {
             return Text("Agenda sincronizada").foregroundColor(HomeRedesignPalette.textSecondary)
         }
         return result
+    }
+}
+
+/// Isolated overscroll pull-to-refresh sensor so dragging past the top never re-evaluates `HoyScreen.body`.
+private struct HoyDeepPullSensorView: View {
+    var store: ImprovingStore
+    @State private var deepPullOffset: CGFloat = 0
+    @State private var deepPullTriggered: Bool = false
+    @State private var lastDeepPullAt: Date = .distantPast
+    private let deepPullThreshold: CGFloat = 135.0
+
+    var body: some View {
+        Group {
+            GeometryReader { geo in
+                let minY = geo.frame(in: .named("hoyScrollSpace")).minY
+                Color.clear
+                    .onChange(of: minY) { _, newY in
+                        guard newY > 40 || deepPullOffset != 0 || deepPullTriggered else { return }
+                        let clamped = max(newY, 0)
+                        let quantized: CGFloat = clamped > 40 ? (floor(clamped / 6.0) * 6.0) : 0
+                        if quantized != deepPullOffset {
+                            deepPullOffset = quantized
+                        }
+                        if clamped >= deepPullThreshold && !deepPullTriggered && Date().timeIntervalSince(lastDeepPullAt) > 6.0 {
+                            deepPullTriggered = true
+                            lastDeepPullAt = Date()
+                            Task {
+                                await store.handlePullToRefresh()
+                            }
+                        } else if clamped < 12 {
+                            deepPullTriggered = false
+                        }
+                    }
+            }
+            .frame(height: 0)
+
+            if deepPullOffset > 45 && store.syncBannerState == .hidden {
+                let progress = min(max((deepPullOffset - 45) / (deepPullThreshold - 45), 0), 1)
+                HStack(spacing: 8) {
+                    Image(systemName: progress >= 1 ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(progress >= 1 ? HomeRedesignPalette.recoveryAccent : HomeRedesignPalette.textSecondary)
+                    Text(progress >= 1 ? "Sincronizando…" : "Desliza más para sincronizar")
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(HomeRedesignPalette.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .opacity(Double(min(progress * 1.4, 1.0)))
+            }
+        }
     }
 }
 

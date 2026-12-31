@@ -17,7 +17,7 @@ enum VbtLoadVelocityEngine {
 
     static func normalizeExerciseKey(_ name: String) -> String {
         let folded = name
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return folded
             .components(separatedBy: .whitespacesAndNewlines)

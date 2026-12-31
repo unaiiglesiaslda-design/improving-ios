@@ -909,21 +909,21 @@ struct NutricionScreen: View {
                 HStack(spacing: 8) {
                     macroDetailTile(
                         label: "Grasas",
-                        valueText: macroDetailsInPercent ? "\(fatPct)%" : String(format: "%.1f g", locale: Locale(identifier: "es_ES"), todayTotals.fatG),
+                        valueText: macroDetailsInPercent ? "\(fatPct)%" : String(format: "%.1f g", locale: AppFormatters.esLocale, todayTotals.fatG),
                         fraction: macroDetailsInPercent ? Double(fatPct) / 100.0 : todayTotals.fatG / Double(max(goals.fatG, 1)),
                         color: DetailSemanticColors.sleepBlue
                     ) { onOpenNutrient("Grasas") }
 
                     macroDetailTile(
                         label: "Carbos",
-                        valueText: macroDetailsInPercent ? "\(carbsPct)%" : String(format: "%.1f g", locale: Locale(identifier: "es_ES"), todayTotals.carbsG),
+                        valueText: macroDetailsInPercent ? "\(carbsPct)%" : String(format: "%.1f g", locale: AppFormatters.esLocale, todayTotals.carbsG),
                         fraction: macroDetailsInPercent ? Double(carbsPct) / 100.0 : todayTotals.carbsG / Double(max(goals.carbsG, 1)),
                         color: DetailSemanticColors.strainWarm
                     ) { onOpenNutrient("Carbohidratos") }
 
                     macroDetailTile(
                         label: "Proteína",
-                        valueText: macroDetailsInPercent ? "\(protPct)%" : String(format: "%.1f g", locale: Locale(identifier: "es_ES"), todayTotals.proteinG),
+                        valueText: macroDetailsInPercent ? "\(protPct)%" : String(format: "%.1f g", locale: AppFormatters.esLocale, todayTotals.proteinG),
                         fraction: macroDetailsInPercent ? Double(protPct) / 100.0 : todayTotals.proteinG / Double(max(goals.proteinG, 1)),
                         color: DetailSemanticColors.hrCoral
                     ) { onOpenNutrient("Proteína") }
@@ -979,7 +979,7 @@ struct NutricionScreen: View {
         let formatAxis: (Int) -> String = { v in
             if v == 0 { return "0" }
             let k = Double(abs(v)) / 1000.0
-            let s = String(format: "%.1fK", locale: Locale(identifier: "es_ES"), k).replacingOccurrences(of: ",0K", with: "K")
+            let s = String(format: "%.1fK", locale: AppFormatters.esLocale, k).replacingOccurrences(of: ",0K", with: "K")
             return v < 0 ? "-\(s)" : s
         }
 
@@ -1107,7 +1107,7 @@ struct NutricionScreen: View {
                     let numStr: String = {
                         if !isActive { return factor.isPositive ? "+0" : "-0" }
                         let isWhole = abs(absVal - absVal.rounded()) < 0.05
-                        let s = isWhole ? "\(Int(absVal.rounded()))" : String(format: "%.1f", locale: Locale(identifier: "es_ES"), absVal)
+                        let s = isWhole ? "\(Int(absVal.rounded()))" : String(format: "%.1f", locale: AppFormatters.esLocale, absVal)
                         return factor.isPositive ? "+\(s)" : "-\(s)"
                     }()
                     let valCol: Color = !isActive
@@ -1515,7 +1515,7 @@ struct FastingAndMicronutrientsSection: View {
                             Text("Margen sueño")
                                 .font(ImprovingFont.caption(11))
                                 .foregroundColor(AiRedesignPalette.textMuted)
-                            Text(timing.hoursFromLastMealToBedtime.map { String(format: "%.1f h", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
+                            Text(timing.hoursFromLastMealToBedtime.map { String(format: "%.1f h", locale: AppFormatters.esLocale, $0) } ?? "--")
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor((timing.hoursFromLastMealToBedtime ?? 3.0) >= 2.8 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
@@ -1553,7 +1553,7 @@ struct FastingAndMicronutrientsSection: View {
                                     .font(.system(size: 13.5, weight: .medium, design: .rounded))
                                     .foregroundColor(AiRedesignPalette.textPrimary)
                                 Spacer()
-                                Text("\(String(format: item.currentValue >= 100 ? "%.0f" : "%.1f", locale: Locale(identifier: "es_ES"), item.currentValue)) / \(String(format: item.targetValue >= 100 ? "%.0f" : "%.1f", locale: Locale(identifier: "es_ES"), item.targetValue)) \(item.unit)")
+                                Text("\(String(format: item.currentValue >= 100 ? "%.0f" : "%.1f", locale: AppFormatters.esLocale, item.currentValue)) / \(String(format: item.targetValue >= 100 ? "%.0f" : "%.1f", locale: AppFormatters.esLocale, item.targetValue)) \(item.unit)")
                                     .font(ImprovingFont.caption(12))
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
@@ -1665,7 +1665,7 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                 Stepper("Grasas: \(ingFat) g", value: $ingFat, in: 0...100, step: 2)
                             }
                             .font(ImprovingFont.caption(12))
-                            Stepper(String(format: "Fibra: %.1f g", locale: Locale(identifier: "es_ES"), ingFiberG), value: $ingFiberG, in: 0...60, step: 0.5)
+                            Stepper(String(format: "Fibra: %.1f g", locale: AppFormatters.esLocale, ingFiberG), value: $ingFiberG, in: 0...60, step: 0.5)
                                 .font(ImprovingFont.caption(11.5))
 
                             Button {

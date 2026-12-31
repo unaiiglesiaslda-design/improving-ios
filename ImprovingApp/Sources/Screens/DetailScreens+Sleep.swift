@@ -813,7 +813,7 @@ struct SleepSessionDetailScreen: View {
 
     @State private var selectedVital: OvernightVitalTab = .vfc
     @State private var showWatchComparisonOverlay: Bool = false
-    @State private var scrollCollapseSignal: Int = 0
+    @State private var collapseBus = FloatingCoachCollapseBus()
     @State private var aiInsight: MetricFloatingAiInsight = MetricFloatingAiInsight(
         shortPillText: "Analizando sueño…",
         expandedHeadline: "LECTURA DE TU SUEÑO",
@@ -1463,15 +1463,16 @@ struct SleepSessionDetailScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 185)
             }
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
+            .onVerticalScrollCollapse { collapseBus.collapse() }
 
             if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "sleep_session_\(store.selectedDateIso)",
                     metricTitle: "Sueño principal",
                     insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "🌙"
+                    collapseBus: collapseBus,
+                    leadingEmoji: "🌙",
+                    mascotState: store.liveCoreMascotState()
                 )
             }
         }

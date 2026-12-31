@@ -57,7 +57,7 @@ struct TrendMetricDetailScreen: View {
             let core = "\(Int(val.rounded()))"
             return trend.unitText.isEmpty ? core : "\(core) \(trend.unitText)"
         }
-        let core = String(format: "%.1f", locale: Locale(identifier: "es_ES"), val)
+        let core = String(format: "%.1f", locale: AppFormatters.esLocale, val)
         return trend.unitText.isEmpty ? core : "\(core) \(trend.unitText)"
     }
 
@@ -339,7 +339,7 @@ struct TrendMetricDetailScreen: View {
                         return roundedInt == 0 ? "0" : "\(roundedInt > 0 ? "+" : "")\(roundedInt)"
                     }
                     if abs(delta) < 0.05 { return "0,0" }
-                    return String(format: "%+.1f", locale: Locale(identifier: "es_ES"), delta)
+                    return String(format: "%+.1f", locale: AppFormatters.esLocale, delta)
                 }()
                 let deltaColor: Color = {
                     guard abs(delta) >= 0.05 else { return AiRedesignPalette.textMuted }
@@ -399,7 +399,7 @@ struct HealthMetricDetailScreen: View {
     @State private var inspectedFloat: Double? = nil
     @State private var inspectedDate: String? = nil
     @State private var windowPageOffset: Int = 0
-    @State private var scrollCollapseSignal: Int = 0
+    @State private var collapseBus = FloatingCoachCollapseBus()
     @State private var aiInsight: MetricFloatingAiInsight = MetricFloatingAiInsight(
         shortPillText: "Analizando métrica…",
         expandedHeadline: "LECTURA EN VIVO DE TU IA",
@@ -613,7 +613,7 @@ struct HealthMetricDetailScreen: View {
                                     } else if kind == .wristTemperature {
                                         return "Prom. \(ImprovingStore.formatTempDelta(a, includeUnit: true))"
                                     } else {
-                                        return String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
+                                        return String(format: "Prom. %.1f %@", locale: AppFormatters.esLocale, a, kind.unit)
                                     }
                                 } ?? "",
                                 accentColor: DetailSemanticColors.recoveryGreen,
@@ -624,7 +624,7 @@ struct HealthMetricDetailScreen: View {
                                     } else if kind == .wristTemperature {
                                         return ImprovingStore.formatTempDelta(v, includeUnit: true)
                                     } else {
-                                        return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
+                                        return String(format: "%.1f %@", locale: AppFormatters.esLocale, v, kind.unit)
                                     }
                                 },
                                 onPointSelected: { idx, v, d in
@@ -695,31 +695,32 @@ struct HealthMetricDetailScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 185)
             }
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
+            .onVerticalScrollCollapse { collapseBus.collapse() }
 
-            if store.shouldShowEmbeddedAiMessages {
+            if store.shouldShowEmbeddedAiMessages && kind != .restingHeartRate {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "\(kind.rawValue)_\(store.selectedHealthRange)_\(windowPageOffset)",
                     metricTitle: kind.title,
                     insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: leadingEmoji(for: kind)
+                    collapseBus: collapseBus,
+                    leadingEmoji: leadingEmoji(for: kind),
+                    mascotState: store.liveCoreMascotState()
                 )
             }
         }
         .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)_\(store.hideAiMessages)") {
-            guard store.shouldShowEmbeddedAiMessages else { return }
+            guard store.shouldShowEmbeddedAiMessages && kind != .restingHeartRate else { return }
             let valStr = displayVal.map { v in
                 if kind == .sleepDuration {
                     let totMin = max(0, Int((v * 60.0).rounded()))
                     return String(format: "%d h %02d min", totMin / 60, totMin % 60)
                 }
-                return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
+                return String(format: "%.1f %@", locale: AppFormatters.esLocale, v, kind.unit)
             } ?? "--"
             let rangeStr = kind == .sleepDuration
-                ? String(format: "%.1f h – %.1f h", locale: Locale(identifier: "es_ES"), bandLow, bandHigh)
-                : String(format: "%.1f–%.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit)
+                ? String(format: "%.1f h – %.1f h", locale: AppFormatters.esLocale, bandLow, bandHigh)
+                : String(format: "%.1f–%.1f %@", locale: AppFormatters.esLocale, bandLow, bandHigh, kind.unit)
             if let res = await store.fetchMetricFloatingInsight(
                 metricId: kind.rawValue,
                 metricTitle: kind.title,
@@ -757,7 +758,7 @@ struct HealthMetricDetailScreen: View {
             } else if kind == .wristTemperature {
                 return "\(ImprovingStore.formatTempDelta(activeBandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(activeBandHigh, includeUnit: true))"
             } else {
-                return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), activeBandLow, activeBandHigh, kind.unit)
+                return String(format: "%.1f – %.1f %@", locale: AppFormatters.esLocale, activeBandLow, activeBandHigh, kind.unit)
             }
         }()
 
@@ -782,7 +783,7 @@ struct HealthMetricDetailScreen: View {
                         }
                     } else {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), val))
+                            Text(String(format: "%.1f", locale: AppFormatters.esLocale, val))
                                 .font(.system(size: 35, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(AiRedesignPalette.textPrimary)
@@ -1003,7 +1004,7 @@ struct HealthMetricDetailScreen: View {
                                 } else if kind == .wristTemperature {
                                     return ImprovingStore.formatTempDelta(delta, includeUnit: true)
                                 } else {
-                                    return String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)
+                                    return String(format: "%+.1f %@", locale: AppFormatters.esLocale, delta, kind.unit)
                                 }
                             }()
 
@@ -1132,16 +1133,16 @@ private struct HealthMonitorContinuousReadingsCard: View {
         switch kind {
         case .oxygenSaturation:
             return compact
-                ? String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), v)
-                : String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), v)
+                ? String(format: "%.0f%%", locale: AppFormatters.esLocale, v)
+                : String(format: "%.1f%%", locale: AppFormatters.esLocale, v)
         case .hrv:
             return compact
-                ? String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), v)
-                : String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), v)
+                ? String(format: "%.0f ms", locale: AppFormatters.esLocale, v)
+                : String(format: "%.1f ms", locale: AppFormatters.esLocale, v)
         case .respiratoryRate:
-            return String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), v)
+            return String(format: "%.1f rpm", locale: AppFormatters.esLocale, v)
         default:
-            return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, unitSuffix)
+            return String(format: "%.1f %@", locale: AppFormatters.esLocale, v, unitSuffix)
         }
     }
 

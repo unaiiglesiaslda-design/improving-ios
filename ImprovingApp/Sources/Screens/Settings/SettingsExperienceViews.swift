@@ -25,7 +25,7 @@ struct SettingsAIScreen: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 10) {
                             if store.isAIEnabled {
-                                BevelMascotOrb(size: 26)
+                                BevelMascotOrb(size: 26, state: store.liveCoreMascotState())
                             } else {
                                 Image(systemName: "eye.slash.fill")
                                     .font(.system(size: 13.5, weight: .semibold))

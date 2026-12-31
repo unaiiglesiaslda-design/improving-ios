@@ -16,14 +16,10 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         // Security hardening (OWASP MASVS-STORAGE-2): disable default URLCache disk persistence
         // so API/HTTP responses are never written to an unencrypted Cache.db on disk.
-        URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
-        // Purge stale device-local Keychain credentials ONLY on a genuine fresh install (after uninstall)
-        // while preserving 100% of credentials for upgrading users and iCloud-synchronized vault keys.
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let legacyJson = appSupport.appendingPathComponent("improving_store_v3.json")
-        KeychainSecretStore.purgeStaleLocalSecretsOnFreshInstall(sqliteURL: ImprovingSQLiteStore.sqliteURL(for: legacyJson))
-        AppSecurityGuard.sweepStaleTemporaryExports(maxAgeSeconds: 3600)
+        _ = ImprovingApp.earlySecurityBootstrap
+        Task.detached(priority: .utility) {
+            AppSecurityGuard.sweepStaleTemporaryExports(maxAgeSeconds: 3600)
+        }
         // Assign UNUserNotificationCenter delegate BEFORE didFinishLaunchingWithOptions returns
         // so cold-launch notification taps are NEVER dropped by iOS!
         LocalNotificationManager.shared.registerDelegate()
@@ -39,9 +35,14 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
 
 @main
 struct ImprovingApp: App {
-    // Runs BEFORE stored property `ImprovingStore.shared` initializes URLSession/Keychain consumers
-    private static let earlySecurityBootstrap: Void = {
+    // Runs ONCE before `ImprovingStore.shared` creates the SQLite DB so fresh-install Keychain purge
+    // inspects disk state accurately (OWASP MASVS-STORAGE-2) and URLCache disk persistence is disabled.
+    fileprivate static let earlySecurityBootstrap: Void = {
         URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let legacyJson = appSupport.appendingPathComponent("improving_store_v3.json")
+        KeychainSecretStore.purgeStaleLocalSecretsOnFreshInstall(sqliteURL: ImprovingSQLiteStore.sqliteURL(for: legacyJson))
     }()
 
     @UIApplicationDelegateAdaptor(ImprovingAppDelegate.self) private var appDelegate
@@ -55,10 +56,6 @@ struct ImprovingApp: App {
 
     init() {
         _ = Self.earlySecurityBootstrap
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let legacyJson = appSupport.appendingPathComponent("improving_store_v3.json")
-        KeychainSecretStore.purgeStaleLocalSecretsOnFreshInstall(sqliteURL: ImprovingSQLiteStore.sqliteURL(for: legacyJson))
         self.store = ImprovingStore.shared
         LocalNotificationManager.shared.registerDelegate()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.bgRefreshId, using: nil) { task in
@@ -179,7 +176,7 @@ struct ImprovingApp: App {
                     }
                     // Rely on contentChanged diff rather than burning WidgetKit daily reload quota!
                     store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                    store.pushWatchSnapshotNow(force: true)
+                    store.pushWatchSnapshotNow(force: false)
                 case .background:
                     Self.scheduleBackgroundRefresh()
                     let bgId = UIApplication.shared.beginBackgroundTask(withName: "ImprovingFlush")

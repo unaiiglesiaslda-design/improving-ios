@@ -1569,17 +1569,29 @@ enum HelioHistoryDayAggregator {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
 
-        func isoFor(_ epoch: Int64) -> String {
-            AppFormatters.isoDayString(from: Date(timeIntervalSince1970: TimeInterval(epoch)), calendar: cal)
-        }
-        func minuteOfDayFor(_ epoch: Int64) -> Int {
+        var minuteCache: [Int64: (iso: String, mod: Int, hhmm: String)] = [:]
+        minuteCache.reserveCapacity(2048)
+
+        func resolvedMinute(_ epoch: Int64) -> (iso: String, mod: Int, hhmm: String) {
+            let key = epoch >= 0 ? (epoch / 60) : ((epoch - 59) / 60)
+            if let hit = minuteCache[key] { return hit }
             let dt = Date(timeIntervalSince1970: TimeInterval(epoch))
-            let c = cal.dateComponents([.hour, .minute], from: dt)
-            return ((c.hour ?? 0) * 60 + (c.minute ?? 0)) % 1440
+            let c = cal.dateComponents([.year, .month, .day, .hour, .minute], from: dt)
+            let y = c.year ?? 2000
+            let mo = c.month ?? 1
+            let d = c.day ?? 1
+            let h = c.hour ?? 0
+            let m = c.minute ?? 0
+            let iso = String(format: "%04d-%02d-%02d", y, mo, d)
+            let mod = (h * 60 + m) % 1440
+            let hhmm = String(format: "%02d:%02d", h, m)
+            let val = (iso, mod, hhmm)
+            minuteCache[key] = val
+            return val
         }
-        func hhmmFor(_ epoch: Int64) -> String {
-            AppFormatters.hhmmString(from: Date(timeIntervalSince1970: TimeInterval(epoch)), calendar: cal)
-        }
+        func isoFor(_ epoch: Int64) -> String { resolvedMinute(epoch).iso }
+        func minuteOfDayFor(_ epoch: Int64) -> Int { resolvedMinute(epoch).mod }
+        func hhmmFor(_ epoch: Int64) -> String { resolvedMinute(epoch).hhmm }
 
         // Deduplicate every time-series stream by timestamp (latest wins) so overlapping 20-min re-reads NEVER double-count!
         func dedupeByTimestamp<T>(_ items: [T], ts: (T) -> Int64) -> [T] {

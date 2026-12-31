@@ -119,33 +119,33 @@ struct ShareCardPayload {
             let meanHrv = bioSnap.meanHrv
             let meanRhr = bioSnap.meanRhr
             let deltaTxt = eval.deltaYears <= -0.1
-                ? String(format: "%.1f años más joven", locale: Locale(identifier: "es_ES"), abs(eval.deltaYears))
-                : (eval.deltaYears >= 0.1 ? String(format: "+%.1f años sobre cron.", locale: Locale(identifier: "es_ES"), eval.deltaYears) : "En línea con tu edad")
+                ? String(format: "%.1f años más joven", locale: AppFormatters.esLocale, abs(eval.deltaYears))
+                : (eval.deltaYears >= 0.1 ? String(format: "+%.1f años sobre cron.", locale: AppFormatters.esLocale, eval.deltaYears) : "En línea con tu edad")
             let prog = min(max(0.75 - (eval.deltaYears / 20.0), 0.25), 0.96)
             let fourthTile: ShareCardMetricTile = eval.hasBloodLabs
                 ? ShareCardMetricTile(
                     icon: "cross.case.fill",
                     label: "Analíticas",
-                    value: abs(eval.bloodLabsDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), eval.bloodLabsDelta)
+                    value: abs(eval.bloodLabsDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: AppFormatters.esLocale, eval.bloodLabsDelta)
                 )
                 : ShareCardMetricTile(
                     icon: "lungs.fill",
                     label: "VO₂ máx.",
-                    value: store.latestVo2Max.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--"
+                    value: store.latestVo2Max.map { String(format: "%.1f", locale: AppFormatters.esLocale, $0) } ?? "--"
                 )
             return ShareCardPayload(
                 pillarBadge: "BIOLOGÍA",
                 title: "Edad Biológica",
                 subtitle: dateLine,
                 progress: prog,
-                centerValue: String(format: "%.1f", locale: Locale(identifier: "es_ES"), eval.bioAgeYears),
+                centerValue: String(format: "%.1f", locale: AppFormatters.esLocale, eval.bioAgeYears),
                 centerCaption: deltaTxt,
                 ringColors: [Color(hex: 0x38D9B5), Color(hex: 0x22C55E)],
                 backgroundColors: [Color(hex: 0x15312D), Color(hex: 0x131F23), Color(hex: 0x0E1218)],
                 metrics: [
-                    ShareCardMetricTile(icon: "calendar", label: "Edad real", value: String(format: "%.1f años", locale: Locale(identifier: "es_ES"), eval.chronoAgeYears)),
-                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC 30d", value: meanHrv.map { String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), $0) } ?? "--"),
-                    ShareCardMetricTile(icon: "heart.fill", label: "FCR 30d", value: meanRhr.map { String(format: "%.1f ppm", locale: Locale(identifier: "es_ES"), $0) } ?? "--"),
+                    ShareCardMetricTile(icon: "calendar", label: "Edad real", value: String(format: "%.1f años", locale: AppFormatters.esLocale, eval.chronoAgeYears)),
+                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC 30d", value: meanHrv.map { String(format: "%.1f ms", locale: AppFormatters.esLocale, $0) } ?? "--"),
+                    ShareCardMetricTile(icon: "heart.fill", label: "FCR 30d", value: meanRhr.map { String(format: "%.1f ppm", locale: AppFormatters.esLocale, $0) } ?? "--"),
                     fourthTile
                 ]
             )
@@ -166,7 +166,7 @@ struct ShareCardPayload {
                 backgroundColors: [Color(hex: 0x1E2540), Color(hex: 0x171A2B), Color(hex: 0x0E1118)],
                 metrics: [
                     ShareCardMetricTile(icon: "bed.double.fill", label: "Sueño medio", value: sleepTxt),
-                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC media", value: rep.avgHrv.map { String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), $0) } ?? "--"),
+                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC media", value: rep.avgHrv.map { String(format: "%.1f ms", locale: AppFormatters.esLocale, $0) } ?? "--"),
                     ShareCardMetricTile(icon: "figure.run", label: "Entrenos", value: "\(rep.workoutsCount) (\(rep.totalWorkoutMinutes)m)"),
                     ShareCardMetricTile(icon: "fork.knife", label: "Nutrición", value: rep.avgNutritionScore.map { "\($0)/100" } ?? "--")
                 ]
@@ -205,8 +205,8 @@ struct ShareCardPayload {
                 ringColors: [Color(hex: 0x4ADE80), Color(hex: 0x10B981)],
                 backgroundColors: [Color(hex: 0x183429), Color(hex: 0x13201D), Color(hex: 0x0E1318)],
                 metrics: [
-                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC reposo", value: avail.hasHrvData ? String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--"),
-                    ShareCardMetricTile(icon: "heart.fill", label: "FC reposo", value: avail.hasRestingHrData ? String(format: "%.1f ppm", locale: Locale(identifier: "es_ES"), store.restingHrBpm) : "--"),
+                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC reposo", value: avail.hasHrvData ? String(format: "%.1f ms", locale: AppFormatters.esLocale, store.hrvMs) : "--"),
+                    ShareCardMetricTile(icon: "heart.fill", label: "FC reposo", value: avail.hasRestingHrData ? String(format: "%.1f ppm", locale: AppFormatters.esLocale, store.restingHrBpm) : "--"),
                     ShareCardMetricTile(icon: "bed.double.fill", label: "Sueño", value: avail.hasSleepData ? "\(store.sleepPercent)%" : "--"),
                     ShareCardMetricTile(icon: "bolt.fill", label: "Batería", value: avail.hasEnergyData ? "\(store.energyPercent)%" : "--")
                 ]
@@ -224,7 +224,7 @@ struct ShareCardPayload {
                 progress: effectiveStrainPct > 0 ? Double(effectiveStrainPct) / 100.0 : 0.02,
                 centerValue: "\(effectiveStrainPct)%",
                 centerCaption: effectiveStrainPct > 0
-                    ? String(format: "Strain %.1f / 21", locale: Locale(identifier: "es_ES"), store.strain21)
+                    ? String(format: "Strain %.1f / 21", locale: AppFormatters.esLocale, store.strain21)
                     : "Sin esfuerzo · Obj. \(store.effortTargetRangeText)",
                 ringColors: [Color(hex: 0xFBBF24), Color(hex: 0xF97316)],
                 backgroundColors: [Color(hex: 0x3D2516), Color(hex: 0x221814), Color(hex: 0x101217)],
@@ -249,7 +249,7 @@ struct ShareCardPayload {
                 metrics: [
                     ShareCardMetricTile(icon: "chart.line.uptrend.xyaxis", label: "Media hoy", value: store.stressAvg.map { "\(store.formatStressScore($0))\(store.stressScaleSuffix)" } ?? "--"),
                     ShareCardMetricTile(icon: "arrow.up.to.line", label: "Pico máx.", value: store.stressMax.map { "\(store.formatStressScore($0))\(store.stressScaleSuffix)" } ?? "--"),
-                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC", value: avail.hasHrvData ? String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--"),
+                    ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC", value: avail.hasHrvData ? String(format: "%.1f ms", locale: AppFormatters.esLocale, store.hrvMs) : "--"),
                     ShareCardMetricTile(icon: "bolt.fill", label: "Energía", value: avail.hasEnergyData ? "\(store.energyPercent)%" : "--")
                 ]
             )
@@ -299,7 +299,7 @@ struct ShareCardPayload {
             let hrTxt = w.avgHrBpm > 0 ? "\(w.avgHrBpm) ppm" : "--"
             let extraTile: ShareCardMetricTile = {
                 if let dist = w.distanceKm, dist > 0.05 {
-                    return ShareCardMetricTile(icon: "point.topleft.down.curvedto.point.bottomright.up", label: "Distancia", value: String(format: "%.2f km", locale: Locale(identifier: "es_ES"), dist))
+                    return ShareCardMetricTile(icon: "point.topleft.down.curvedto.point.bottomright.up", label: "Distancia", value: String(format: "%.2f km", locale: AppFormatters.esLocale, dist))
                 }
                 if let vol = w.totalVolumeKg, vol > 0 {
                     return ShareCardMetricTile(icon: "dumbbell.fill", label: "Volumen", value: "\(Int(vol.rounded())) kg")
@@ -316,7 +316,7 @@ struct ShareCardPayload {
                 subtitle: "\(userName.isEmpty ? "" : "\(userName) · ")\(w.timeRange)",
                 progress: min(max(Double(w.strainPct) / 100.0, 0.04), 1.0),
                 centerValue: "\(w.strainPct)%",
-                centerCaption: String(format: "Strain %.1f / 21", locale: Locale(identifier: "es_ES"), w.strainScore),
+                centerCaption: String(format: "Strain %.1f / 21", locale: AppFormatters.esLocale, w.strainScore),
                 ringColors: [Color(hex: 0xFB923C), Color(hex: 0xF43F5E)],
                 backgroundColors: [Color(hex: 0x3A221A), Color(hex: 0x1F181B), Color(hex: 0x0F1218)],
                 metrics: [

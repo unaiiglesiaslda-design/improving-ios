@@ -547,7 +547,12 @@ final class ImprovingStore {
             }
         }
     }
-    var notificationSettings: SmartNotificationSettings = SmartNotificationSettings()
+    var notificationSettings: SmartNotificationSettings = SmartNotificationSettings() {
+        didSet {
+            _smartAlarmMinutesMirror = notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
+        }
+    }
+    @ObservationIgnored var _smartAlarmMinutesMirror: Int = 7 * 60
     var notificationStatusText: String = "Avisos listos para configurar"
     var savedFoodsLibrary: [SavedFoodLibraryItem] = [] {
         didSet {
@@ -855,6 +860,31 @@ final class ImprovingStore {
     @ObservationIgnored var cachedJournalFp: String = ""
     @ObservationIgnored var cachedWhoopRawFp: String = ""
     @ObservationIgnored var cachedGlobalFp: String = ""
+    @ObservationIgnored var _calendarStateGen: UInt64 = 0
+
+    private struct DerivedCacheMasterStamp: Equatable {
+        var dayOffset: Int
+        var bioGen: UInt64
+        var calDay: String
+        var fitGen: UInt64
+        var biologyGen: UInt64
+        var nutGen: UInt64
+        var jourGen: UInt64
+        var weatherGen: UInt64
+        var dataRev: Int
+        var smartAlarmMin: Int
+        var calendarGen: UInt64
+        var whoopRev: UInt64
+        var watchRawRev: UInt64
+    }
+    @ObservationIgnored private var _lastMasterCacheStamp: DerivedCacheMasterStamp? = nil
+    @ObservationIgnored var cachedMetricWindowSeries: [String: MetricWindowSeries] = [:]
+    @ObservationIgnored var cachedResolvedWristTempDeltas: [String: Double?] = [:]
+    @ObservationIgnored var cachedObservedPeakHrBpm90d: Int? = nil
+    @ObservationIgnored var cachedStressAvg: Int?? = nil
+    @ObservationIgnored var cachedTotalManualDiarioDays: Int? = nil
+    @ObservationIgnored var cachedManualDiarioSpanDays: Int? = nil
+    @ObservationIgnored var cachedAllCatalogEntries: [(id: String, emoji: String, title: String, isAuto: Bool)]? = nil
 
     @ObservationIgnored private var _selectedDateCache: (dayOffset: Int, tzSec: Int, todayEndRefSec: TimeInterval, date: Date, iso: String)? = nil
 
@@ -950,13 +980,38 @@ final class ImprovingStore {
         if domains.contains(.biology) { _ = biologyDomainRevision }
         if domains.contains(.weather) { _ = weatherDomainRevision }
 
+        // Ultra-fast zero-allocation master stamp check (strictly reads @ObservationIgnored mirrors — ZERO cross-domain leaks!)
+        let stamp = DerivedCacheMasterStamp(
+            dayOffset: _dayOffsetMirror,
+            bioGen: _biometricsGen,
+            calDay: lastActiveCalendarDayIso,
+            fitGen: _fitnessGen,
+            biologyGen: _biologyGen,
+            nutGen: _nutritionGen,
+            jourGen: _journalGen,
+            weatherGen: _weatherGen,
+            dataRev: _dataRevMirror,
+            smartAlarmMin: _smartAlarmMinutesMirror,
+            calendarGen: _calendarStateGen,
+            whoopRev: whoopCacheRevision,
+            watchRawRev: watchRawRevision
+        )
+        if _lastMasterCacheStamp == stamp {
+            return
+        }
+        _lastMasterCacheStamp = stamp
+
         // Domain-partitioned fingerprints strictly from @ObservationIgnored mirrors (ZERO cross-domain cache wipeouts!)
-        let bioFp = "\(_dayOffsetMirror)#\(_biometricsGen)#\(lastActiveCalendarDayIso)"
+        let bioFp = "\(stamp.dayOffset)#\(stamp.bioGen)#\(stamp.calDay)"
         if cachedBiometricsFp != bioFp {
             cachedBiometricsFp = bioFp
             cachedTrailingSummaries.removeAll(keepingCapacity: true)
             cachedVitalBands.removeAll(keepingCapacity: true)
             cachedHealthMonitorAlerts.removeAll(keepingCapacity: true)
+            cachedMetricWindowSeries.removeAll(keepingCapacity: true)
+            cachedResolvedWristTempDeltas.removeAll(keepingCapacity: true)
+            cachedObservedPeakHrBpm90d = nil
+            cachedStressAvg = nil
             cachedTodayConfidence = nil
             cachedRecoveryDrivers = nil
             cachedDynamicLthr = nil
@@ -972,7 +1027,7 @@ final class ImprovingStore {
             cachedStressTrends = nil
         }
 
-        let fitFp = "\(bioFp)#\(_fitnessGen)"
+        let fitFp = "\(bioFp)#\(stamp.fitGen)"
         if cachedFitnessFp != fitFp {
             cachedFitnessFp = fitFp
             cachedTrainingLoad.removeAll(keepingCapacity: true)
@@ -985,7 +1040,7 @@ final class ImprovingStore {
             cachedEffortTrends = nil
         }
 
-        let biologyFp = "\(bioFp)#\(_biologyGen)#\(_fitnessGen)"
+        let biologyFp = "\(bioFp)#\(stamp.biologyGen)#\(stamp.fitGen)"
         if cachedBiologyFp != biologyFp {
             cachedBiologyFp = biologyFp
             cachedBioAge = nil
@@ -994,7 +1049,7 @@ final class ImprovingStore {
             cachedLatestBiomarkers = nil
         }
 
-        let nutFp = "\(bioFp)#\(_nutritionGen)#\(_journalGen)#\(notificationSettings.smartAlarmHour):\(notificationSettings.smartAlarmMinute)"
+        let nutFp = "\(bioFp)#\(stamp.nutGen)#\(stamp.jourGen)#\(stamp.smartAlarmMin)"
         if cachedNutritionFp != nutFp {
             cachedNutritionFp = nutFp
             cachedEmpiricalAdaptiveTdee = nil
@@ -1005,7 +1060,7 @@ final class ImprovingStore {
             cachedMuscleGroupSnapshots = nil
         }
 
-        let jourFp = "\(bioFp)#\(_journalGen)#\(_nutritionGen)#\(_fitnessGen)"
+        let jourFp = "\(bioFp)#\(stamp.jourGen)#\(stamp.nutGen)#\(stamp.fitGen)"
         if cachedJournalFp != jourFp {
             cachedJournalFp = jourFp
             cachedManualCompletedCounts.removeAll(keepingCapacity: true)
@@ -1013,10 +1068,12 @@ final class ImprovingStore {
             cachedJournalImpacts.removeAll(keepingCapacity: true)
             cachedActiveJournalCatalogItems = nil
             cachedAllTrackableManualHabitIds = nil
+            cachedTotalManualDiarioDays = nil
+            cachedManualDiarioSpanDays = nil
+            cachedAllCatalogEntries = nil
         }
 
-        let calFp = "\(calendarSyncEnabled ? 1 : 0)#\(calendarPrivacyMode.rawValue)#\(Int(calendarContextSnapshot?.updatedAtEpoch ?? 0))"
-        let whoopFp = "\(bioFp)#\(whoopCacheRevision)#\(watchRawRevision)#\(_nutritionGen)#\(calFp)"
+        let whoopFp = "\(bioFp)#\(stamp.whoopRev)#\(stamp.watchRawRev)#\(stamp.nutGen)#\(stamp.calendarGen)"
         if cachedWhoopRawFp != whoopFp {
             cachedWhoopRawFp = whoopFp
             cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
@@ -1027,7 +1084,7 @@ final class ImprovingStore {
             cachedIntradayHrSummaries.removeAll(keepingCapacity: true)
         }
 
-        let globFp = "\(bioFp)#\(_fitnessGen)#\(_nutritionGen)#\(_journalGen)#\(_biologyGen)#\(_weatherGen)#\(_dataRevMirror)"
+        let globFp = "\(bioFp)#\(stamp.fitGen)#\(stamp.nutGen)#\(stamp.jourGen)#\(stamp.biologyGen)#\(stamp.weatherGen)#\(stamp.dataRev)"
         if cachedGlobalFp != globFp {
             cachedGlobalFp = globFp
             cachedEffortTargets.removeAll(keepingCapacity: true)
@@ -1042,6 +1099,7 @@ final class ImprovingStore {
 
     // Automatic Apple Shortcuts / Files Folder Bridge (Zero Paid Entitlements!)
     var isAutoSyncing: Bool = false
+    @ObservationIgnored var isScanningAutoSyncInbox: Bool = false
     var autoSyncStatusText: String = "Listo · Esperando Atajos o carpeta Improving"
     var syncBannerState: SyncBannerState = .hidden
     var shortcutSyncName: String = "Sync Improving"
@@ -1067,12 +1125,18 @@ final class ImprovingStore {
     var geminiApiKey: String = ""
     var selectedGeminiModel: String = "auto"
     var coachAIEngine: CoachAIEngine = CoachAIEngine.defaultForCurrentBuild
-    var calendarSyncEnabled: Bool = false
-    var calendarPrivacyMode: CalendarPrivacyMode = .categoriesOnly
+    var calendarSyncEnabled: Bool = false {
+        didSet { _calendarStateGen &+= 1 }
+    }
+    var calendarPrivacyMode: CalendarPrivacyMode = .categoriesOnly {
+        didSet { _calendarStateGen &+= 1 }
+    }
     var selectedCalendarIds: Set<String> = []
     var googleCalendarIcsUrl: String = ""
     var calendarAllowCoachWrites: Bool = false
-    var calendarContextSnapshot: CalendarContextSnapshot? = nil
+    var calendarContextSnapshot: CalendarContextSnapshot? = nil {
+        didSet { _calendarStateGen &+= 1 }
+    }
     var availableDeviceCalendars: [CalendarSourceInfo] = []
     var calendarStatusMessage: String = ""
     @ObservationIgnored var calendarLastRefreshEpoch: TimeInterval = 0
@@ -1519,6 +1583,10 @@ final class ImprovingStore {
         if let delta = d.wristTempDeltaC, delta.isFinite {
             return AppleHealthExportImporter.round1(delta)
         }
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let cached = cachedResolvedWristTempDeltas[d.dateIso] {
+            return cached
+        }
         if let tAbs = d.wristTempAbsoluteC, tAbs.isFinite {
             let anchor = isoFormatter.date(from: d.dateIso) ?? selectedDate
             let rawDay = watchRawByDate[d.dateIso]
@@ -1542,8 +1610,11 @@ final class ImprovingStore {
                     return t
                 }
             let base = DualSensorFusionEngine.computeCleanTempBaseline(pool: trailingAbs, windowSize: 30) ?? tAbs
-            return AppleHealthExportImporter.round1(tAbs - base)
+            let resolved = AppleHealthExportImporter.round1(tAbs - base)
+            cachedResolvedWristTempDeltas.updateValue(resolved, forKey: d.dateIso)
+            return resolved
         }
+        cachedResolvedWristTempDeltas.updateValue(nil, forKey: d.dateIso)
         return nil
     }
 
@@ -1556,9 +1627,9 @@ final class ImprovingStore {
         let clean = abs(rounded) < 0.05 ? 0.0 : rounded
         let core: String
         if clean == 0.0 {
-            core = String(format: "%.1f", locale: Locale(identifier: "es_ES"), 0.0)
+            core = String(format: "%.1f", locale: AppFormatters.esLocale, 0.0)
         } else {
-            core = String(format: "%+.1f", locale: Locale(identifier: "es_ES"), clean)
+            core = String(format: "%+.1f", locale: AppFormatters.esLocale, clean)
         }
         return includeUnit ? "\(core) °C" : core
     }
@@ -1644,14 +1715,20 @@ final class ImprovingStore {
         return vals.min().map { Int($0.rounded()) }
     }
     var stressAvg: Int? {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let cached = cachedStressAvg { return cached }
+        let computed: Int?
         if !stressSamplesToday.isEmpty {
-            return WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+            computed = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
                 stressSamples5m: stressSamplesToday,
                 sleepStartEpoch: currentDaySummary?.sleepSession?.startEpochSec,
                 sleepEndEpoch: currentDaySummary?.sleepSession?.endEpochSec
             )
+        } else {
+            computed = currentDaySummary?.stressScore
         }
-        return currentDaySummary?.stressScore
+        cachedStressAvg = .some(computed)
+        return computed
     }
     var lastStressSampleTimeLabel: String? {
         guard let last = stressSamplesToday.last else { return nil }
@@ -1742,8 +1819,8 @@ final class ImprovingStore {
         let low = isHelioRecent ? (avg <= 3.5) : (avg <= 2.2 && hrvCalculationMethod != .appleHealth)
         let tip: String? = low
             ? (isHelioRecent
-                ? "Zepp solo exportó \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite de la app Zepp). Activa el Modo Directo en Ajustes → Amazfit Helio Strap («Conectar cuenta Zepp en 1 paso») para descargar toda la curva nocturna de VFC RMSSD directamente desde la pulsera."
-                : "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable.")
+                ? "Zepp solo exportó \(String(format: "%.1f", locale: AppFormatters.esLocale, avg)) lecturas VFC/noche a Apple Salud (límite de la app Zepp). Activa el Modo Directo en Ajustes → Amazfit Helio Strap («Conectar cuenta Zepp en 1 paso») para descargar toda la curva nocturna de VFC RMSSD directamente desde la pulsera."
+                : "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: AppFormatters.esLocale, avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable.")
             : nil
         return (avg, low, tip)
     }
@@ -2168,7 +2245,7 @@ final class ImprovingStore {
                 proteinDeltaG: protAdd,
                 extraHydrationMl: extraWater,
                 electrolyteNote: "Añade +\(extraWater) ml con sodio y potasio para reponer glucógeno y sales.",
-                summaryText: String(format: "Strain %.1f/21: +%d kcal (+%d g carbos) y +%d ml con electrolitos.", locale: Locale(identifier: "es_ES"), s21, kcalAdd, carbsAdd, extraWater),
+                summaryText: String(format: "Strain %.1f/21: +%d kcal (+%d g carbos) y +%d ml con electrolitos.", locale: AppFormatters.esLocale, s21, kcalAdd, carbsAdd, extraWater),
                 isHighLoad: true,
                 isRestDay: false
             )
@@ -2188,7 +2265,7 @@ final class ImprovingStore {
                 proteinDeltaG: protBoost,
                 extraHydrationMl: 0,
                 electrolyteNote: nil,
-                summaryText: String(format: "Strain %.1f/21: %d kcal (%d g carbos) con proteína protegida (+%d g) y foco en fibra.", locale: Locale(identifier: "es_ES"), s21, kcalCut, carbsCut, protBoost),
+                summaryText: String(format: "Strain %.1f/21: %d kcal (%d g carbos) con proteína protegida (+%d g) y foco en fibra.", locale: AppFormatters.esLocale, s21, kcalCut, carbsCut, protBoost),
                 isHighLoad: false,
                 isRestDay: true
             )
@@ -2204,7 +2281,7 @@ final class ImprovingStore {
                 proteinDeltaG: 0,
                 extraHydrationMl: s21 >= 11.0 ? 250 : 0,
                 electrolyteNote: s21 >= 11.0 ? "Añade +250 ml extra de agua por tu actividad moderada." : nil,
-                summaryText: String(format: "Strain %.1f/21: equilibrio base del modo %@.", locale: Locale(identifier: "es_ES"), s21, globalGoalMode.rawValue),
+                summaryText: String(format: "Strain %.1f/21: equilibrio base del modo %@.", locale: AppFormatters.esLocale, s21, globalGoalMode.rawValue),
                 isHighLoad: false,
                 isRestDay: false
             )
@@ -2654,7 +2731,7 @@ final class ImprovingStore {
     }
 
     static func workoutSfSymbol(for w: EffortEventItem) -> String {
-        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         if low.contains("fuerza") || low.contains("pesa") || low.contains("gym") || low.contains("strength") { return "dumbbell.fill" }
         if low.contains("carrera") || low.contains("correr") || low.contains("run") || low.contains("trail") { return "figure.run" }
         if low.contains("bici") || low.contains("ciclismo") || low.contains("cycling") { return "figure.outdoor.cycle" }
@@ -3117,7 +3194,7 @@ final class ImprovingStore {
             effortPlanText: effortText,
             nutritionPlanText: nutText,
             vitalAlertText: vAlert.isCritical ? vAlert.headline + ": " + vAlert.flaggedVitals.joined(separator: ", ") : nil,
-            deloadAlertText: deload.riskLevel >= 1 ? "\(deload.statusTitle) (ACWR \(String(format: "%.2f", locale: Locale(identifier: "es_ES"), deload.acwr)))" : nil,
+            deloadAlertText: deload.riskLevel >= 1 ? "\(deload.statusTitle) (ACWR \(String(format: "%.2f", locale: AppFormatters.esLocale, deload.acwr)))" : nil,
             goalMode: globalGoalMode
         )
         cachedMorningBriefing = result

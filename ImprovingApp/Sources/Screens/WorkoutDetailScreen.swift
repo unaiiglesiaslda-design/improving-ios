@@ -58,7 +58,7 @@ struct WorkoutDetailScreen: View {
         if abs(km - km.rounded()) < 0.05 {
             return "\(Int(km.rounded()))"
         }
-        return String(format: "%.1f", locale: Locale(identifier: "es_ES"), km)
+        return String(format: "%.1f", locale: AppFormatters.esLocale, km)
     }
 
     private func formatDateAndTimeRow(_ w: EffortEventItem) -> String {
@@ -143,7 +143,7 @@ struct WorkoutDetailScreen: View {
 
         ZStack(alignment: .top) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     GeometryReader { geo in
                         Color.clear
                             .preference(key: WorkoutScrollOffsetKey.self, value: geo.frame(in: .named("workoutDetailScroll")).minY)
@@ -153,7 +153,7 @@ struct WorkoutDetailScreen: View {
                     // 1. Header (MapKit Outdoor Route OR Clean Nordic/OLED Title Header)
                     heroHeaderSection(w: w, hasRoute: hasRoute)
 
-                    VStack(alignment: .leading, spacing: 14) {
+                    Group {
                         // 2. Compact Reflexión Bar
                         reflectionBarCard(w: w)
 
@@ -584,14 +584,14 @@ struct WorkoutDetailScreen: View {
                     if let d = dist, d > 0.05 {
                         nestedMetricBox(
                             label: "Distancia",
-                            value: String(format: "%.2f", locale: Locale(identifier: "es_ES"), d),
+                            value: String(format: "%.2f", locale: AppFormatters.esLocale, d),
                             unit: "km"
                         )
                     }
                     if let spd = avgSpeedKmh {
                         nestedMetricBox(
                             label: "Velocidad media",
-                            value: String(format: "%.1f", locale: Locale(identifier: "es_ES"), spd),
+                            value: String(format: "%.1f", locale: AppFormatters.esLocale, spd),
                             unit: "km/h"
                         )
                     }
@@ -1024,7 +1024,7 @@ struct WorkoutDetailScreen: View {
             if set.weightKg.truncatingRemainder(dividingBy: 1) == 0 {
                 return "\(Int(set.weightKg)) kg"
             }
-            return String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), set.weightKg)
+            return String(format: "%.1f kg", locale: AppFormatters.esLocale, set.weightKg)
         }()
         if mode == .time {
             let sec = set.durationSeconds ?? 0
@@ -1297,7 +1297,7 @@ struct WorkoutDetailScreen: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(AiRedesignPalette.bluePillBg)
                                     .frame(width: max(54, geo.size.width * barFrac), height: 24)
-                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), sp.avgSpeedKmh))
+                                Text(String(format: "%.1f", locale: AppFormatters.esLocale, sp.avgSpeedKmh))
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(AiRedesignPalette.primaryAccent)

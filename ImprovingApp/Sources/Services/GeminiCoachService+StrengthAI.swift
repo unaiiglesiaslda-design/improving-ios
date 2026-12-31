@@ -285,7 +285,7 @@ extension GeminiCoachService {
         _ raw: String,
         overrideMode: ExerciseTrackingMode?
     ) -> (cleanName: String, mode: ExerciseTrackingMode, sets: [WorkoutExerciseSetEntry]) {
-        let lower = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let lower = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
         // Detect weight in kg or lb (e.g., "80kg", "22.5 kg", "135 lb", "@ 60kg")
         var weightKg: Double = 0
@@ -385,9 +385,9 @@ extension GeminiCoachService {
     nonisolated static func resolveMuscleKind(_ raw: String) -> MuscleGroupKind? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let exact = MuscleGroupKind(rawValue: trimmed) { return exact }
-        let low = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         if let exactFold = MuscleGroupKind.allCases.first(where: {
-            $0.rawValue.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES")) == low
+            $0.rawValue.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale) == low
         }) {
             return exactFold
         }
@@ -415,11 +415,11 @@ extension GeminiCoachService {
     }
 
     nonisolated static func inferBiomechanicalMuscles(for exerciseName: String) -> [MuscleShareEntry] {
-        let low = exerciseName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = exerciseName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
         // Check built-in catalog first
         if let cat = StrengthCatalogExercise.all.first(where: {
-            let cLow = $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            let cLow = $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             return cLow == low || low.contains(cLow) || cLow.contains(low)
         }) {
             var list: [MuscleShareEntry] = []
@@ -830,7 +830,7 @@ extension GeminiCoachService {
     /// Rich deterministic offline VBT biomechanical profile resolver for any free-text exercise name.
     nonisolated static func interpretLiveVbtExerciseLocally(_ rawQuery: String) -> VbtAiExerciseProfile {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let low = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
 
         // 1. Extract optional weight (kg / lb)
         var extractedWeight: Double? = nil
@@ -876,7 +876,7 @@ extension GeminiCoachService {
             clean = first.uppercased() + String(clean.dropFirst())
         }
 
-        let cleanLow = clean.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let cleanLow = clean.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         let muscles = normalizeMuscleShares(inferBiomechanicalMuscles(for: clean))
         let pattern = VbtExercisePattern.infer(from: clean)
 

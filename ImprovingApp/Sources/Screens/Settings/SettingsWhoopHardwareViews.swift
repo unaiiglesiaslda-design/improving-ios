@@ -370,10 +370,10 @@ struct WhoopDualSensorHubCard: View {
                                     .foregroundColor(BevelColors.textMuted)
                                 ForEach(auditEvents) { ev in
                                     let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: ev.timestampEpoch))
-                                    let nextStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), ev.newHrvMs)
+                                    let nextStr = String(format: "%.1f", locale: AppFormatters.esLocale, ev.newHrvMs)
                                     let valStr: String = {
                                         if let prev = ev.previousHrvMs {
-                                            let prevStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), prev)
+                                            let prevStr = String(format: "%.1f", locale: AppFormatters.esLocale, prev)
                                             return "\(prevStr) → \(nextStr) ms"
                                         }
                                         return "\(nextStr) ms"
@@ -513,15 +513,15 @@ struct WhoopDualSensorHubCard: View {
 
     private func fusionHrvDetail(_ p: DayFusionProvenance) -> String? {
         var parts: [String] = []
-        if let wh = p.whoopHrvMs { parts.append(String(format: "WHOOP %.1f ms", locale: Locale(identifier: "es_ES"), wh)) }
-        if let w = p.watchHrvMs { parts.append(String(format: "Watch %.1f ms", locale: Locale(identifier: "es_ES"), w)) }
+        if let wh = p.whoopHrvMs { parts.append(String(format: "WHOOP %.1f ms", locale: AppFormatters.esLocale, wh)) }
+        if let w = p.watchHrvMs { parts.append(String(format: "Watch %.1f ms", locale: AppFormatters.esLocale, w)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func fusionRhrDetail(_ p: DayFusionProvenance) -> String? {
         var parts: [String] = []
-        if let wh = p.whoopRhrBpm { parts.append(String(format: "WHOOP %.1f ppm", locale: Locale(identifier: "es_ES"), wh)) }
-        if let w = p.watchRhrBpm { parts.append(String(format: "Watch %.1f ppm", locale: Locale(identifier: "es_ES"), w)) }
+        if let wh = p.whoopRhrBpm { parts.append(String(format: "WHOOP %.1f ppm", locale: AppFormatters.esLocale, wh)) }
+        if let w = p.watchRhrBpm { parts.append(String(format: "Watch %.1f ppm", locale: AppFormatters.esLocale, w)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -835,14 +835,14 @@ struct WhoopOffloadProgressCard: View {
 
     private static let timeFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
+        f.locale = AppFormatters.esLocale
         f.dateFormat = "HH:mm"
         return f
     }()
 
     private static let dayTimeFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
+        f.locale = AppFormatters.esLocale
         f.dateFormat = "d MMM HH:mm"
         return f
     }()
@@ -850,7 +850,7 @@ struct WhoopOffloadProgressCard: View {
     private static let pagesFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .decimal
-        f.locale = Locale(identifier: "es_ES")
+        f.locale = AppFormatters.esLocale
         return f
     }()
 
@@ -872,7 +872,7 @@ struct WhoopOffloadProgressCard: View {
         guard let rate = pagesPerSecond, rate >= 0.1 else { return nil }
         let rateStr: String = rate >= 10.0
             ? "\(Int(rate.rounded())) págs/s"
-            : String(format: "%.1f págs/s", locale: Locale(identifier: "es_ES"), rate)
+            : String(format: "%.1f págs/s", locale: AppFormatters.esLocale, rate)
         guard let eta = etaSeconds, eta > 0 else { return rateStr }
         let etaStr: String
         if eta < 60 {
@@ -1816,7 +1816,7 @@ private struct WhoopHardwareToolsPanel: View {
                             .font(.system(size: 11))
                             .foregroundColor(BevelColors.emeraldEnd)
                         if let v = telemetry.extendedBatteryVoltageV {
-                            Text(String(format: "Voltaje pack/celda: %.2f V", locale: Locale(identifier: "es_ES"), v))
+                            Text(String(format: "Voltaje pack/celda: %.2f V", locale: AppFormatters.esLocale, v))
                                 .font(ImprovingFont.caption(11))
                                 .fontWeight(.semibold)
                                 .monospacedDigit()
@@ -1981,7 +1981,7 @@ private struct WhoopOpticalPpgMonitorSheet: View {
                         )
                         opticalMetricTile(
                             title: "MODULACIÓN RESP.",
-                            value: telemetry.liveOpticalRespRpm.map { String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                            value: telemetry.liveOpticalRespRpm.map { String(format: "%.1f rpm", locale: AppFormatters.esLocale, $0) } ?? "--",
                             accent: BevelColors.periwinkleStart
                         )
                     }

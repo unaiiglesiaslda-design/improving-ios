@@ -645,19 +645,12 @@ struct DetailInlineAiCoachingCard: View {
             let card = freshCard ?? lastShownCard
             let loading = store.isLoadingCoaching(for: section)
             let taskKey = "\(store.coachingSlotKey(for: section))_\(clockTick)"
+            let coreLiveState = store.liveCoreMascotState(isThinking: loading || store.isCoachThinking)
 
             AiSurfaceCard(cornerRadius: 22, ambientTint: accentTint) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: iconName)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(accentTint)
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(accentSoftBg))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(accentTint.opacity(AiRedesignPalette.isDark ? 0.36 : 0.22), lineWidth: 0.8)
-                            )
+                        CoreMascotMiniBadge(size: 32, state: coreLiveState)
 
                         if let c = card {
                             Text(c.headline)
@@ -741,6 +734,9 @@ struct DetailInlineAiCoachingCard: View {
                 if let f = newVal { lastShownCard = f }
             }
             .task(id: taskKey) {
+                if store.coachingCard(for: section) != nil { return }
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled else { return }
                 store.refreshCoachingIfNeeded(for: section, force: false)
             }
         }

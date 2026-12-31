@@ -60,7 +60,7 @@ struct SettingsProfileScreen: View {
                                 Text(profileDraft.fullName.isEmpty ? "Tu Perfil Fisiológico" : profileDraft.fullName)
                                     .font(ImprovingFont.cardTitle(16))
                                     .foregroundColor(BevelColors.textPrimary)
-                                Text("\(exactAge) años · \(profileDraft.sex.rawValue) · \(Int(profileDraft.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profileDraft.weightKg)) kg")
+                                Text("\(exactAge) años · \(profileDraft.sex.rawValue) · \(Int(profileDraft.heightCm.rounded())) cm · \(String(format: "%.1f", locale: AppFormatters.esLocale, profileDraft.weightKg)) kg")
                                     .font(ImprovingFont.caption(11.5))
                                     .foregroundColor(BevelColors.textSecondary)
 
@@ -112,7 +112,7 @@ struct SettingsProfileScreen: View {
                                 displayedComponents: .date
                             )
                             .labelsHidden()
-                            .environment(\.locale, Locale(identifier: "es_ES"))
+                            .environment(\.locale, AppFormatters.esLocale)
                         }
 
                         HStack(spacing: 8) {
@@ -142,7 +142,7 @@ struct SettingsProfileScreen: View {
                             )
                             compactStepper(
                                 "Peso",
-                                String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), profileDraft.weightKg),
+                                String(format: "%.1f kg", locale: AppFormatters.esLocale, profileDraft.weightKg),
                                 onMinus: { profileDraft.weightKg = max(35, ((profileDraft.weightKg - 0.5) * 10).rounded() / 10) },
                                 onPlus: { profileDraft.weightKg = min(180, ((profileDraft.weightKg + 0.5) * 10).rounded() / 10) }
                             )
@@ -177,7 +177,7 @@ struct SettingsProfileScreen: View {
                         }
 
                         let expectedHrv = Int((norms.hrvExpectedMs * store.hrvCalculationMethod.hrvPopulationScale).rounded())
-                        Text("Calibración activa (\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod))): VFC esperada \(expectedHrv) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.bmi)) (\(norms.bmiStatusLabel))")
+                        Text("Calibración activa (\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod))): VFC esperada \(expectedHrv) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: AppFormatters.esLocale, norms.bmi)) (\(norms.bmiStatusLabel))")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textMuted)
                     }
@@ -289,7 +289,7 @@ struct SettingsProfileScreen: View {
                 .foregroundColor(BevelColors.textSecondary)
             HStack {
                 Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     onMinus()
                     profileSavedBanner = false
                 } label: {
@@ -307,7 +307,7 @@ struct SettingsProfileScreen: View {
                     .foregroundColor(BevelColors.textPrimary)
                 Spacer()
                 Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    AppHaptics.selection()
                     onPlus()
                     profileSavedBanner = false
                 } label: {

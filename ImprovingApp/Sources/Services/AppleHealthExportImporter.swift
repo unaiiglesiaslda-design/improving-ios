@@ -250,10 +250,10 @@ enum AppleHealthExportImporter {
         let maxHr = Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: profile, observedPeakBpm: min(observedPeakHr, 215)))
 
         let timeFmt = DateFormatter()
-        timeFmt.locale = Locale(identifier: "es_ES")
+        timeFmt.locale = AppFormatters.esLocale
         timeFmt.dateFormat = "H:mm"
         let fullStartFmt = DateFormatter()
-        fullStartFmt.locale = Locale(identifier: "es_ES")
+        fullStartFmt.locale = AppFormatters.esLocale
         fullStartFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
         let isoFmt = DateFormatter()
         isoFmt.locale = Locale(identifier: "en_US_POSIX")
@@ -2302,7 +2302,7 @@ enum AppleHealthExportImporter {
 
     static func mapWorkoutName(_ rawType: String) -> (String, String, Bool) {
         let low = rawType
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         if low.contains("traditionalstrength") || low.contains("fuerza tradicional") {
             return ("Entrenamiento de fuerza tradicional", "Fuerza", true)
         }

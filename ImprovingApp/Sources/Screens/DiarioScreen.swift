@@ -168,7 +168,8 @@ struct DiarioScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 12) {
+                // Transparent `Group` inside `LazyVStack` preserves 100% lazy virtualization across all ~15 sections & rows!
+                Group {
                     // 3. Inline AI Coaching Card (matches redesign Light & Dark)
                     DetailInlineAiCoachingCard(
                         section: .diario,
@@ -1397,10 +1398,10 @@ private struct JournalCustomizeSheet: View {
         let activeItems = store.activeJournalCatalogItems
         let totalSelected = activeItems.count + store.customJournalHabits.filter { !store.isHabitHidden($0.id) }.count
         let cleanQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
         let basePool: [JournalCatalogItem] = filterAutoOnly ? JournalCatalog.autoTrackableItems : JournalCatalog.allItems
         let searchMatches: [JournalCatalogItem] = cleanQuery.isEmpty ? [] : basePool.filter { item in
-            let t = "\(item.title) \(item.section.rawValue) \(item.autoTrackHint ?? "")".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            let t = "\(item.title) \(item.section.rawValue) \(item.autoTrackHint ?? "")".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             return t.contains(cleanQuery)
         }
         let autoTotalCount = JournalCatalog.autoTrackableItems.count
@@ -2054,7 +2055,7 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
                     Label("Al dormir: ~\(Int(timing.estimatedCaffeineAtBedtimeMg)) mg", systemImage: "moon.zzz.fill")
                         .foregroundColor(caffColor)
                     if let gap = timing.hoursFromLastMealToBedtime {
-                        Label("Digestión: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), gap)) h", systemImage: "fork.knife")
+                        Label("Digestión: \(String(format: "%.1f", locale: AppFormatters.esLocale, gap)) h", systemImage: "fork.knife")
                             .foregroundColor(gap >= 2.8 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
                     }
                 }
