@@ -200,12 +200,15 @@ final class P4CybersecurityHardeningTests: XCTestCase {
     }
 
     func testCoachPrivilegeEscalationPolicyGuards() {
-        // AI cannot switch on-device Apple Intelligence to cloud Gemini or hybrid
+        // AI cannot re-enable itself from .disabled or switch on-device Apple Intelligence to cloud Gemini/hybrid
+        XCTAssertFalse(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .disabled, requested: .appleIntelligence))
+        XCTAssertFalse(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .disabled, requested: .gemini))
         XCTAssertFalse(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .appleIntelligence, requested: .gemini))
         XCTAssertFalse(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .appleIntelligence, requested: .hybrid))
-        // AI CAN downgrade cloud -> on-device
+        // AI CAN downgrade cloud -> on-device or disabled
         XCTAssertTrue(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .gemini, requested: .appleIntelligence))
         XCTAssertTrue(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .hybrid, requested: .appleIntelligence))
+        XCTAssertTrue(AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: .appleIntelligence, requested: .disabled))
 
         // AI cannot enable silent automatic memory recording from .off or .askBeforeSaving
         XCTAssertFalse(AppSecurityGuard.isCoachAllowedToChangeAutoMemoryMode(current: .off, requested: .automatic))

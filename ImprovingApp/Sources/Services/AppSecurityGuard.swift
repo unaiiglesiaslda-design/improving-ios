@@ -585,11 +585,12 @@ enum AppSecurityGuard {
         return strictness(requested) >= strictness(current)
     }
 
-    /// Prevents an AI tool call from escalating an on-device engine (Apple Intelligence) to a cloud engine.
+    /// Prevents an AI tool call from escalating AI locality (e.g. disabled -> enabled, or Apple Intelligence -> cloud Gemini).
     static func isCoachAllowedToChangeAIEngine(current: CoachAIEngine, requested: CoachAIEngine) -> Bool {
-        // Locality strictness: appleIntelligence (2) > hybrid (1) > gemini (0)
+        // Locality strictness: disabled (3) > appleIntelligence (2) > hybrid (1) > gemini (0)
         func localityRank(_ engine: CoachAIEngine) -> Int {
             switch engine {
+            case .disabled: return 3
             case .appleIntelligence: return 2
             case .hybrid: return 1
             case .gemini: return 0

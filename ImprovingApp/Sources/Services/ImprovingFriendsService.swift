@@ -505,7 +505,7 @@ final class ImprovingFriendsService {
     private static let pendingAuthStateDefaultsKey = "improving_friends_pending_auth_state_v1"
     private static let pendingRecoveryEmailDefaultsKey = "improving_friends_pending_recovery_email_v1"
     private static let pendingRecoveryExpiresDefaultsKey = "improving_friends_pending_recovery_exp_v1"
-    private static let allowedCallbackVerifyTypes: Set<String> = ["signup", "recovery", "email"]
+    private nonisolated static let allowedCallbackVerifyTypes: Set<String> = ["signup", "recovery", "email"]
 
     static let allowedReactionEmojis: [String] = ["🔥", "💪", "👑", "⚡", "🫶", "😴", "👏"]
     static let avatarEmojiOptions: [String] = ["🏃", "🏋️", "⚽️", "🚴", "🏊", "🥊", "🧘", "⚡️", "🦁", "🐺", "🦅", "🔥"]
