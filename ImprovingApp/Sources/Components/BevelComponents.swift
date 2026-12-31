@@ -1721,7 +1721,9 @@ struct QuickActionsOverlaySheet: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "waveform.path.ecg")
                                     .font(.system(size: 13.5, weight: .bold))
-                                Text("Ejercicio en directo (WHOOP 4.0 + Watch)")
+                                Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                     ? "Ejercicio en directo (WHOOP 4.0 + Watch)"
+                                     : "Ejercicio en directo (Apple Watch)")
                                     .font(ImprovingFont.cardTitle(13))
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -1740,7 +1742,9 @@ struct QuickActionsOverlaySheet: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 13))
                                 .foregroundColor(BevelColors.greenPrimary)
-                            Text("WHOOP BLE + Apple Health · Configurar")
+                            Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                 ? "WHOOP BLE + Apple Health · Configurar"
+                                 : "Apple Salud y Sensores · Configurar")
                                 .font(ImprovingFont.caption(12))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.greenPrimary)
@@ -1890,6 +1894,12 @@ struct LiveAiCoachingCard: View {
                             .scaleEffect(0.72)
                             .tint(BevelColors.periwinkleStart)
                     } else {
+                        if let c = card {
+                            Text(ImprovingStore.cleanClockTimestamp(c.generatedAtLabel))
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
                         Button {
                             AppHaptics.selection()
                             store.refreshCoachingIfNeeded(for: section, force: true)
@@ -1925,16 +1935,13 @@ struct LiveAiCoachingCard: View {
                         .foregroundColor(BevelColors.textPrimary.opacity(0.92))
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 6) {
-                        Image(systemName: c.isLiveAI ? "sparkles" : "clock")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(c.isLiveAI ? BevelColors.greenPrimary : BevelColors.textMuted)
-                        Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel) (cada 4h)")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
-                        Spacer()
-                        if let ask = onAskMore {
-                            Button(action: ask) {
+                    if let ask = onAskMore {
+                        HStack {
+                            Spacer()
+                            Button {
+                                store.startChatSeededWithCoachingCard(c)
+                                ask()
+                            } label: {
                                 HStack(spacing: 3) {
                                     Text("Hablar con IA")
                                         .font(ImprovingFont.caption(11.5))
@@ -1945,8 +1952,8 @@ struct LiveAiCoachingCard: View {
                                 .foregroundColor(BevelColors.skyBlue)
                             }
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 } else {
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.8)

@@ -277,10 +277,10 @@ struct HomeHeroRingGauge: View {
     }
 }
 
-/// Serene AI Coaching summary card matching the redesign (sparkles badge, headline, body, metadata + "Hablar con IA >" pill).
+/// Serene AI Coaching summary card (CORE left, headline, clean WhatsApp-style time right, zero model/footer clutter + "Hablar con IA >" pill).
 struct HomeRedesignedAiCoachingCard: View {
     var store: ImprovingStore
-    let onAskMore: () -> Void
+    let onAskMore: (SectionCoachingCard?) -> Void
 
     @State private var clockTick: Int = 0
     @State private var lastShownCard: SectionCoachingCard? = nil
@@ -307,7 +307,7 @@ struct HomeRedesignedAiCoachingCard: View {
         }()
 
         HomeSurfaceCard(cornerRadius: 24, ambientTint: cardMistTint) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .center, spacing: 11) {
                     CoreMascotMiniBadge(size: 32, state: coreLiveState)
 
@@ -322,12 +322,24 @@ struct HomeRedesignedAiCoachingCard: View {
                             .foregroundColor(HomeRedesignPalette.textPrimary)
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 6)
 
                     if loading {
                         ProgressView()
                             .scaleEffect(0.72)
                             .tint(HomeRedesignPalette.sleepAccent)
+                    } else if let c = card {
+                        Button {
+                            AppHaptics.selection()
+                            store.refreshCoachingIfNeeded(for: .hoy, force: true)
+                        } label: {
+                            Text(ImprovingStore.cleanClockTimestamp(c.generatedAtLabel))
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(HomeRedesignPalette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Actualizar resumen de IA")
                     }
                 }
 
@@ -338,27 +350,12 @@ struct HomeRedesignedAiCoachingCard: View {
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(alignment: .center, spacing: 8) {
-                        Button {
-                            AppHaptics.selection()
-                            store.refreshCoachingIfNeeded(for: .hoy, force: true)
-                        } label: {
-                            Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel)")
-                                .font(ImprovingFont.caption(11.5))
-                                .monospacedDigit()
-                                .foregroundColor(HomeRedesignPalette.textMuted)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Actualizar resumen de IA")
-
-                        Spacer(minLength: 4)
-
-                        if store.isAIEnabled {
+                    if store.isAIEnabled {
+                        HStack {
+                            Spacer(minLength: 0)
                             Button {
                                 AppHaptics.lightImpact()
-                                onAskMore()
+                                onAskMore(c)
                             } label: {
                                 HStack(spacing: 4) {
                                     Text("Hablar con IA")
@@ -380,8 +377,8 @@ struct HomeRedesignedAiCoachingCard: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 } else {
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.78)

@@ -353,27 +353,21 @@ struct WeeklyReviewScreen: View {
         AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(AiRedesignPalette.bluePillFg)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(AiRedesignPalette.bluePillBg))
+                    CoreMascotMiniBadge(size: 32, state: store.liveCoreMascotState(isThinking: store.isGeneratingWeeklyReviewAI))
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(aiInsight?.modelUsed == "Apple Intelligence" || store.coachAIEngine == .appleIntelligence
-                             ? "ANÁLISIS SEMANAL · APPLE INTELLIGENCE"
-                             : "ANÁLISIS SEMANAL IA")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .tracking(0.5)
-                            .foregroundColor(AiRedesignPalette.activeGreen)
-                        if let ins = aiInsight {
-                            Text("\(ins.modelUsed) · \(ins.generatedAtLabel)")
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(AiRedesignPalette.textMuted)
-                        }
-                    }
+                    Text("ANÁLISIS SEMANAL")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundColor(AiRedesignPalette.activeGreen)
 
                     Spacer()
+
+                    if let ins = aiInsight {
+                        Text(ImprovingStore.cleanClockTimestamp(ins.generatedAtLabel))
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
 
                     Button {
                         AppHaptics.selection()
@@ -382,7 +376,7 @@ struct WeeklyReviewScreen: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(AiRedesignPalette.textSecondary)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 30, height: 30)
                             .background(Circle().fill(AiRedesignPalette.nestedTile))
                             .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                     }

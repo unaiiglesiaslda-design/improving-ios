@@ -2379,14 +2379,14 @@ enum DualSensorFusionEngine {
                 d.hrvSourceDeviceLabel = "\(deviceLabel) BLE"
                 if chosenWatchSleep {
                     if usedLastSwsBlock {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (WHOOP SWS)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (SWS)"
                     } else if usedAllSwsBlocks {
                         d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (SWS ponderado)"
                     } else {
                         d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (Sueño)"
                     }
                 } else {
-                    d.hrvMethodLabel = usedLastSwsBlock ? "RMSSD · \(deviceLabel) (WHOOP SWS)" : "RMSSD · \(deviceLabel) BLE"
+                    d.hrvMethodLabel = usedLastSwsBlock ? "RMSSD · \(deviceLabel) (SWS)" : "RMSSD · \(deviceLabel) BLE"
                 }
                 usedWhoopData = true
             } else if let wHrv = d.watchBaselineHrvMs {

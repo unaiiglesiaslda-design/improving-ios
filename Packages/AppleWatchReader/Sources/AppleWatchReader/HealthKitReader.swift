@@ -464,7 +464,7 @@ public struct ProcessedNightlyHRV: Sendable {
         weightedHRV: Double,
         sampleCount: Int,
         confidence: DataConfidence,
-        method: String = "RMSSD · Bevel (Todo el sueño)"
+        method: String = "RMSSD · Equilibrado (Toda la noche)"
     ) {
         self.medianHRV = medianHRV
         self.weightedHRV = weightedHRV
@@ -1887,7 +1887,7 @@ public final class HealthKitReader: ObservableObject {
                         } else {
                             sleepChartSamples = resolved.samples
                             anchorSamples = resolved.samples
-                            methodLabel = "SDNN · Apple Salud"
+                            methodLabel = "SDNN · Estándar (Salud)"
                         }
                     } else {
                         let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
@@ -1921,7 +1921,7 @@ public final class HealthKitReader: ObservableObject {
                         weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
                         methodLabel = "RMSSD · Helio Strap (Zepp)"
                     } else {
-                        methodLabel = "SDNN · Apple Salud (Nocturna)"
+                        methodLabel = "SDNN · Estándar (Nocturna)"
                     }
                 }
             }
@@ -1995,16 +1995,16 @@ public final class HealthKitReader: ObservableObject {
                             }
                             anchorSamples = pool
                             if hasLastSws {
-                                methodLabel = "RMSSD · WHOOP (SWS ponderado)"
+                                methodLabel = "RMSSD · Rendimiento (SWS ponderado)"
                             } else if hasAnySws {
-                                methodLabel = "RMSSD · WHOOP (Sueño profundo)"
+                                methodLabel = "RMSSD · Rendimiento (Sueño profundo)"
                             } else {
-                                methodLabel = "RMSSD · WHOOP (Último tercio)"
+                                methodLabel = "RMSSD · Rendimiento (Último tercio)"
                             }
                         }
                     } else {
                         anchorSamples = pool
-                        methodLabel = "RMSSD · WHOOP (Sueño)"
+                        methodLabel = "RMSSD · Rendimiento (Sueño)"
                     }
                 } else if anchorSamples.isEmpty {
                     // Fallback strictly to real SDNN / Zepp RMSSD in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
@@ -2024,7 +2024,7 @@ public final class HealthKitReader: ObservableObject {
                             sleepChartSamples = resolved.samples
                             let deepPool = resolved.samples.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
                             anchorSamples = deepPool.count >= 2 ? deepPool : resolved.samples
-                            methodLabel = deepPool.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
+                            methodLabel = deepPool.count >= 2 ? "SDNN · Rendimiento (Sueño profundo)" : "SDNN · Rendimiento (Sueño)"
                         }
                     } else {
                         let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
@@ -2053,7 +2053,7 @@ public final class HealthKitReader: ObservableObject {
                 if !noctRmssd.isEmpty {
                     anchorSamples = Array(noctRmssd.suffix(max(1, noctRmssd.count / 2)))
                     sleepChartSamples = noctRmssd
-                    methodLabel = "RMSSD · WHOOP (Nocturna)"
+                    methodLabel = "RMSSD · Rendimiento (Nocturna)"
                 } else {
                     let taggedNoct = (await querySdnnTagged(from: noctStart, to: noctEnd)).filter { item in
                         !fallbackMindful.contains { item.sample.date >= $0.0 && item.sample.date <= $0.1 }
@@ -2066,17 +2066,17 @@ public final class HealthKitReader: ObservableObject {
                             weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(resolved.samples.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
-                            methodLabel = "SDNN · WHOOP (Nocturna)"
+                            methodLabel = "SDNN · Rendimiento (Nocturna)"
                         }
                     }
                 }
             }
 
         case .bevel:
-            // Optional Bevel Wake-up Mindfulness ("Respirar") anchor when user explicitly enabled it and performed a post-wake session
+            // Optional Wake-up Mindfulness ("Respirar") anchor when user explicitly enabled it and performed a post-wake session
             if useMindfulMorningHrv && !morningMindfulHrv.isEmpty {
                 anchorSamples = morningMindfulHrv
-                methodLabel = "RMSSD · Bevel (Mindfulness matinal)"
+                methodLabel = "RMSSD · Equilibrado (Mindfulness matinal)"
                 if let sl = sleepSession {
                     let winStart = sl.startDate.addingTimeInterval(-120)
                     let winEnd = sl.endDate.addingTimeInterval(120)
@@ -2115,7 +2115,7 @@ public final class HealthKitReader: ObservableObject {
                     } else {
                         anchorSamples = rmssdSleep
                     }
-                    methodLabel = "RMSSD · Bevel (Todo el sueño)"
+                    methodLabel = "RMSSD · Equilibrado (Toda la noche)"
                 } else if anchorSamples.isEmpty {
                     let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
                         .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
@@ -2131,7 +2131,7 @@ public final class HealthKitReader: ObservableObject {
                         } else {
                             sleepChartSamples = resolved.samples
                             anchorSamples = resolved.samples
-                            methodLabel = "SDNN · Bevel (Todo el sueño)"
+                            methodLabel = "SDNN · Equilibrado (Toda la noche)"
                         }
                     } else {
                         let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
@@ -2161,7 +2161,7 @@ public final class HealthKitReader: ObservableObject {
                 if !noctRmssd.isEmpty {
                     anchorSamples = noctRmssd
                     sleepChartSamples = noctRmssd
-                    methodLabel = "RMSSD · Bevel (Nocturna)"
+                    methodLabel = "RMSSD · Equilibrado (Nocturna)"
                 } else {
                     let taggedNoct = (await querySdnnTagged(from: noctStart, to: noctEnd)).filter { item in
                         !fallbackMindful.contains { item.sample.date >= $0.0 && item.sample.date <= $0.1 }
@@ -2174,7 +2174,7 @@ public final class HealthKitReader: ObservableObject {
                             weightedOverrideMs = Self.aggregateZeppSleepRmssdMean(resolved.samples.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
-                            methodLabel = "SDNN · Bevel (Nocturna)"
+                            methodLabel = "SDNN · Equilibrado (Nocturna)"
                         }
                     }
                 }
@@ -3836,36 +3836,44 @@ public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, S
 
     public var displayName: String {
         switch self {
-        case .bevel: return "Bevel"
-        case .whoop: return "WHOOP"
-        case .appleHealth: return "Apple Salud"
+        case .bevel: return "Equilibrado"
+        case .whoop: return "Rendimiento"
+        case .appleHealth: return "Estándar"
+        }
+    }
+
+    public var pickerSubtitle: String {
+        switch self {
+        case .bevel: return "Toda la noche"
+        case .whoop: return "Sueño profundo"
+        case .appleHealth: return "Nativo SDNN"
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .bevel: return "RMSSD · Bevel (Todo el sueño)"
-        case .whoop: return "RMSSD · WHOOP (Sueño profundo)"
-        case .appleHealth: return "SDNN · Apple Salud"
+        case .bevel: return "Equilibrado · RMSSD"
+        case .whoop: return "Rendimiento · SWS"
+        case .appleHealth: return "Estándar · SDNN"
         }
     }
 
     public var technicalSubtitle: String {
         switch self {
         case .bevel:
-            return "RMSSD latido a latido y FCR media en todas las fases dormidas · Base 60 d · Recuperación 62 % VFC / 33 % FCR / 5 % Resp."
+            return "Calcula tu VFC latido a latido (RMSSD) y pulso medio durante toda la noche con una base estable de 60 días. Ideal para un seguimiento diario equilibrado y sin altibajos."
         case .whoop:
-            return "RMSSD y FCR en tu última fase de sueño profundo (SWS) · Base 30 d · Recuperación 55 % VFC / 25 % FCR / 15 % Sueño / 5 % Resp."
+            return "Prioriza tu VFC (RMSSD) y pulso del sueño profundo (SWS) con una base reactiva de 30 días e integra la calidad del sueño. Detecta antes la fatiga y los picos de carga."
         case .appleHealth:
-            return "SDNN nativo y FCR oficial de Apple Salud · Base 60 d · Recuperación 52 % VFC / 33 % FCR / 10 % Sueño / 5 % Resp."
+            return "Usa directamente las lecturas nativas SDNN y la FCR registrada en Salud con una base de 60 días. Mantiene tus cifras alineadas con los registros estándar del reloj."
         }
     }
 
     public var rhrMethodLabel: String {
         switch self {
-        case .bevel: return "FCR media dormido"
-        case .whoop: return "FCR sueño profundo (SWS)"
-        case .appleHealth: return "FCR nativa Apple Salud"
+        case .bevel: return "FCR media nocturna"
+        case .whoop: return "FCR sueño profundo"
+        case .appleHealth: return "FCR nativa Salud"
         }
     }
 
@@ -3936,11 +3944,11 @@ public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, S
     public var calibrationSummaryBadges: [String] {
         switch self {
         case .bevel:
-            return ["VFC: RMSSD dormido", "FCR: Media dormido", "Base móvil: 60 días", "Pesos: 62/33/0/5 %"]
+            return ["VFC: Toda la noche (RMSSD)", "FCR: Media nocturna", "Base estable: 60 días", "Pesos: 62/33/0/5 %"]
         case .whoop:
-            return ["VFC: RMSSD prof. (SWS)", "FCR: Sueño profundo", "Base móvil: 30 días", "Pesos: 55/25/15/5 %"]
+            return ["VFC: Sueño profundo (RMSSD)", "FCR: Sueño profundo", "Base reactiva: 30 días", "Pesos: 55/25/15/5 %"]
         case .appleHealth:
-            return ["VFC: SDNN nativo", "FCR: Oficial Apple", "Base móvil: 60 días", "Pesos: 52/33/10/5 %"]
+            return ["VFC: SDNN nativo", "FCR: Nativa Salud", "Base estándar: 60 días", "Pesos: 52/33/10/5 %"]
         }
     }
 
@@ -3989,10 +3997,26 @@ public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, S
 
     public static func inferFromLabel(_ label: String?, fallback: HRVCalculationMethod = .bevel) -> HRVCalculationMethod {
         guard let raw = label?.uppercased(), !raw.isEmpty else { return fallback }
-        if raw.contains("SDNN") { return .appleHealth }
-        if raw.contains("WHOOP") { return .whoop }
-        if raw.contains("BEVEL") || raw.contains("RMSSD") { return .bevel }
+        if raw.contains("SDNN") || raw.contains("ESTÁNDAR") || raw.contains("ESTANDAR") { return .appleHealth }
+        if raw.contains("WHOOP") || raw.contains("RENDIMIENTO") || raw.contains("SWS") || raw.contains("SUEÑO PROFUNDO") || raw.contains("SUENO PROFUNDO") { return .whoop }
+        if raw.contains("BEVEL") || raw.contains("EQUILIBRADO") || raw.contains("RMSSD") { return .bevel }
         return fallback
+    }
+
+    /// Formats a stored `hrvMethodLabel` for UI display, transparently upgrading legacy persisted
+    /// protocol labels ("Bevel", "WHOOP (...)", "Apple Salud") to the new intuitive trademark-free names
+    /// while preserving real hardware source tags ("WHOOP 4.0", "Helio Strap", etc.).
+    public static func displayMethodLabel(_ raw: String?) -> String? {
+        guard let s = raw, !s.isEmpty else { return nil }
+        return s
+            .replacingOccurrences(of: "Bevel (Todo el sueño)", with: "Equilibrado (Toda la noche)")
+            .replacingOccurrences(of: "Bevel (", with: "Equilibrado (")
+            .replacingOccurrences(of: "RMSSD · Bevel", with: "RMSSD · Equilibrado")
+            .replacingOccurrences(of: "SDNN · Bevel", with: "SDNN · Equilibrado")
+            .replacingOccurrences(of: "WHOOP (", with: "Rendimiento (")
+            .replacingOccurrences(of: "(WHOOP SWS)", with: "(SWS)")
+            .replacingOccurrences(of: "SDNN · Apple Salud (Nocturna)", with: "SDNN · Estándar (Nocturna)")
+            .replacingOccurrences(of: "SDNN · Apple Salud", with: "SDNN · Estándar (Salud)")
     }
 }
 

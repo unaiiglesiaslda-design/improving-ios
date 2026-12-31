@@ -1214,9 +1214,45 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(HRVCalculationMethod.appleHealth.baselineWindowDays, 60)
 
         XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · Apple Salud"), .appleHealth)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · Estándar (Salud)"), .appleHealth)
         XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · WHOOP (Sueño profundo)"), .appleHealth)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · Rendimiento (Sueño profundo)"), .appleHealth)
         XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · WHOOP (Último sueño profundo)"), .whoop)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · Rendimiento (SWS ponderado)"), .whoop)
         XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · Bevel (Todo el sueño)"), .bevel)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · Equilibrado (Toda la noche)"), .bevel)
+
+        // Intuitive trademark-free protocol labels
+        XCTAssertEqual(HRVCalculationMethod.bevel.displayName, "Equilibrado")
+        XCTAssertEqual(HRVCalculationMethod.whoop.displayName, "Rendimiento")
+        XCTAssertEqual(HRVCalculationMethod.appleHealth.displayName, "Estándar")
+        XCTAssertEqual(HRVCalculationMethod.displayMethodLabel("RMSSD · Bevel (Todo el sueño)"), "RMSSD · Equilibrado (Toda la noche)")
+        XCTAssertEqual(HRVCalculationMethod.displayMethodLabel("RMSSD · WHOOP (SWS ponderado)"), "RMSSD · Rendimiento (SWS ponderado)")
+        XCTAssertEqual(HRVCalculationMethod.displayMethodLabel("SDNN · Apple Salud"), "SDNN · Estándar (Salud)")
+        XCTAssertEqual(HRVCalculationMethod.displayMethodLabel("RMSSD · WHOOP 4.0 + Watch (SWS)"), "RMSSD · WHOOP 4.0 + Watch (SWS)")
+        for m in HRVCalculationMethod.allCases {
+            XCTAssertFalse(m.displayName.localizedCaseInsensitiveContains("bevel"))
+            XCTAssertFalse(m.displayName.localizedCaseInsensitiveContains("whoop"))
+            XCTAssertFalse(m.shortLabel.localizedCaseInsensitiveContains("bevel"))
+            XCTAssertFalse(m.shortLabel.localizedCaseInsensitiveContains("whoop"))
+            XCTAssertFalse(m.pickerSubtitle.isEmpty)
+        }
+
+        // Arabic digit normalizer + clean WhatsApp timestamp sanitizer
+        XCTAssertEqual(
+            GeminiCoachService.sanitizeDirectHumanText("Recuperación al ochenta y cuatro por ciento tras siete horas y media y cinco minutos en zona dos."),
+            "Recuperación al 84% tras 7h 30m y 5 min en Zona 2."
+        )
+        XCTAssertEqual(
+            GeminiCoachService.sanitizeDirectHumanText("Haz tres series de doce repeticiones y bebe dos litros."),
+            "Haz 3 series de 12 repeticiones y bebe 2 L."
+        )
+        XCTAssertTrue(GeminiCoachService.sanitizeDirectHumanText("Descansa un día entero.").contains("un día"))
+        XCTAssertEqual(GeminiCoachService.sanitizeDirectHumanText("Sigue un horario regular."), "Sigue un horario regular.")
+        XCTAssertEqual(GeminiCoachService.sanitizeDirectHumanText("Deja el estrés en un segundo plano."), "Deja el estrés en un segundo plano.")
+        XCTAssertEqual(GeminiCoachService.sanitizeDirectHumanText("Evita una meseta esta semana."), "Evita una meseta esta semana.")
+        XCTAssertEqual(ImprovingStore.cleanClockTimestamp("18:15 · Apple Int."), "18:15")
+        XCTAssertEqual(ImprovingStore.cleanClockTimestamp("09:04"), "09:04")
 
         // 2. Rolling baseline honors 30d window for WHOOP vs 60d for Bevel / Apple Salud
         let old30 = Array(repeating: 48.0, count: 30)

@@ -299,7 +299,7 @@ struct DispositivosScreen: View {
                 icon: "waveform.path.ecg",
                 iconColor: BevelColors.greenPrimary,
                 title: "Motor fisiológico y calibración",
-                subtitle: "VFC \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays)d",
+                subtitle: "Protocolo \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays)d",
                 badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                 badgeColor: BevelColors.greenPrimary
             ) {

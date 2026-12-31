@@ -813,7 +813,9 @@ struct LiveStrengthVbtScreen: View {
                         Image(systemName: "waveform.and.magnifyingglass")
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundColor(BevelColors.amberStart)
-                        Text("AVISO HÁPTICO WHOOP EN MITAD DE SERIE")
+                        Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                             ? "AVISO HÁPTICO WHOOP EN MITAD DE SERIE"
+                             : "AVISO HÁPTICO EN MITAD DE SERIE")
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(BevelColors.textMuted)
                         Spacer()
@@ -1216,7 +1218,9 @@ struct LiveStrengthVbtScreen: View {
                         )
                     }
                 } else {
-                    Text("Inicia la sesión de Fuerza en tu Apple Watch (en la muñeca contraria a la WHOOP) para leer ambos acelerómetros a 100 Hz sincronizados al ms y detectar qué brazo colapsa primero.")
+                    Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                         ? "Inicia la sesión de Fuerza en tu Apple Watch (en la muñeca contraria a la WHOOP) para leer ambos acelerómetros a 100 Hz sincronizados al ms y detectar qué brazo colapsa primero."
+                         : "Inicia la sesión de Fuerza en tu Apple Watch para leer el acelerómetro en tiempo real y detectar velocidad, ROM y fatiga por repetición.")
                         .font(ImprovingFont.caption(11.5))
                         .foregroundColor(BevelColors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1227,7 +1231,9 @@ struct LiveStrengthVbtScreen: View {
                     Image(systemName: live.asymmetryHapticAlertEnabled ? "bell.badge.fill" : "bell.slash")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(live.asymmetryHapticAlertEnabled ? BevelColors.coralHigh : BevelColors.textMuted)
-                    Text("Vibrar WHOOP si un brazo colapsa ≥12 %")
+                    Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                         ? "Vibrar WHOOP si un brazo colapsa ≥12 %"
+                         : "Aviso háptico si un brazo colapsa ≥12 %")
                         .font(ImprovingFont.caption(11))
                         .foregroundColor(BevelColors.textSecondary)
                     Spacer()
@@ -2080,8 +2086,12 @@ struct CompletedSetVbtDetailSheet: View {
             ? BevelColors.coralHigh
             : (absA >= 6 ? BevelColors.amberStart : BevelColors.emeraldEnd)
         let sideCfg = vbt.whoopWristSide ?? .left
-        let leftTitle = sideCfg == .left ? "Izquierda (WHOOP)" : "Izquierda (Watch)"
-        let rightTitle = sideCfg == .left ? "Derecha (Watch)" : "Derecha (WHOOP)"
+        let leftTitle = AppDistributionChannel.supportsProprietaryWearableProtocols
+            ? (sideCfg == .left ? "Izquierda (WHOOP)" : "Izquierda (Watch)")
+            : "Izquierda"
+        let rightTitle = AppDistributionChannel.supportsProprietaryWearableProtocols
+            ? (sideCfg == .left ? "Derecha (Watch)" : "Derecha (WHOOP)")
+            : "Derecha"
 
         return BevelCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 9) {
@@ -2239,7 +2249,9 @@ struct CompletedSetVbtDetailSheet: View {
                 Text("SERIE REGISTRADA MANUALMENTE")
                     .font(ImprovingFont.microLabel(10))
                     .foregroundColor(BevelColors.textMuted)
-                Text("Esta serie no se grabó con el sensor de movimiento en directo. Usa «Añadir ejercicio → En directo» con tu WHOOP 4.0 o Apple Watch para registrar la curva concéntrica/excéntrica, velocidad, profundidad y RIR automático.")
+                Text(AppDistributionChannel.supportsProprietaryWearableProtocols
+                     ? "Esta serie no se grabó con el sensor de movimiento en directo. Usa «Añadir ejercicio → En directo» con tu WHOOP 4.0 o Apple Watch para registrar la curva concéntrica/excéntrica, velocidad, profundidad y RIR automático."
+                     : "Esta serie no se grabó con el sensor de movimiento en directo. Usa «Añadir ejercicio → En directo» con tu Apple Watch para registrar la curva concéntrica/excéntrica, velocidad, profundidad y RIR automático.")
                     .font(ImprovingFont.body(13))
                     .foregroundColor(BevelColors.textSecondary)
             }

@@ -29,9 +29,9 @@ enum WatchSmartAlarmMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     var subtitle: String {
         switch self {
         case .lightSleep:
-            return "Detecta tu fase más ligera en la ventana con actigrafía + FC (estilo Bevel)."
+            return "Detecta tu fase más ligera dentro de la ventana usando movimiento y pulso."
         case .sleepGoal:
-            return "Despierta al cumplir tu necesidad de sueño dentro de la ventana (estilo WHOOP)."
+            return "Despierta automáticamente al cumplir tu meta de sueño dentro de la ventana."
         case .exactTime:
             return "Vibración háptica silenciosa progresiva exactamente a tu hora objetivo."
         }

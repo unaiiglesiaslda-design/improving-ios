@@ -125,7 +125,7 @@ extension ImprovingStore {
             "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
             "modo_fusion_sensores": dualSensorFusionMode.displayName,
             "cambio_automatico_sensor": autoSensorModeSwitchingEnabled,
-            "metodo_vfc": hrvCalculationMethod.displayName,
+            "metodo_vfc": AppDistributionChannel.displayName(for: hrvCalculationMethod),
             "vfc_respiracion_matutina": useMindfulMorningHrv,
             "ubicacion_whoop": whoopWearPlacementMode.displayName,
             "whoop_broadcast_fc": whoopBroadcastHrEnabled,
@@ -1706,14 +1706,14 @@ extension ImprovingStore {
         if let hrvRaw = str("hrv_calculation_method"), !hrvRaw.isEmpty {
             let hf = foldCoachText(hrvRaw)
             let matched: HRVCalculationMethod? = {
-                if hf.contains("whoop") || hf.contains("rmssd") { return .whoop }
-                if hf.contains("apple") || hf.contains("salud") || hf.contains("sdnn") { return .appleHealth }
-                if hf.contains("bevel") || hf.contains("improving") { return .bevel }
+                if hf.contains("estandar") || hf.contains("nativo") || hf.contains("apple") || hf.contains("salud") || hf.contains("sdnn") { return .appleHealth }
+                if hf.contains("rendimiento") || hf.contains("profund") || hf.contains("sws") || hf.contains("reactiv") || hf.contains("deport") || hf.contains("whoop") { return .whoop }
+                if hf.contains("equilibr") || hf.contains("noche") || hf.contains("sueno completo") || hf.contains("bevel") || hf.contains("improving") || hf.contains("rmssd") { return .bevel }
                 return nil
             }()
             if let method = matched {
                 setHRVCalculationMethod(method)
-                changes.append("Protocolo VFC: \(method.displayName)")
+                changes.append("Protocolo VFC: \(AppDistributionChannel.displayName(for: method))")
             }
         }
         if let mindful = parseCoachBool(args["use_mindful_morning_hrv"]) {

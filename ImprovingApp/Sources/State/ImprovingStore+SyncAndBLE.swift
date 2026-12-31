@@ -999,7 +999,7 @@ extension ImprovingStore {
                 self.syncHealthKitConfiguration()
                 self.healthKitLastSyncText = resolvedDays == 1
                     ? "Actualizando datos nuevos de hoy..."
-                    : "Sincronizando \(resolvedDays) días (\(self.hrvCalculationMethod.displayName))..."
+                    : "Sincronizando \(resolvedDays) días (\(AppDistributionChannel.displayName(for: self.hrvCalculationMethod)))..."
                 let historySnaps: [DailyHealthSnapshot]
                 if resolvedDays <= 3 {
                     historySnaps = await HealthKitReader.shared.syncRecentDays(days: resolvedDays)
@@ -1070,7 +1070,7 @@ extension ImprovingStore {
         }
         let realDays = realHistory.count
         let hrvDays = realHistory.values.filter { $0.hrvMs != nil }.count
-        healthKitLastSyncText = "Al día \(Self.currentHHMM()) · \(realDays)d guardados · \(hrvDays) VFC (\(hrvCalculationMethod.displayName))"
+        healthKitLastSyncText = "Al día \(Self.currentHHMM()) · \(realDays)d guardados · \(hrvDays) VFC (\(AppDistributionChannel.displayName(for: hrvCalculationMethod)))"
         healthKitSyncing = false
         if showBanner {
             presentSyncBanner(.synced("Salud al día"), autoDismissAfter: 1.8)

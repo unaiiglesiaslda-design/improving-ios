@@ -1,5 +1,69 @@
 import SwiftUI
 import UIKit
+#if canImport(CoreMotion)
+import CoreMotion
+#endif
+
+// MARK: - Zero-Invalidation Reference-Counted CoreMotion Gravity & Slosh Engine
+
+/// Lightweight 30 Hz CoreMotion tilt/acceleration reader that updates plain non-observable Doubles
+/// read directly by `CoreMascotView`'s 120 Hz `TimelineView` — zero SwiftUI body invalidations
+/// and zero background battery drain (stops immediately when no interactive mascot is mounted).
+@MainActor
+private final class CoreMascotMotionTiltEngine {
+    static let shared = CoreMascotMotionTiltEngine()
+
+    private(set) var gravityTiltX: Double = 0.0
+    private(set) var shakeImpulse: Double = 0.0
+    private var consumerCount: Int = 0
+    #if canImport(CoreMotion)
+    private let motionManager = CMMotionManager()
+    #endif
+
+    private init() {}
+
+    func acquire() {
+        consumerCount += 1
+        guard consumerCount == 1 else { return }
+        startUpdatesIfAvailable()
+    }
+
+    func release() {
+        consumerCount = max(0, consumerCount - 1)
+        if consumerCount == 0 {
+            stopUpdates()
+        }
+    }
+
+    private func startUpdatesIfAvailable() {
+        #if canImport(CoreMotion)
+        guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
+        motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let motion else { return }
+            let rawX = min(max(motion.gravity.x, -0.72), 0.72)
+            let accelX = min(max(motion.userAcceleration.x, -1.5), 1.5)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Exponential low-pass smoothing for buttery fluid inertia
+                self.gravityTiltX = self.gravityTiltX * 0.82 + rawX * 0.18
+                let nextShake = self.shakeImpulse * 0.84 + accelX * 0.14
+                self.shakeImpulse = min(max(nextShake, -0.26), 0.26)
+            }
+        }
+        #endif
+    }
+
+    private func stopUpdates() {
+        #if canImport(CoreMotion)
+        if motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
+        #endif
+        gravityTiltX = 0.0
+        shakeImpulse = 0.0
+    }
+}
 
 // MARK: - CORE Biometric Mascot State Model (14 Real-Data Physiological & AI States)
 
@@ -422,7 +486,14 @@ struct CoreMascotView: View {
     var forceDarkStudio: Bool = false
     /// Optional external frame timestamp driven by a parent `TimelineView` (eliminates double-nested 120 Hz timelines!).
     var externalTime: TimeInterval? = nil
+    /// Real live heart rate (or resting HR fallback) to synchronize CORE's systolic pulse cadence.
+    var heartRateBpm: Double? = nil
+    /// Enables real CoreMotion gyroscope/accelerometer fluid gravity & shake slosh while mounted.
+    var enableGyroPhysics: Bool = true
+    /// Optional 1-line real biometric brief shown on long-press scan.
+    var statusBriefText: String? = nil
     var onTap: (() -> Void)? = nil
+    var onDoubleTap: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -433,8 +504,28 @@ struct CoreMascotView: View {
     @State private var stateTransitionStart: TimeInterval = 0
     @State private var tapImpulseTime: TimeInterval = -10.0
     @State private var tapDirection: Double = 1.0
+    @GestureState private var activeDragTranslation: CGSize = .zero
+    @State private var doubleTapWinkTime: TimeInterval = -10.0
+    @State private var sleepyPeekTime: TimeInterval = -10.0
+    @State private var scanPulseTime: TimeInterval = -10.0
+    @State private var showStatusBriefPill: Bool = false
+    @State private var guidedBreathStartTime: TimeInterval? = nil
+    @State private var breathingTask: Task<Void, Never>? = nil
+    @State private var briefPillTask: Task<Void, Never>? = nil
+    @State private var gyroAcquired: Bool = false
 
     private var capsuleWidth: CGFloat { height * 0.60 }
+
+    private func syncGyroRegistration(active: Bool) {
+        let shouldRun = active && interactive && enableGyroPhysics && !reduceMotion && externalTime == nil
+        if shouldRun && !gyroAcquired {
+            gyroAcquired = true
+            CoreMascotMotionTiltEngine.shared.acquire()
+        } else if !shouldRun && gyroAcquired {
+            gyroAcquired = false
+            CoreMascotMotionTiltEngine.shared.release()
+        }
+    }
 
     var body: some View {
         let isDark = forceDarkStudio || BevelColors.isDarkMode || colorScheme == .dark
@@ -454,14 +545,57 @@ struct CoreMascotView: View {
                 }
             }
         }
+        .onAppear {
+            syncGyroRegistration(active: isTabActive && scenePhase == .active)
+        }
+        .onDisappear {
+            syncGyroRegistration(active: false)
+            breathingTask?.cancel()
+            breathingTask = nil
+            briefPillTask?.cancel()
+            briefPillTask = nil
+            guidedBreathStartTime = nil
+            showStatusBriefPill = false
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            syncGyroRegistration(active: isTabActive && newPhase == .active)
+        }
+        .onChange(of: isTabActive) { _, active in
+            syncGyroRegistration(active: active && scenePhase == .active)
+        }
         .onChange(of: state) { oldVal, newVal in
             guard oldVal != newVal else { return }
             previousState = oldVal
             stateTransitionStart = Date().timeIntervalSinceReferenceDate
             if newVal == .goalCompleted {
                 tapImpulseTime = Date().timeIntervalSinceReferenceDate
+                doubleTapWinkTime = Date().timeIntervalSinceReferenceDate
             }
         }
+    }
+
+    private func computeRealHeartPulseScale(time: TimeInterval, state: CoreMascotState, audio: Double, paused: Bool) -> Double {
+        if paused { return 1.0 }
+        let clampedHr = heartRateBpm.map { min(max($0, 42.0), 195.0) }
+        if state == .restSleep { return 1.0 + sin(time * 0.78) * 0.015 }
+        if state == .vagalCalm { return 1.0 + sin(time * 0.57) * 0.022 }
+        if state == .liveWorkout {
+            // Double-beat systolic pulse synchronized with real live heart rate!
+            let freqHz = (clampedHr ?? 128.0) / 60.0
+            let phase = (time * freqHz).truncatingRemainder(dividingBy: 1.0)
+            let beat1 = exp(-pow((phase - 0.14) / 0.065, 2.0)) * 0.028
+            let beat2 = exp(-pow((phase - 0.32) / 0.075, 2.0)) * 0.015
+            return 1.0 + beat1 + beat2
+        }
+        if state == .highEnergy || state == .peakWindow {
+            let freqHz = (clampedHr ?? 62.0) / 60.0
+            let phase = (time * freqHz).truncatingRemainder(dividingBy: 1.0)
+            let softSystole = exp(-pow((phase - 0.18) / 0.11, 2.0)) * 0.014
+            return 1.0 + softSystole
+        }
+        if state == .highStress { return 1.0 + sin(time * 5.2) * 0.008 }
+        if state == .voiceCall { return 1.0 + audio * 0.028 }
+        return 1.0 + sin(time * 1.25) * 0.006
     }
 
     @ViewBuilder
@@ -472,12 +606,35 @@ struct CoreMascotView: View {
             // Quintic smootherstep for buttery Apple-grade transitions
             let blendP = rawP * rawP * rawP * (rawP * (rawP * 6.0 - 15.0) + 10.0)
 
-            let targetSpec = CoreVisualSpec.spec(for: state, isAssistantSpeaking: isAssistantSpeaking)
+            // Interactive guided 4s-inhale / 6s-exhale coherent breathing override (triggered by long-press in .highStress!)
+            let guidedElapsed: Double? = guidedBreathStartTime.map { max(0.0, now - $0) }
+            let isGuidedBreathing: Bool = (guidedElapsed ?? 999.0) < 30.0
+            let guidedBreathInfo: (fillDelta: Double, label: String, cycleNum: Int) = {
+                guard let ge = guidedElapsed, ge < 30.0 else { return (0.0, "", 0) }
+                let cyclePos = ge.truncatingRemainder(dividingBy: 10.0)
+                let cycleNum = min(Int(ge / 10.0) + 1, 3)
+                if cyclePos < 4.0 {
+                    let u = cyclePos / 4.0
+                    let smooth = u * u * (3.0 - 2.0 * u)
+                    return (-0.10 + smooth * 0.28, "Inhala 4 s · \(cycleNum)/3", cycleNum)
+                } else {
+                    let u = (cyclePos - 4.0) / 6.0
+                    let smooth = u * u * (3.0 - 2.0 * u)
+                    return (0.18 - smooth * 0.28, "Exhala 6 s · \(cycleNum)/3", cycleNum)
+                }
+            }()
+
+            let effectiveState: CoreMascotState = isGuidedBreathing ? .vagalCalm : state
+            let targetSpec = CoreVisualSpec.spec(for: effectiveState, isAssistantSpeaking: isAssistantSpeaking)
             let prevSpec = previousState.map { CoreVisualSpec.spec(for: $0, isAssistantSpeaking: isAssistantSpeaking) } ?? targetSpec
 
             let baseFill = lerpDouble(prevSpec.fillFraction, targetSpec.fillFraction, blendP)
             // In `.vagalCalm`, fluid level smoothly rises & falls at ~5.5 breaths/min coherence cadence!
-            let vagalBreathMod = (!animPaused && state == .vagalCalm) ? (sin(t * 0.57) * 0.075) : 0.0
+            let vagalBreathMod: Double = {
+                if animPaused { return 0.0 }
+                if isGuidedBreathing { return guidedBreathInfo.fillDelta }
+                return (effectiveState == .vagalCalm) ? (sin(t * 0.57) * 0.075) : 0.0
+            }()
             let fill = min(max(baseFill + vagalBreathMod, 0.14), 0.88)
             let deepBaseLiquid = Color.lerp(prevSpec.deepBaseLiquid, targetSpec.deepBaseLiquid, t: blendP)
             let primaryLiquid = Color.lerp(prevSpec.primaryLiquid, targetSpec.primaryLiquid, t: blendP)
@@ -493,6 +650,19 @@ struct CoreMascotView: View {
             let baseY = lerpDouble(prevSpec.baseYOffset, targetSpec.baseYOffset, blendP)
             let baseTilt = lerpDouble(prevSpec.baseTiltDeg, targetSpec.baseTiltDeg, blendP)
 
+            // Cinematic state-transition rim bloom & micro-bubble burst
+            let stateBurstActive = previousState != nil && transElapsed < 0.95
+            let stateBurstEnv = stateBurstActive ? sin(min(transElapsed / 0.95, 1.0) * .pi) : 0.0
+
+            // Real CoreMotion gravity & shake fluid coupling (zero overhead when inactive)
+            let motionEngine = CoreMascotMotionTiltEngine.shared
+            let gyroGravityX: Double = (gyroAcquired && !animPaused) ? motionEngine.gravityTiltX : 0.0
+            let gyroShake: Double = (gyroAcquired && !animPaused) ? motionEngine.shakeImpulse : 0.0
+
+            // Drag / petting elastic physics & eye tracking (@GestureState auto-resets if ScrollView cancels!)
+            let dragNormX = min(max(Double(activeDragTranslation.width) / 42.0, -1.0), 1.0)
+            let dragNormY = min(max(Double(activeDragTranslation.height) / 34.0, -1.0), 1.0)
+
             // Interactive tap splash physics: damped liquid slosh + capillary ring wave + elastic rebound
             let tapElapsed = max(0.0, now - tapImpulseTime)
             let tapActive = tapElapsed < 1.65 && tapImpulseTime > 0
@@ -504,510 +674,850 @@ struct CoreMascotView: View {
             let tapScaleY = tapActive ? (1.0 - sin(tapElapsed * 15.5) * 0.036 * exp(-tapElapsed * 4.8)) : 1.0
             let tapHappyGesture = tapActive && tapElapsed < 0.54
 
+            // Double-tap playful wink + sparkle burst timeline (0.0 -> 0.86s)
+            let winkElapsed = max(0.0, now - doubleTapWinkTime)
+            let doubleTapWinkActive = doubleTapWinkTime > 0 && winkElapsed < 0.86
+            let internalWinkProgress: Double = {
+                guard doubleTapWinkActive else { return 0.0 }
+                let wIn = min(max(winkElapsed / 0.14, 0.0), 1.0)
+                let wOut = 1.0 - min(max((winkElapsed - 0.36) / 0.22, 0.0), 1.0)
+                let w = min(wIn, wOut)
+                return w * w * (3.0 - 2.0 * w)
+            }()
+            let combinedWinkProgress = max(rightEyeWinkProgress, internalWinkProgress)
+
+            // Drowsy peek when tapped in `.restSleep` (0.0 -> 1.05s)
+            let sleepyElapsed = max(0.0, now - sleepyPeekTime)
+            let sleepyPeekActive = sleepyPeekTime > 0 && sleepyElapsed < 1.05 && effectiveState == .restSleep
+            let sleepyPeekProgress: Double = {
+                guard sleepyPeekActive else { return 0.0 }
+                let pIn = min(max(sleepyElapsed / 0.22, 0.0), 1.0)
+                let pOut = 1.0 - min(max((sleepyElapsed - 0.62) / 0.43, 0.0), 1.0)
+                let p = min(pIn, pOut)
+                return p * p * (3.0 - 2.0 * p)
+            }()
+
+            // Long-press luminous rim scan ring (0.0 -> 1.15s)
+            let scanElapsed = max(0.0, now - scanPulseTime)
+            let scanPulseEnv = (scanPulseTime > 0 && scanElapsed < 1.15)
+                ? sin(min(scanElapsed / 1.15, 1.0) * .pi)
+                : 0.0
+
             // Natural organic levitation (2 incommensurate oscillators — never robotic!)
             let clampedAudio = min(max(audioLevel, 0.0), 1.0)
             let levitationWave = animPaused ? 0.0 : (sin(t * floatSpeed) * 0.78 + sin(t * floatSpeed * 0.618 + 1.3) * 0.22)
-            let levitationY = animPaused ? 0.0 : (levitationWave * floatAmp + baseY + tapBounceY)
+            let levitationY = animPaused ? 0.0 : (levitationWave * floatAmp + baseY + tapBounceY + dragNormY * 7.5)
 
             // Organic autonomous living choreography (smooth 3D head turns left/right, subtle nods, curious tilts & natural blinks)
             let living = computeLivingChoreography(
                 time: t,
-                state: state,
+                state: effectiveState,
                 isUserTyping: gazeOffset.height > 1.0,
                 audioEnergy: clampedAudio,
                 paused: animPaused
             )
 
-            // Organic sway + phase-lagged liquid inertia (water lags ~0.35s behind glass tilt & head turn!)
-            let swayAmp = (state == .restSleep) ? 0.40 : 1.10
+            // Organic sway + phase-lagged liquid inertia + REAL CoreMotion gravity tilt & drag slosh!
+            let swayAmp = (effectiveState == .restSleep) ? 0.40 : 1.10
             let rawSway = animPaused ? 0.0 : (sin(t * floatSpeed * 0.62) * 0.72 + sin(t * floatSpeed * 1.07 + 0.9) * 0.28) * swayAmp
             let laggedSway = animPaused ? 0.0 : (sin((t - 0.36) * floatSpeed * 0.62) * 0.72 + sin((t - 0.36) * floatSpeed * 1.07 + 0.9) * 0.28) * swayAmp
-            let swayDeg = baseTilt + rawSway + living.headRollDeg + externalTiltDeg + tapSlosh * 14.0
-            let fluidSloshSlope = -(laggedSway + living.laggedHeadRollDeg + externalTiltDeg * 0.72) * 0.024 - (living.laggedHeadYawDeg + externalYawDeg * 0.6) * 0.0045 + tapSlosh + externalSloshImpulse
+            let dragTiltDeg = dragNormX * 8.5
+            let dragYawDeg = dragNormX * 14.0
+            let dragPitchDeg = -dragNormY * 10.0
+            let swayDeg = baseTilt + rawSway + living.headRollDeg + externalTiltDeg + dragTiltDeg + tapSlosh * 14.0
+            let fluidSloshSlope = -(laggedSway + living.laggedHeadRollDeg + externalTiltDeg * 0.72) * 0.024
+                - (living.laggedHeadYawDeg + externalYawDeg * 0.6) * 0.0045
+                + gyroGravityX * 0.34
+                + gyroShake * 0.45
+                - dragNormX * 0.16
+                + tapSlosh
+                + externalSloshImpulse
 
-            let breathScale: Double = {
-                if animPaused { return 1.0 }
-                if state == .restSleep { return 1.0 + sin(t * 0.78) * 0.015 }
-                if state == .vagalCalm { return 1.0 + sin(t * 0.57) * 0.020 }
-                if state == .liveWorkout {
-                    // Athletic double-beat systolic pulse
-                    let phase = (t * 2.15).truncatingRemainder(dividingBy: 1.0)
-                    let beat1 = exp(-pow((phase - 0.14) / 0.065, 2.0)) * 0.026
-                    let beat2 = exp(-pow((phase - 0.32) / 0.075, 2.0)) * 0.014
-                    return 1.0 + beat1 + beat2
-                }
-                if state == .highEnergy || state == .peakWindow { return 1.0 + sin(t * 2.3) * 0.013 }
-                if state == .highStress { return 1.0 + sin(t * 5.2) * 0.008 }
-                if state == .voiceCall { return 1.0 + clampedAudio * 0.028 }
-                return 1.0 + sin(t * 1.25) * 0.006
-            }()
+            let breathScale = computeRealHeartPulseScale(time: t, state: effectiveState, audio: clampedAudio, paused: animPaused)
 
-            let blinkOpenness = computeOrganicBlinkOpenness(time: t, state: state, paused: animPaused)
+            let blinkOpenness = computeOrganicBlinkOpenness(time: t, state: effectiveState, paused: animPaused)
 
             // Soft circular unclipped ambient aura parameters (rendered OUTSIDE Canvas — zero box edge!)
             let auraPulse = animPaused ? 0.0 : sin(t * floatSpeed * 0.85) * 0.025
             let auraAlpha = isDark
-                ? ((state == .highEnergy || state == .peakWindow || state == .liveWorkout) ? 0.35 : ((state == .restSleep || state == .lowBattery) ? 0.16 : 0.26)) + clampedAudio * 0.14 + auraPulse
-                : ((state == .highEnergy || state == .peakWindow || state == .liveWorkout) ? 0.22 : ((state == .restSleep || state == .lowBattery) ? 0.10 : 0.16)) + clampedAudio * 0.09 + auraPulse * 0.6
+                ? ((effectiveState == .highEnergy || effectiveState == .peakWindow || effectiveState == .liveWorkout) ? 0.35 : ((effectiveState == .restSleep || effectiveState == .lowBattery) ? 0.16 : 0.26)) + clampedAudio * 0.14 + auraPulse
+                : ((effectiveState == .highEnergy || effectiveState == .peakWindow || effectiveState == .liveWorkout) ? 0.22 : ((effectiveState == .restSleep || effectiveState == .lowBattery) ? 0.10 : 0.16)) + clampedAudio * 0.09 + auraPulse * 0.6
             let auraDiameter = height * CGFloat(1.92 + clampedAudio * 0.24)
+            let rimBoost = max(stateBurstEnv * 0.45, scanPulseEnv * 0.55)
+            let shadowGlowAlpha = 0.20 + clampedAudio * 0.12 + max(stateBurstEnv, scanPulseEnv) * 0.18
+            let auraBoostAlpha = auraAlpha + max(stateBurstEnv, scanPulseEnv) * 0.14
 
-            Canvas { ctx, canvasSize in
-                let cw = capsuleWidth
-                let ch = height
-                let cx = canvasSize.width * 0.5
-                let cy = canvasSize.height * 0.5
-                let capsuleRect = CGRect(x: cx - cw * 0.5, y: cy - ch * 0.5, width: cw, height: ch)
-                let capsulePath = Path(roundedRect: capsuleRect, cornerRadius: cw * 0.5)
-
-                // 1. Deep Smoked Obsidian Crystal Shell
-                let shellGrad = Gradient(stops: [
-                    .init(color: Color(hex: isDark ? 0x1A232C : 0x24303B, alpha: 0.95), location: 0.0),
-                    .init(color: Color(hex: isDark ? 0x0E141B : 0x17202A, alpha: 0.97), location: 0.42),
-                    .init(color: Color(hex: isDark ? 0x070B10 : 0x0F161E, alpha: 0.99), location: 1.0)
-                ])
-                ctx.fill(
-                    capsulePath,
-                    with: .linearGradient(
-                        shellGrad,
-                        startPoint: CGPoint(x: capsuleRect.minX, y: capsuleRect.minY),
-                        endPoint: CGPoint(x: capsuleRect.maxX, y: capsuleRect.maxY)
-                    )
-                )
-
-                // 2. Thick Refractive Inner Glass Cavity (inset creates real physical glass wall thickness!)
-                let wallThickness = max(2.6, cw * 0.052)
-                let innerRect = capsuleRect.insetBy(dx: wallThickness, dy: wallThickness)
-                let innerPath = Path(roundedRect: innerRect, cornerRadius: innerRect.width * 0.5)
-
-                ctx.drawLayer { innerCtx in
-                    innerCtx.clip(to: innerPath)
-
-                    // Subtle dark optical interior chamber gradient
-                    innerCtx.fill(
-                        Path(innerRect),
-                        with: .radialGradient(
-                            Gradient(colors: [
-                                Color(hex: 0x0B1218, alpha: 0.92),
-                                Color(hex: 0x05080D, alpha: 0.98)
-                            ]),
-                            center: CGPoint(x: innerRect.midX, y: innerRect.minY + innerRect.height * 0.28),
-                            startRadius: 2,
-                            endRadius: innerRect.height * 0.65
-                        )
-                    )
-
-                    // Upper-dome secondary reflection of the glowing liquid (matches reference top-dome emerald shimmer!)
-                    let domeReflRect = CGRect(
-                        x: innerRect.minX + innerRect.width * 0.16,
-                        y: innerRect.minY + innerRect.height * 0.035,
-                        width: innerRect.width * 0.68,
-                        height: innerRect.height * 0.18
-                    )
-                    innerCtx.drawLayer { domeLayer in
-                        domeLayer.addFilter(.blur(radius: max(3.5, cw * 0.075)))
-                        domeLayer.fill(
-                            Path(ellipseIn: domeReflRect),
-                            with: .radialGradient(
-                                Gradient(colors: [
-                                    primaryLiquid.opacity(state == .restSleep ? 0.14 : 0.26),
-                                    secondaryLiquid.opacity(0.08),
-                                    Color.clear
-                                ]),
-                                center: CGPoint(x: domeReflRect.midX, y: domeReflRect.midY),
-                                startRadius: 1,
-                                endRadius: domeReflRect.width * 0.55
-                            )
-                        )
-                    }
-
-                    // Dynamic fluid height & natural multi-wave amplitude
-                    let dynamicFill = min(max(fill + (state == .voiceCall ? clampedAudio * 0.10 : 0.0), 0.18), 0.85)
-                    let surfaceBaseY = innerRect.maxY - innerRect.height * CGFloat(dynamicFill)
-                    let ampPx = innerRect.height * CGFloat(waveAmp + tapSplashWave + (state == .voiceCall ? clampedAudio * 0.055 : 0.0))
-
-                    // Sample high-resolution 64-point Gerstner-shaped front & back fluid surface profiles
-                    let backPts = sampleRealisticWavePoints(
-                        in: innerRect,
-                        baseY: surfaceBaseY - ampPx * 0.42,
-                        amplitude: ampPx * 0.72,
-                        time: t * waveSpeed + 2.35,
-                        sloshSlope: fluidSloshSlope * 0.62,
-                        audioEnergy: state == .voiceCall ? clampedAudio : 0.0,
-                        tapElapsed: tapActive ? tapElapsed : nil,
-                        isBackPlane: true
-                    )
-                    let frontPts = sampleRealisticWavePoints(
-                        in: innerRect,
-                        baseY: surfaceBaseY,
-                        amplitude: ampPx,
-                        time: t * waveSpeed,
-                        sloshSlope: fluidSloshSlope,
-                        audioEnergy: state == .voiceCall ? clampedAudio : 0.0,
-                        tapElapsed: tapActive ? tapElapsed : nil,
-                        isBackPlane: false
-                    )
-
-                    // 2A. 3D Translucent Liquid Top Surface Sheet (exact ribbon between back & front meniscus!)
-                    let topSurfaceRibbon = buildRibbonPath(upper: backPts, lower: frontPts)
-                    innerCtx.fill(
-                        topSurfaceRibbon,
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: primaryLiquid.opacity(0.55), location: 0.0),
-                                .init(color: causticCore.opacity(state == .restSleep ? 0.34 : 0.62), location: 0.46),
-                                .init(color: secondaryLiquid.opacity(0.58), location: 1.0)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY - ampPx),
-                            endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY + ampPx)
-                        )
-                    )
-
-                    // Subtle back meniscus edge highlight for crisp 3D depth separation
-                    let backCrest = buildSmoothCurvePath(points: backPts)
-                    innerCtx.stroke(
-                        backCrest,
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                primaryLiquid.opacity(0.25),
-                                causticCore.opacity(state == .restSleep ? 0.32 : 0.58),
-                                secondaryLiquid.opacity(0.35)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
-                            endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY)
-                        ),
-                        style: StrokeStyle(lineWidth: max(0.8, cw * 0.013), lineCap: .round)
-                    )
-
-                    // 2B. Front Bioluminescent Liquid Volume (Deep jewel obsidian base + vibrant emerald->cyan luminosity!)
-                    let frontBodyPath = buildClosedFluidPath(in: innerRect, crestPoints: frontPts)
-                    // Deep translucent jewel base (gives 8K contrast so internal caustics pop!)
-                    innerCtx.fill(
-                        frontBodyPath,
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: primaryLiquid.opacity(0.76), location: 0.0),
-                                .init(color: deepBaseLiquid.opacity(0.94), location: 0.48),
-                                .init(color: secondaryLiquid.opacity(0.84), location: 1.0)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
-                            endPoint: CGPoint(x: innerRect.maxX, y: innerRect.maxY)
-                        )
-                    )
-
-                    // Horizontal emerald (left) -> aqua -> vivid cyan (right) subsurface sweep matching reference!
-                    innerCtx.fill(
-                        frontBodyPath,
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: primaryLiquid.opacity(0.68), location: 0.0),
-                                .init(color: Color.clear, location: 0.48),
-                                .init(color: secondaryLiquid.opacity(0.74), location: 1.0)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.minX, y: innerRect.midY),
-                            endPoint: CGPoint(x: innerRect.maxX, y: innerRect.midY)
-                        )
-                    )
-
-                    // 2C. Ultra-Sharp 8K Internal Caustics, Vortex, Audio Ripples & Jewel Bubbles (clipped to fluid!)
-                    innerCtx.drawLayer { fluidCtx in
-                        fluidCtx.clip(to: frontBodyPath)
-
-                        // Subsurface darker optical depth pocket right under surface for dramatic 3D translucency
-                        fluidCtx.fill(
-                            Path(innerRect),
-                            with: .radialGradient(
-                                Gradient(colors: [
-                                    deepBaseLiquid.opacity(0.55),
-                                    Color.clear,
-                                    rimGlow.opacity(0.38)
-                                ]),
-                                center: CGPoint(x: innerRect.midX, y: surfaceBaseY + innerRect.height * 0.14),
-                                startRadius: innerRect.width * 0.06,
-                                endRadius: innerRect.width * 0.68
-                            )
-                        )
-
-                        // Crisp silk bioluminescent caustic filaments (.plusLighter HDR glow)
-                        fluidCtx.blendMode = .plusLighter
-                        drawCrispCausticNetwork(
-                            in: &fluidCtx,
-                            rect: innerRect,
-                            surfaceY: surfaceBaseY,
-                            time: t * (0.65 + waveSpeed * 0.25),
-                            primary: primaryLiquid,
-                            secondary: secondaryLiquid,
-                            coreTint: causticCore,
-                            intensity: state == .restSleep ? 0.36 : (state == .highEnergy ? 0.88 : 0.74)
-                        )
-
-                        // Analyzing multi-arm logarithmic spiral vortex
-                        if vortexStrength > 0.02 {
-                            drawSharpSwirlingVortex(
-                                in: &fluidCtx,
-                                rect: innerRect,
-                                surfaceY: surfaceBaseY,
-                                time: t,
-                                primary: primaryLiquid,
-                                secondary: secondaryLiquid,
-                                coreTint: causticCore,
-                                strength: vortexStrength
-                            )
-                        }
-
-                        // Voice call organic concentric acoustic pressure waves inside fluid
-                        if state == .voiceCall && clampedAudio > 0.02 {
-                            drawVoiceAcousticRipples(
-                                in: &fluidCtx,
-                                rect: innerRect,
-                                surfaceY: surfaceBaseY,
-                                time: t,
-                                energy: clampedAudio,
-                                coreTint: causticCore
-                            )
-                        }
-
-                        // Jewel-crisp micro-bubbles with specular pinpoint glints
-                        let extraTapBubbles = tapActive ? 12 : 0
-                        drawJewelMicroBubbles(
-                            in: &fluidCtx,
-                            rect: innerRect,
-                            surfaceY: surfaceBaseY,
-                            time: t,
-                            count: targetSpec.bubbleCount + extraTapBubbles,
-                            speedMul: (state == .highEnergy || state == .goalCompleted || tapActive) ? 1.65 : (state == .restSleep ? 0.32 : 0.85),
-                            coreTint: causticCore
-                        )
-                    }
-
-                    // 2D. Multi-Pass Razor-Sharp Fresnel Meniscus Crest & Wave Peak Specular Glints
-                    let frontCrest = buildSmoothCurvePath(points: frontPts)
-                    // Soft cyan-aqua crest bloom
-                    innerCtx.stroke(
-                        frontCrest,
-                        with: .color(causticCore.opacity(state == .restSleep ? 0.22 : 0.42)),
-                        style: StrokeStyle(lineWidth: max(2.6, cw * 0.044), lineCap: .round, lineJoin: .round)
-                    )
-                    // Crisp primary refractive meniscus line
-                    innerCtx.stroke(
-                        frontCrest,
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: primaryLiquid.opacity(0.55), location: 0.0),
-                                .init(color: Color.white.opacity(state == .restSleep ? 0.55 : 0.95), location: 0.32),
-                                .init(color: causticCore.opacity(0.92), location: 0.68),
-                                .init(color: Color.white.opacity(0.45), location: 1.0)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
-                            endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY)
-                        ),
-                        style: StrokeStyle(lineWidth: max(1.15, cw * 0.017), lineCap: .round, lineJoin: .round)
-                    )
-
-                    // Subtle dark shadow band just beneath the front meniscus for glass refraction depth
-                    let underCrest = frontCrest.applying(CGAffineTransform(translationX: 0, y: max(1.6, cw * 0.022)))
-                    innerCtx.stroke(
-                        underCrest,
-                        with: .color(deepBaseLiquid.opacity(0.48)),
-                        style: StrokeStyle(lineWidth: max(1.4, cw * 0.022), lineCap: .round)
-                    )
-
-                    // Bottom inner wall total-internal-reflection glow illuminated by the fluid
-                    innerCtx.stroke(
-                        innerPath,
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: Color.clear, location: 0.0),
-                                .init(color: Color.clear, location: 0.44),
-                                .init(color: primaryLiquid.opacity(0.42), location: 0.78),
-                                .init(color: causticCore.opacity(0.75), location: 1.0)
-                            ]),
-                            startPoint: CGPoint(x: innerRect.midX, y: innerRect.minY),
-                            endPoint: CGPoint(x: innerRect.midX, y: innerRect.maxY)
-                        ),
-                        lineWidth: max(1.8, cw * 0.032)
-                    )
-                }
-
-                // 3. Expressive Pure-White Luminous Eyes with Soft Cool-Cyan Halo + 3D Cylindrical Head-Turn Parallax
-                let combinedGaze = CGSize(
-                    width: gazeOffset.width + cw * CGFloat(living.eyeLookX),
-                    height: gazeOffset.height + ch * CGFloat(living.eyeLookY)
-                )
-                let clampedGaze = CGSize(
-                    width: min(max(combinedGaze.width, -cw * 0.145), cw * 0.145),
-                    height: min(max(combinedGaze.height, -ch * 0.048), ch * 0.056)
-                )
-                let effectiveEyeStyle: CoreVisualSpec.EyeStyle = tapHappyGesture ? .happyCompletedArc : targetSpec.eyeStyle
-                drawCoreEyes(
-                    in: &ctx,
-                    capsuleRect: capsuleRect,
-                    eyeStyle: effectiveEyeStyle,
-                    blinkOpenness: rightEyeWinkProgress > 0.01 ? 1.0 : blinkOpenness,
+            let renderedBody = mascotCapsuleCanvas(
+                isDark: isDark,
+                effectiveState: effectiveState,
+                targetSpec: targetSpec,
+                t: t,
+                fill: fill,
+                deepBaseLiquid: deepBaseLiquid,
+                primaryLiquid: primaryLiquid,
+                secondaryLiquid: secondaryLiquid,
+                causticCore: causticCore,
+                rimGlow: rimGlow,
+                eyeGlow: eyeGlow,
+                vortexStrength: vortexStrength,
+                waveAmp: waveAmp,
+                waveSpeed: waveSpeed,
+                tapActive: tapActive,
+                tapElapsed: tapElapsed,
+                tapSplashWave: tapSplashWave,
+                tapHappyGesture: tapHappyGesture,
+                stateBurstActive: stateBurstActive,
+                sleepyPeekActive: sleepyPeekActive,
+                sleepyPeekProgress: sleepyPeekProgress,
+                combinedWinkProgress: combinedWinkProgress,
+                clampedAudio: clampedAudio,
+                fluidSloshSlope: fluidSloshSlope,
+                gyroGravityX: gyroGravityX,
+                dragNormX: dragNormX,
+                dragNormY: dragNormY,
+                dragYawDeg: dragYawDeg,
+                living: living,
+                blinkOpenness: blinkOpenness,
+                rimBoost: rimBoost
+            )
+            .overlay {
+                mascotSparkleOverlay(
+                    active: doubleTapWinkActive,
+                    elapsed: winkElapsed,
                     eyeGlow: eyeGlow,
-                    gazeOffset: clampedGaze,
-                    yawNorm: (living.headYawDeg + externalYawDeg) / 14.0,
-                    audioEnergy: state == .voiceCall ? clampedAudio : 0.0,
-                    time: t,
-                    rightEyeWink: rightEyeWinkProgress
-                )
-
-                // 4. Studio Smoked-Crystal Glass Optics Overlay (Curved Dome Crescent + Dual Edge Highlights)
-                // Curved specular studio highlight arc along upper dome
-                let domeCenter = CGPoint(x: capsuleRect.midX, y: capsuleRect.minY + cw * 0.5)
-                let domeRadius = cw * 0.415
-                var domeHighlightArc = Path()
-                domeHighlightArc.addArc(
-                    center: domeCenter,
-                    radius: domeRadius,
-                    startAngle: .degrees(-148),
-                    endAngle: .degrees(-32),
-                    clockwise: false
-                )
-                ctx.stroke(
-                    domeHighlightArc,
-                    with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: Color.clear, location: 0.0),
-                            .init(color: Color.white.opacity(0.44), location: 0.36),
-                            .init(color: Color.white.opacity(0.28), location: 0.68),
-                            .init(color: Color.clear, location: 1.0)
-                        ]),
-                        startPoint: CGPoint(x: capsuleRect.minX + cw * 0.10, y: capsuleRect.minY),
-                        endPoint: CGPoint(x: capsuleRect.maxX - cw * 0.10, y: capsuleRect.minY)
-                    ),
-                    style: StrokeStyle(lineWidth: max(2.2, cw * 0.055), lineCap: .round)
-                )
-
-                // Secondary soft studio dome gloss wash
-                let domeWashRect = CGRect(
-                    x: capsuleRect.minX + cw * 0.16,
-                    y: capsuleRect.minY + cw * 0.055,
-                    width: cw * 0.68,
-                    height: cw * 0.34
-                )
-                ctx.fill(
-                    Path(ellipseIn: domeWashRect),
-                    with: .linearGradient(
-                        Gradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.03), Color.clear]),
-                        startPoint: CGPoint(x: domeWashRect.midX, y: domeWashRect.minY),
-                        endPoint: CGPoint(x: domeWashRect.midX, y: domeWashRect.maxY)
-                    )
-                )
-
-                // Left vertical glass refraction highlight (crisp studio catchlight)
-                var leftStreak = Path()
-                leftStreak.move(to: CGPoint(x: capsuleRect.minX + cw * 0.092, y: capsuleRect.minY + ch * 0.23))
-                leftStreak.addLine(to: CGPoint(x: capsuleRect.minX + cw * 0.092, y: capsuleRect.maxY - ch * 0.22))
-                ctx.stroke(
-                    leftStreak,
-                    with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: Color.clear, location: 0.0),
-                            .init(color: Color.white.opacity(0.28), location: 0.22),
-                            .init(color: Color.white.opacity(0.14), location: 0.65),
-                            .init(color: primaryLiquid.opacity(0.26), location: 0.88),
-                            .init(color: Color.clear, location: 1.0)
-                        ]),
-                        startPoint: CGPoint(x: 0, y: capsuleRect.minY + ch * 0.20),
-                        endPoint: CGPoint(x: 0, y: capsuleRect.maxY - ch * 0.20)
-                    ),
-                    style: StrokeStyle(lineWidth: max(1.4, cw * 0.028), lineCap: .round)
-                )
-
-                // Right vertical delicate edge catchlight inheriting fluid rim color
-                var rightStreak = Path()
-                rightStreak.move(to: CGPoint(x: capsuleRect.maxX - cw * 0.092, y: capsuleRect.minY + ch * 0.25))
-                rightStreak.addLine(to: CGPoint(x: capsuleRect.maxX - cw * 0.092, y: capsuleRect.maxY - ch * 0.22))
-                ctx.stroke(
-                    rightStreak,
-                    with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: Color.clear, location: 0.0),
-                            .init(color: Color.white.opacity(0.18), location: 0.28),
-                            .init(color: secondaryLiquid.opacity(0.36), location: 0.80),
-                            .init(color: Color.clear, location: 1.0)
-                        ]),
-                        startPoint: CGPoint(x: 0, y: capsuleRect.minY + ch * 0.22),
-                        endPoint: CGPoint(x: 0, y: capsuleRect.maxY - ch * 0.20)
-                    ),
-                    style: StrokeStyle(lineWidth: max(1.0, cw * 0.018), lineCap: .round)
-                )
-
-                // Inner crisp thin glass bevel line (adds real crystal wall depth)
-                let bevelInset = max(1.8, cw * 0.032)
-                let bevelRect = capsuleRect.insetBy(dx: bevelInset, dy: bevelInset)
-                ctx.stroke(
-                    Path(roundedRect: bevelRect, cornerRadius: bevelRect.width * 0.5),
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            Color.white.opacity(0.14),
-                            Color.clear,
-                            rimGlow.opacity(0.24)
-                        ]),
-                        startPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.minY),
-                        endPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.maxY)
-                    ),
-                    lineWidth: 0.75
-                )
-
-                // Razor-sharp outer glass rim light inheriting liquid accent
-                ctx.stroke(
-                    capsulePath,
-                    with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: Color.white.opacity(0.52), location: 0.0),
-                            .init(color: Color.white.opacity(0.18), location: 0.35),
-                            .init(color: rimGlow.opacity(0.58), location: 0.72),
-                            .init(color: causticCore.opacity(0.86), location: 1.0)
-                        ]),
-                        startPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.minY),
-                        endPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.maxY)
-                    ),
-                    lineWidth: max(1.15, cw * 0.016)
+                    primaryLiquid: primaryLiquid
                 )
             }
-            .frame(width: capsuleWidth + 4, height: height + 4)
             .shadow(
-                color: isDark ? rimGlow.opacity(0.20 + clampedAudio * 0.12) : Color.black.opacity(0.14),
+                color: isDark ? rimGlow.opacity(shadowGlowAlpha) : Color.black.opacity(0.14),
                 radius: isDark ? capsuleWidth * 0.22 : capsuleWidth * 0.18,
                 x: 0,
                 y: isDark ? height * 0.03 : height * 0.055
             )
             .background(
-                // 100% Unclipped Smooth Circular Gaussian-Style Ambient Aura (Zero Rectangular Clipping!)
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            stops: [
-                                .init(color: rimGlow.opacity(auraAlpha), location: 0.0),
-                                .init(color: secondaryLiquid.opacity(auraAlpha * 0.54), location: 0.26),
-                                .init(color: primaryLiquid.opacity(auraAlpha * 0.22), location: 0.52),
-                                .init(color: rimGlow.opacity(auraAlpha * 0.06), location: 0.76),
-                                .init(color: Color.clear, location: 1.0)
-                            ],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: auraDiameter * 0.5
-                        )
-                    )
-                    .frame(width: auraDiameter, height: auraDiameter)
-                    .offset(y: height * 0.10)
-                    .allowsHitTesting(false)
+                mascotAmbientAura(
+                    rimGlow: rimGlow,
+                    secondaryLiquid: secondaryLiquid,
+                    primaryLiquid: primaryLiquid,
+                    auraAlpha: auraAlpha,
+                    auraBoostAlpha: auraBoostAlpha,
+                    auraDiameter: auraDiameter
+                )
             )
             .scaleEffect(x: CGFloat(breathScale * tapScaleX), y: CGFloat(breathScale * tapScaleY))
-            .rotation3DEffect(.degrees(living.headYawDeg + externalYawDeg), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
-            .rotation3DEffect(.degrees(living.headPitchDeg), axis: (x: 1, y: 0, z: 0), perspective: 0.42)
+            .rotation3DEffect(.degrees(living.headYawDeg + externalYawDeg + dragYawDeg), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+            .rotation3DEffect(.degrees(living.headPitchDeg + dragPitchDeg), axis: (x: 1, y: 0, z: 0), perspective: 0.42)
             .rotationEffect(.degrees(swayDeg))
-            .offset(y: CGFloat(levitationY))
-            .contentShape(Capsule())
-            .onTapGesture {
-                guard interactive else { return }
-                AppHaptics.lightImpact()
-                tapDirection = -tapDirection
-                tapImpulseTime = Date().timeIntervalSinceReferenceDate
-                onTap?()
+            .offset(x: CGFloat(dragNormX * 9.0), y: CGFloat(levitationY))
+            .overlay(alignment: .bottom) {
+                mascotStatusOverlay(
+                    isGuidedBreathing: isGuidedBreathing,
+                    guidedLabel: guidedBreathInfo.label,
+                    isDark: isDark,
+                    rimGlow: rimGlow
+                )
             }
-            .accessibilityLabel(state.accessibilityDescription)
+
+            applyInteractiveGestures(
+                to: renderedBody,
+                isGuidedBreathing: isGuidedBreathing,
+                effectiveState: effectiveState
+            )
+            .accessibilityLabel(effectiveState.accessibilityDescription)
+    }
+
+    private func mascotCapsuleCanvas(
+        isDark: Bool,
+        effectiveState: CoreMascotState,
+        targetSpec: CoreVisualSpec,
+        t: TimeInterval,
+        fill: Double,
+        deepBaseLiquid: Color,
+        primaryLiquid: Color,
+        secondaryLiquid: Color,
+        causticCore: Color,
+        rimGlow: Color,
+        eyeGlow: Color,
+        vortexStrength: Double,
+        waveAmp: Double,
+        waveSpeed: Double,
+        tapActive: Bool,
+        tapElapsed: Double,
+        tapSplashWave: Double,
+        tapHappyGesture: Bool,
+        stateBurstActive: Bool,
+        sleepyPeekActive: Bool,
+        sleepyPeekProgress: Double,
+        combinedWinkProgress: Double,
+        clampedAudio: Double,
+        fluidSloshSlope: Double,
+        gyroGravityX: Double,
+        dragNormX: Double,
+        dragNormY: Double,
+        dragYawDeg: Double,
+        living: CoreLivingPose,
+        blinkOpenness: Double,
+        rimBoost: Double
+    ) -> some View {
+        Canvas { ctx, canvasSize in
+            let cw = capsuleWidth
+            let ch = height
+            let cx = canvasSize.width * 0.5
+            let cy = canvasSize.height * 0.5
+            let capsuleRect = CGRect(x: cx - cw * 0.5, y: cy - ch * 0.5, width: cw, height: ch)
+            let capsulePath = Path(roundedRect: capsuleRect, cornerRadius: cw * 0.5)
+
+            // 1. Deep Smoked Obsidian Crystal Shell
+            let shellGrad = Gradient(stops: [
+                .init(color: Color(hex: isDark ? 0x1A232C : 0x24303B, alpha: 0.95), location: 0.0),
+                .init(color: Color(hex: isDark ? 0x0E141B : 0x17202A, alpha: 0.97), location: 0.42),
+                .init(color: Color(hex: isDark ? 0x070B10 : 0x0F161E, alpha: 0.99), location: 1.0)
+            ])
+            ctx.fill(
+                capsulePath,
+                with: .linearGradient(
+                    shellGrad,
+                    startPoint: CGPoint(x: capsuleRect.minX, y: capsuleRect.minY),
+                    endPoint: CGPoint(x: capsuleRect.maxX, y: capsuleRect.maxY)
+                )
+            )
+
+            // 2. Thick Refractive Inner Glass Cavity (inset creates real physical glass wall thickness!)
+            let wallThickness = max(2.6, cw * 0.052)
+            let innerRect = capsuleRect.insetBy(dx: wallThickness, dy: wallThickness)
+            let innerPath = Path(roundedRect: innerRect, cornerRadius: innerRect.width * 0.5)
+
+            ctx.drawLayer { innerCtx in
+                innerCtx.clip(to: innerPath)
+
+                // Subtle dark optical interior chamber gradient
+                innerCtx.fill(
+                    Path(innerRect),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            Color(hex: 0x0B1218, alpha: 0.92),
+                            Color(hex: 0x05080D, alpha: 0.98)
+                        ]),
+                        center: CGPoint(x: innerRect.midX, y: innerRect.minY + innerRect.height * 0.28),
+                        startRadius: 2,
+                        endRadius: innerRect.height * 0.65
+                    )
+                )
+
+                // Upper-dome secondary reflection of the glowing liquid
+                let domeReflRect = CGRect(
+                    x: innerRect.minX + innerRect.width * 0.16,
+                    y: innerRect.minY + innerRect.height * 0.035,
+                    width: innerRect.width * 0.68,
+                    height: innerRect.height * 0.18
+                )
+                innerCtx.drawLayer { domeLayer in
+                    domeLayer.addFilter(.blur(radius: max(3.5, cw * 0.075)))
+                    domeLayer.fill(
+                        Path(ellipseIn: domeReflRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                primaryLiquid.opacity(effectiveState == .restSleep ? 0.14 : 0.26),
+                                secondaryLiquid.opacity(0.08),
+                                Color.clear
+                            ]),
+                            center: CGPoint(x: domeReflRect.midX, y: domeReflRect.midY),
+                            startRadius: 1,
+                            endRadius: domeReflRect.width * 0.55
+                        )
+                    )
+                }
+
+                // Dynamic fluid height & natural multi-wave amplitude
+                let dynamicFill = min(max(fill + (effectiveState == .voiceCall ? clampedAudio * 0.10 : 0.0), 0.18), 0.85)
+                let surfaceBaseY = innerRect.maxY - innerRect.height * CGFloat(dynamicFill)
+                let ampPx = innerRect.height * CGFloat(waveAmp + tapSplashWave + (effectiveState == .voiceCall ? clampedAudio * 0.055 : 0.0))
+
+                // Sample high-resolution 64-point Gerstner-shaped front & back fluid surface profiles
+                let backPts = sampleRealisticWavePoints(
+                    in: innerRect,
+                    baseY: surfaceBaseY - ampPx * 0.42,
+                    amplitude: ampPx * 0.72,
+                    time: t * waveSpeed + 2.35,
+                    sloshSlope: fluidSloshSlope * 0.62,
+                    audioEnergy: effectiveState == .voiceCall ? clampedAudio : 0.0,
+                    tapElapsed: tapActive ? tapElapsed : nil,
+                    isBackPlane: true
+                )
+                let frontPts = sampleRealisticWavePoints(
+                    in: innerRect,
+                    baseY: surfaceBaseY,
+                    amplitude: ampPx,
+                    time: t * waveSpeed,
+                    sloshSlope: fluidSloshSlope,
+                    audioEnergy: effectiveState == .voiceCall ? clampedAudio : 0.0,
+                    tapElapsed: tapActive ? tapElapsed : nil,
+                    isBackPlane: false
+                )
+
+                // 2A. 3D Translucent Liquid Top Surface Sheet
+                let topSurfaceRibbon = buildRibbonPath(upper: backPts, lower: frontPts)
+                innerCtx.fill(
+                    topSurfaceRibbon,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: primaryLiquid.opacity(0.55), location: 0.0),
+                            .init(color: causticCore.opacity(effectiveState == .restSleep ? 0.34 : 0.62), location: 0.46),
+                            .init(color: secondaryLiquid.opacity(0.58), location: 1.0)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY - ampPx),
+                        endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY + ampPx)
+                    )
+                )
+
+                // Subtle back meniscus edge highlight
+                let backCrest = buildSmoothCurvePath(points: backPts)
+                innerCtx.stroke(
+                    backCrest,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            primaryLiquid.opacity(0.25),
+                            causticCore.opacity(effectiveState == .restSleep ? 0.32 : 0.58),
+                            secondaryLiquid.opacity(0.35)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
+                        endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY)
+                    ),
+                    style: StrokeStyle(lineWidth: max(0.8, cw * 0.013), lineCap: .round)
+                )
+
+                // 2B. Front Bioluminescent Liquid Volume
+                let frontBodyPath = buildClosedFluidPath(in: innerRect, crestPoints: frontPts)
+                innerCtx.fill(
+                    frontBodyPath,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: primaryLiquid.opacity(0.76), location: 0.0),
+                            .init(color: deepBaseLiquid.opacity(0.94), location: 0.48),
+                            .init(color: secondaryLiquid.opacity(0.84), location: 1.0)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
+                        endPoint: CGPoint(x: innerRect.maxX, y: innerRect.maxY)
+                    )
+                )
+
+                innerCtx.fill(
+                    frontBodyPath,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: primaryLiquid.opacity(0.68), location: 0.0),
+                            .init(color: Color.clear, location: 0.48),
+                            .init(color: secondaryLiquid.opacity(0.74), location: 1.0)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.minX, y: innerRect.midY),
+                        endPoint: CGPoint(x: innerRect.maxX, y: innerRect.midY)
+                    )
+                )
+
+                // 2C. Ultra-Sharp 8K Internal Caustics, Vortex, Audio Ripples & Jewel Bubbles
+                innerCtx.drawLayer { fluidCtx in
+                    fluidCtx.clip(to: frontBodyPath)
+
+                    fluidCtx.fill(
+                        Path(innerRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                deepBaseLiquid.opacity(0.55),
+                                Color.clear,
+                                rimGlow.opacity(0.38)
+                            ]),
+                            center: CGPoint(x: innerRect.midX, y: surfaceBaseY + innerRect.height * 0.14),
+                            startRadius: innerRect.width * 0.06,
+                            endRadius: innerRect.width * 0.68
+                        )
+                    )
+
+                    fluidCtx.blendMode = .plusLighter
+                    drawCrispCausticNetwork(
+                        in: &fluidCtx,
+                        rect: innerRect,
+                        surfaceY: surfaceBaseY,
+                        time: t * (0.65 + waveSpeed * 0.25),
+                        primary: primaryLiquid,
+                        secondary: secondaryLiquid,
+                        coreTint: causticCore,
+                        intensity: effectiveState == .restSleep ? 0.36 : (effectiveState == .highEnergy ? 0.88 : 0.74)
+                    )
+
+                    if vortexStrength > 0.02 {
+                        drawSharpSwirlingVortex(
+                            in: &fluidCtx,
+                            rect: innerRect,
+                            surfaceY: surfaceBaseY,
+                            time: t,
+                            primary: primaryLiquid,
+                            secondary: secondaryLiquid,
+                            coreTint: causticCore,
+                            strength: vortexStrength
+                        )
+                    }
+
+                    if effectiveState == .voiceCall && clampedAudio > 0.02 {
+                        drawVoiceAcousticRipples(
+                            in: &fluidCtx,
+                            rect: innerRect,
+                            surfaceY: surfaceBaseY,
+                            time: t,
+                            energy: clampedAudio,
+                            coreTint: causticCore
+                        )
+                    }
+
+                    let extraTapBubbles = (tapActive ? 12 : 0) + (stateBurstActive ? 10 : 0) + (sleepyPeekActive ? 4 : 0)
+                    drawJewelMicroBubbles(
+                        in: &fluidCtx,
+                        rect: innerRect,
+                        surfaceY: surfaceBaseY,
+                        time: t,
+                        count: targetSpec.bubbleCount + extraTapBubbles,
+                        speedMul: (effectiveState == .highEnergy || effectiveState == .goalCompleted || tapActive || stateBurstActive) ? 1.65 : (effectiveState == .restSleep ? 0.34 : 0.85),
+                        coreTint: causticCore,
+                        gravityDriftX: -gyroGravityX * 0.22
+                    )
+                }
+
+                // 2D. Multi-Pass Razor-Sharp Fresnel Meniscus Crest
+                let frontCrest = buildSmoothCurvePath(points: frontPts)
+                innerCtx.stroke(
+                    frontCrest,
+                    with: .color(causticCore.opacity(effectiveState == .restSleep ? 0.22 : 0.42)),
+                    style: StrokeStyle(lineWidth: max(2.6, cw * 0.044), lineCap: .round, lineJoin: .round)
+                )
+                innerCtx.stroke(
+                    frontCrest,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: primaryLiquid.opacity(0.55), location: 0.0),
+                            .init(color: Color.white.opacity(effectiveState == .restSleep ? 0.55 : 0.95), location: 0.32),
+                            .init(color: causticCore.opacity(0.92), location: 0.68),
+                            .init(color: Color.white.opacity(0.45), location: 1.0)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.minX, y: surfaceBaseY),
+                        endPoint: CGPoint(x: innerRect.maxX, y: surfaceBaseY)
+                    ),
+                    style: StrokeStyle(lineWidth: max(1.15, cw * 0.017), lineCap: .round, lineJoin: .round)
+                )
+
+                let underCrest = frontCrest.applying(CGAffineTransform(translationX: 0, y: max(1.6, cw * 0.022)))
+                innerCtx.stroke(
+                    underCrest,
+                    with: .color(deepBaseLiquid.opacity(0.48)),
+                    style: StrokeStyle(lineWidth: max(1.4, cw * 0.022), lineCap: .round)
+                )
+
+                innerCtx.stroke(
+                    innerPath,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: Color.clear, location: 0.0),
+                            .init(color: Color.clear, location: 0.44),
+                            .init(color: primaryLiquid.opacity(0.42), location: 0.78),
+                            .init(color: causticCore.opacity(0.75), location: 1.0)
+                        ]),
+                        startPoint: CGPoint(x: innerRect.midX, y: innerRect.minY),
+                        endPoint: CGPoint(x: innerRect.midX, y: innerRect.maxY)
+                    ),
+                    lineWidth: max(1.8, cw * 0.032)
+                )
+            }
+
+            // 3. Expressive Pure-White Luminous Eyes with Soft Cool-Cyan Halo + 3D Cylindrical Parallax
+            let combinedGaze = CGSize(
+                width: gazeOffset.width + cw * CGFloat(living.eyeLookX + dragNormX * 0.13),
+                height: gazeOffset.height + ch * CGFloat(living.eyeLookY + dragNormY * 0.045)
+            )
+            let clampedGaze = CGSize(
+                width: min(max(combinedGaze.width, -cw * 0.15), cw * 0.15),
+                height: min(max(combinedGaze.height, -ch * 0.052), ch * 0.058)
+            )
+            let effectiveEyeStyle: CoreVisualSpec.EyeStyle = (tapHappyGesture && effectiveState != .restSleep)
+                ? .happyCompletedArc
+                : targetSpec.eyeStyle
+            let effectiveWink = sleepyPeekActive ? (sleepyPeekProgress * 0.52) : combinedWinkProgress
+            drawCoreEyes(
+                in: &ctx,
+                capsuleRect: capsuleRect,
+                eyeStyle: effectiveEyeStyle,
+                blinkOpenness: effectiveWink > 0.01 ? 1.0 : blinkOpenness,
+                eyeGlow: eyeGlow,
+                gazeOffset: clampedGaze,
+                yawNorm: (living.headYawDeg + externalYawDeg + dragYawDeg) / 14.0,
+                audioEnergy: effectiveState == .voiceCall ? clampedAudio : 0.0,
+                time: t,
+                rightEyeWink: effectiveWink
+            )
+
+            // 4. Studio Smoked-Crystal Glass Optics Overlay
+            let domeCenter = CGPoint(x: capsuleRect.midX, y: capsuleRect.minY + cw * 0.5)
+            let domeRadius = cw * 0.415
+            var domeHighlightArc = Path()
+            domeHighlightArc.addArc(
+                center: domeCenter,
+                radius: domeRadius,
+                startAngle: .degrees(-148),
+                endAngle: .degrees(-32),
+                clockwise: false
+            )
+            ctx.stroke(
+                domeHighlightArc,
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.white.opacity(0.44), location: 0.36),
+                        .init(color: Color.white.opacity(0.28), location: 0.68),
+                        .init(color: Color.clear, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: capsuleRect.minX + cw * 0.10, y: capsuleRect.minY),
+                    endPoint: CGPoint(x: capsuleRect.maxX - cw * 0.10, y: capsuleRect.minY)
+                ),
+                style: StrokeStyle(lineWidth: max(2.2, cw * 0.055), lineCap: .round)
+            )
+
+            let domeWashRect = CGRect(
+                x: capsuleRect.minX + cw * 0.16,
+                y: capsuleRect.minY + cw * 0.055,
+                width: cw * 0.68,
+                height: cw * 0.34
+            )
+            ctx.fill(
+                Path(ellipseIn: domeWashRect),
+                with: .linearGradient(
+                    Gradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.03), Color.clear]),
+                    startPoint: CGPoint(x: domeWashRect.midX, y: domeWashRect.minY),
+                    endPoint: CGPoint(x: domeWashRect.midX, y: domeWashRect.maxY)
+                )
+            )
+
+            var leftStreak = Path()
+            leftStreak.move(to: CGPoint(x: capsuleRect.minX + cw * 0.092, y: capsuleRect.minY + ch * 0.23))
+            leftStreak.addLine(to: CGPoint(x: capsuleRect.minX + cw * 0.092, y: capsuleRect.maxY - ch * 0.22))
+            ctx.stroke(
+                leftStreak,
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.white.opacity(0.28), location: 0.22),
+                        .init(color: Color.white.opacity(0.14), location: 0.65),
+                        .init(color: primaryLiquid.opacity(0.26), location: 0.88),
+                        .init(color: Color.clear, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: 0, y: capsuleRect.minY + ch * 0.20),
+                    endPoint: CGPoint(x: 0, y: capsuleRect.maxY - ch * 0.20)
+                ),
+                style: StrokeStyle(lineWidth: max(1.4, cw * 0.028), lineCap: .round)
+            )
+
+            var rightStreak = Path()
+            rightStreak.move(to: CGPoint(x: capsuleRect.maxX - cw * 0.092, y: capsuleRect.minY + ch * 0.25))
+            rightStreak.addLine(to: CGPoint(x: capsuleRect.maxX - cw * 0.092, y: capsuleRect.maxY - ch * 0.22))
+            ctx.stroke(
+                rightStreak,
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.white.opacity(0.18), location: 0.28),
+                        .init(color: secondaryLiquid.opacity(0.36), location: 0.80),
+                        .init(color: Color.clear, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: 0, y: capsuleRect.minY + ch * 0.22),
+                    endPoint: CGPoint(x: 0, y: capsuleRect.maxY - ch * 0.20)
+                ),
+                style: StrokeStyle(lineWidth: max(1.0, cw * 0.018), lineCap: .round)
+            )
+
+            let bevelInset = max(1.8, cw * 0.032)
+            let bevelRect = capsuleRect.insetBy(dx: bevelInset, dy: bevelInset)
+            ctx.stroke(
+                Path(roundedRect: bevelRect, cornerRadius: bevelRect.width * 0.5),
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color.white.opacity(0.14),
+                        Color.clear,
+                        rimGlow.opacity(0.24)
+                    ]),
+                    startPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.minY),
+                    endPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.maxY)
+                ),
+                lineWidth: 0.75
+            )
+
+            if rimBoost > 0.02 {
+                ctx.drawLayer { boostLayer in
+                    boostLayer.addFilter(.blur(radius: max(2.2, cw * 0.045)))
+                    boostLayer.stroke(
+                        capsulePath,
+                        with: .color(rimGlow.opacity(min(0.95, rimBoost))),
+                        style: StrokeStyle(lineWidth: max(2.4, cw * 0.036))
+                    )
+                }
+            }
+            ctx.stroke(
+                capsulePath,
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color.white.opacity(0.52 + rimBoost * 0.25), location: 0.0),
+                        .init(color: Color.white.opacity(0.18 + rimBoost * 0.18), location: 0.35),
+                        .init(color: rimGlow.opacity(min(1.0, 0.58 + rimBoost * 0.38)), location: 0.72),
+                        .init(color: causticCore.opacity(min(1.0, 0.86 + rimBoost * 0.14)), location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.minY),
+                    endPoint: CGPoint(x: capsuleRect.midX, y: capsuleRect.maxY)
+                ),
+                lineWidth: max(1.15, cw * 0.016)
+            )
+        }
+        .frame(width: capsuleWidth + 4, height: height + 4)
+    }
+
+    @ViewBuilder
+    private func mascotSparkleOverlay(
+        active: Bool,
+        elapsed: TimeInterval,
+        eyeGlow: Color,
+        primaryLiquid: Color
+    ) -> some View {
+        if active {
+            Canvas { sCtx, sSize in
+                let localRect = CGRect(
+                    x: (sSize.width - capsuleWidth) * 0.5,
+                    y: (sSize.height - height) * 0.5,
+                    width: capsuleWidth,
+                    height: height
+                )
+                drawDoubleTapSparkleBurst(
+                    in: &sCtx,
+                    capsuleRect: localRect,
+                    elapsed: elapsed,
+                    glowColor: eyeGlow,
+                    accentColor: primaryLiquid
+                )
+            }
+            .frame(width: capsuleWidth * 2.2, height: height * 1.55)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func mascotAmbientAura(
+        rimGlow: Color,
+        secondaryLiquid: Color,
+        primaryLiquid: Color,
+        auraAlpha: Double,
+        auraBoostAlpha: Double,
+        auraDiameter: CGFloat
+    ) -> some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    stops: [
+                        .init(color: rimGlow.opacity(auraBoostAlpha), location: 0.0),
+                        .init(color: secondaryLiquid.opacity(auraAlpha * 0.54), location: 0.26),
+                        .init(color: primaryLiquid.opacity(auraAlpha * 0.22), location: 0.52),
+                        .init(color: rimGlow.opacity(auraAlpha * 0.06), location: 0.76),
+                        .init(color: Color.clear, location: 1.0)
+                    ],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: auraDiameter * 0.5
+                )
+            )
+            .frame(width: auraDiameter, height: auraDiameter)
+            .offset(y: height * 0.10)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func mascotStatusOverlay(
+        isGuidedBreathing: Bool,
+        guidedLabel: String,
+        isDark: Bool,
+        rimGlow: Color
+    ) -> some View {
+        if isGuidedBreathing {
+            Text(guidedLabel)
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
+                .background(Capsule().fill(Color(hex: 0x0B1520, alpha: 0.86)))
+                .overlay(Capsule().strokeBorder(rimGlow.opacity(0.65), lineWidth: 0.9))
+                .offset(y: 26)
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                .allowsHitTesting(false)
+        } else if showStatusBriefPill, let brief = statusBriefText, !brief.isEmpty {
+            Text(brief)
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(isDark ? .white : BevelColors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
+                .background(Capsule().fill(isDark ? Color(hex: 0x0D141C, alpha: 0.90) : Color.white.opacity(0.94)))
+                .overlay(Capsule().strokeBorder(rimGlow.opacity(0.50), lineWidth: 0.85))
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .offset(y: 26)
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func applyInteractiveGestures<Content: View>(
+        to content: Content,
+        isGuidedBreathing: Bool,
+        effectiveState: CoreMascotState
+    ) -> some View {
+        if interactive {
+            let allowDoubleTap = (onTap == nil || onDoubleTap != nil)
+            let dragGesture = DragGesture(minimumDistance: 8)
+                .updating($activeDragTranslation) { value, stateOut, _ in
+                    let dx = min(max(value.translation.width, -56), 56)
+                    let dy = min(max(value.translation.height, -40), 40)
+                    stateOut = CGSize(width: dx, height: dy)
+                }
+                .onEnded { value in
+                    tapDirection = value.translation.width >= 0 ? 1.0 : -1.0
+                    tapImpulseTime = Date().timeIntervalSinceReferenceDate
+                    AppHaptics.selection()
+                }
+
+            let baseInteractive = content
+                .contentShape(Capsule().inset(by: -10))
+                .onTapGesture {
+                    handleSingleTap(isGuidedBreathing: isGuidedBreathing, effectiveState: effectiveState)
+                }
+                .onLongPressGesture(minimumDuration: 0.42) {
+                    handleLongPress()
+                }
+                .simultaneousGesture(dragGesture)
+
+            if allowDoubleTap {
+                baseInteractive
+                    .highPriorityGesture(
+                        TapGesture(count: 2).onEnded {
+                            AppHaptics.success()
+                            doubleTapWinkTime = Date().timeIntervalSinceReferenceDate
+                            tapDirection = -tapDirection
+                            tapImpulseTime = Date().timeIntervalSinceReferenceDate
+                            onDoubleTap?()
+                        }
+                    )
+            } else {
+                baseInteractive
+            }
+        } else {
+            content
+        }
+    }
+
+    private func handleSingleTap(isGuidedBreathing: Bool, effectiveState: CoreMascotState) {
+        if isGuidedBreathing {
+            breathingTask?.cancel()
+            breathingTask = nil
+            withAnimation(.easeOut(duration: 0.2)) { guidedBreathStartTime = nil }
+            AppHaptics.selection()
+            return
+        }
+        if effectiveState == .restSleep {
+            AppHaptics.selection()
+            sleepyPeekTime = Date().timeIntervalSinceReferenceDate
+        } else {
+            AppHaptics.lightImpact()
+            tapDirection = -tapDirection
+            tapImpulseTime = Date().timeIntervalSinceReferenceDate
+        }
+        onTap?()
+    }
+
+    private func handleLongPress() {
+        scanPulseTime = Date().timeIntervalSinceReferenceDate
+        AppHaptics.lightImpact()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            AppHaptics.lightImpact()
+        }
+        if state == .highStress {
+            breathingTask?.cancel()
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                guidedBreathStartTime = Date().timeIntervalSinceReferenceDate
+            }
+            breathingTask = Task { @MainActor in
+                for cycle in 0..<3 {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    AppHaptics.selection()
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    if cycle < 2 {
+                        AppHaptics.lightImpact()
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.3)) { guidedBreathStartTime = nil }
+                breathingTask = nil
+            }
+        } else if statusBriefText != nil {
+            briefPillTask?.cancel()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                showStatusBriefPill = true
+            }
+            briefPillTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showStatusBriefPill = false
+                }
+                briefPillTask = nil
+            }
+        }
+    }
+
+    private func drawDoubleTapSparkleBurst(
+        in ctx: inout GraphicsContext,
+        capsuleRect: CGRect,
+        elapsed: TimeInterval,
+        glowColor: Color,
+        accentColor: Color
+    ) {
+        let p = min(max(elapsed / 0.82, 0.0), 1.0)
+        guard p > 0.02 && p < 0.99 else { return }
+        let alpha = sin(p * .pi)
+        let cw = capsuleRect.width
+        let ch = capsuleRect.height
+        let origin = CGPoint(x: capsuleRect.maxX - cw * 0.14, y: capsuleRect.minY + ch * 0.28)
+        let fly = CGPoint(x: origin.x + cw * 0.26 * CGFloat(p), y: origin.y - ch * 0.18 * CGFloat(p))
+        let radius = max(3.5, cw * 0.115 * CGFloat(0.65 + 0.55 * sin(p * .pi)))
+        let inner = radius * 0.24
+        var star = Path()
+        for i in 0..<8 {
+            let angle = (Double(i) * .pi / 4.0) - (.pi / 2.0) + p * 0.75
+            let r = (i % 2 == 0) ? radius : inner
+            let pt = CGPoint(x: fly.x + CGFloat(cos(angle)) * r, y: fly.y + CGFloat(sin(angle)) * r)
+            if i == 0 { star.move(to: pt) } else { star.addLine(to: pt) }
+        }
+        star.closeSubpath()
+        ctx.drawLayer { layer in
+            layer.opacity = alpha
+            layer.drawLayer { halo in
+                halo.addFilter(.blur(radius: max(1.6, radius * 0.35)))
+                halo.fill(star, with: .color(glowColor.opacity(0.92)))
+            }
+            layer.fill(star, with: .color(Color.white))
+            // Secondary mini twin sparkle
+            let miniCenter = CGPoint(x: origin.x + cw * 0.08 * CGFloat(p), y: origin.y - ch * 0.26 * CGFloat(p))
+            let mr = radius * 0.38
+            layer.fill(
+                Path(ellipseIn: CGRect(x: miniCenter.x - mr, y: miniCenter.y - mr, width: mr * 2, height: mr * 2)),
+                with: .color(accentColor.opacity(0.85))
+            )
+        }
     }
 
     // MARK: - Realistic Gerstner Fluid Surface & Capillary Meniscus Engine
@@ -1427,7 +1937,8 @@ struct CoreMascotView: View {
         time: Double,
         count: Int,
         speedMul: Double,
-        coreTint: Color
+        coreTint: Color,
+        gravityDriftX: Double = 0.0
     ) {
         let fluidH = max(18, rect.maxY - surfaceY)
         for i in 0..<count {
@@ -1437,8 +1948,8 @@ struct CoreMascotView: View {
             let rawCycle = (time * speed + seed).truncatingRemainder(dividingBy: 1.0)
             let cycle = rawCycle < 0 ? rawCycle + 1.0 : rawCycle
             let yPos = rect.maxY - CGFloat(cycle) * (fluidH * 0.94)
-            let drift = CGFloat(sin(time * 1.45 + seed * 4.2) * Double(rect.width) * 0.028)
-            let xPos = rect.minX + rect.width * CGFloat(xNorm) + drift
+            let drift = CGFloat(sin(time * 1.45 + seed * 4.2) * Double(rect.width) * 0.028) + rect.width * CGFloat(gravityDriftX * cycle)
+            let xPos = min(max(rect.minX + rect.width * CGFloat(xNorm) + drift, rect.minX + 3), rect.maxX - 3)
             let radius = max(0.85, rect.width * CGFloat(0.009 + Double(i % 5) * 0.0048))
             let alpha = min(1.0, cycle * 3.8) * min(1.0, (1.0 - cycle) * 4.5) * 0.78
 
@@ -1816,6 +2327,10 @@ struct CoreMascotMiniBadge: View {
     var size: CGFloat = 28
     var state: CoreMascotState = .defaultState
 
+    @State private var transitionBounceScale: CGFloat = 1.0
+    @State private var transitionGlowBoost: Double = 0.0
+    @State private var badgeBounceTask: Task<Void, Never>? = nil
+
     var body: some View {
         let spec = CoreVisualSpec.spec(for: state)
         Canvas { ctx, canvasSize in
@@ -1982,8 +2497,8 @@ struct CoreMascotMiniBadge: View {
                 .fill(
                     RadialGradient(
                         stops: [
-                            .init(color: spec.rimGlow.opacity(0.42), location: 0.0),
-                            .init(color: spec.secondaryLiquid.opacity(0.16), location: 0.52),
+                            .init(color: spec.rimGlow.opacity(0.42 + transitionGlowBoost * 0.34), location: 0.0),
+                            .init(color: spec.secondaryLiquid.opacity(0.16 + transitionGlowBoost * 0.18), location: 0.52),
                             .init(color: Color.clear, location: 1.0)
                         ],
                         center: .center,
@@ -1994,6 +2509,28 @@ struct CoreMascotMiniBadge: View {
                 .frame(width: size * 1.56, height: size * 1.56)
                 .allowsHitTesting(false)
         )
+        .scaleEffect(transitionBounceScale)
+        .onChange(of: state) { oldVal, newVal in
+            guard oldVal != newVal else { return }
+            badgeBounceTask?.cancel()
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.52)) {
+                transitionBounceScale = 1.15
+                transitionGlowBoost = 1.0
+            }
+            badgeBounceTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
+                    transitionBounceScale = 1.0
+                    transitionGlowBoost = 0.0
+                }
+                badgeBounceTask = nil
+            }
+        }
+        .onDisappear {
+            badgeBounceTask?.cancel()
+            badgeBounceTask = nil
+        }
         .accessibilityHidden(true)
     }
 }

@@ -1542,7 +1542,7 @@ extension ImprovingStore {
                     result = appleRes
                 } else {
                     let status = AppleIntelligenceCoachService.availabilityStatus()
-                    if !status.isAvailable {
+                    if AppDistributionChannel.supportsCloudGemini && !status.isAvailable {
                         appleStatusHint = "Apple Intelligence: \(status.badgeText). Respuesta local mostrada sin nube."
                     }
                     result = await GeminiCoachService.shared.askLiveCoach(
@@ -2986,7 +2986,10 @@ extension ImprovingStore {
     func syncCurrentChatIntoThreads(updatedAtLabel: String, refreshTitle: Bool = false) {
         guard !coachMessages.isEmpty else { return }
         let todayIso = isoFormatter.string(from: Date())
-        let firstUserText = coachMessages.first(where: { $0.isUser })?.text ?? "Conversación"
+        let firstUserText = coachMessages.first(where: { $0.isUser })?.text
+            ?? coachMessages.first?.verdictTitle
+            ?? coachMessages.first?.text
+            ?? "Conversación"
         let cleanTitle = String(firstUserText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
 
         if let activeId = activeCoachThreadId, let idx = coachThreads.firstIndex(where: { $0.id == activeId }) {
@@ -3091,6 +3094,78 @@ extension ImprovingStore {
         isCoachThinking = false
         lastCoachErrorMessage = nil
         persistState()
+    }
+
+    /// Strips any legacy engine suffix (e.g. `"18:15 · Apple Int."` -> `"18:15"`) so timestamps stay pure WhatsApp-style `HH:mm`.
+    nonisolated static func cleanClockTimestamp(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let dotIdx = trimmed.firstIndex(of: "·") {
+            let head = String(trimmed[..<dotIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty { return head }
+        }
+        return trimmed.isEmpty ? AppFormatters.hhmmString(from: Date()) : trimmed
+    }
+
+    /// Opens a fresh conversation pre-seeded with an existing inline coaching card as CORE's first message,
+    /// so the user immediately replies directly to that exact recommendation in full context.
+    func startChatSeededWithCoachingCard(_ card: SectionCoachingCard) {
+        // Avoid duplicating untouched 1-message seeded threads if the user taps "Hablar con IA" repeatedly.
+        if coachMessages.count == 1, !coachMessages[0].isUser, coachMessages[0].text == card.body {
+            return
+        }
+        let prevWasUntouchedSeed = (coachMessages.count == 1 && !coachMessages[0].isUser && coachMessages[0].appliedActions.isEmpty)
+        let prevActiveId = activeCoachThreadId
+        if prevWasUntouchedSeed {
+            coachReplyTask?.cancel()
+            coachReplyTask = nil
+            if let oldId = prevActiveId {
+                coachThreads.removeAll { $0.id == oldId }
+            }
+            coachMessages = []
+            activeCoachThreadId = nil
+            activeCoachInteractionId = nil
+            isCoachThinking = false
+            lastCoachErrorMessage = nil
+        } else {
+            startNewCleanChat()
+        }
+
+        let cleanTs = Self.cleanClockTimestamp(card.generatedAtLabel)
+        let chips: [String] = {
+            switch card.section {
+            case .hoy:
+                return ["¿Cómo ajusto mi entreno hoy?", "¿Qué ceno para clavar macros?"]
+            case .fitness:
+                return ["Créame la rutina para hoy", "¿Qué grupos musculares priorizo?"]
+            case .sueno:
+                return ["¿A qué hora me acuesto hoy?", "¿Cómo mejoro mi sueño profundo?"]
+            case .recuperacion:
+                return ["¿Puedo entrenar fuerte hoy?", "¿Qué bajó o subió mi VFC?"]
+            case .esfuerzo:
+                return ["¿Cuánto esfuerzo me falta hoy?", "¿Cómo reparto el resto del día?"]
+            case .estres, .energia:
+                return ["¿Cuándo fue mi pico de estrés?", "¿Cómo recargo batería hoy?"]
+            case .diario:
+                return ["¿Qué hábito me ayuda más?", "Apunta una nota en mi diario"]
+            }
+        }()
+        let seededMsg = CoachChatMessage(
+            id: UUID().uuidString,
+            isUser: false,
+            verdictTitle: card.headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : card.headline,
+            text: card.body,
+            bullets: [],
+            timestampLabel: cleanTs,
+            isSuggestionChip: false,
+            modelUsed: nil,
+            appliedActions: [],
+            followUpChips: chips,
+            isStreaming: false
+        )
+        // Also prune any older identical untouched 1-message seeded thread from history
+        coachThreads.removeAll { $0.messages.count == 1 && !$0.messages[0].isUser && $0.messages[0].text == card.body }
+        coachMessages = [seededMsg]
+        syncCurrentChatIntoThreads(updatedAtLabel: cleanTs, refreshTitle: true)
     }
 
     func deleteCoachMessage(id: String) {

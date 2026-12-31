@@ -579,10 +579,10 @@ struct CoachPersonalityAndArchiveSheet: View {
                                 onOpenSettings()
                             } label: {
                                 HStack(spacing: 9) {
-                                    Image(systemName: "key")
+                                    Image(systemName: AppDistributionChannel.supportsCloudGemini ? "key" : "sparkles")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundColor(AiRedesignPalette.primaryAccent)
-                                    Text("Motor de IA (Gemini / Apple Int.)")
+                                    Text(AppDistributionChannel.supportsCloudGemini ? "Motor de IA y ajustes" : "Ajustes de CORE y privacidad")
                                         .font(ImprovingFont.caption(13.5))
                                         .fontWeight(.semibold)
                                         .foregroundColor(AiRedesignPalette.isDark ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textPrimary)

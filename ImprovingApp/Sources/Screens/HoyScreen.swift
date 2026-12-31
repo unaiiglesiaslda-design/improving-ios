@@ -817,8 +817,12 @@ struct HoyScreen: View {
                 if store.shouldShowEmbeddedAiMessages && !store.isCoachingMessageDismissed(for: .hoy) {
                     HomeRedesignedAiCoachingCard(
                         store: store,
-                        onAskMore: {
-                            store.startNewCleanChat()
+                        onAskMore: { card in
+                            if let card {
+                                store.startChatSeededWithCoachingCard(card)
+                            } else {
+                                store.startNewCleanChat()
+                            }
                             onNavigate(.askBevel)
                         }
                     )

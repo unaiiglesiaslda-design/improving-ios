@@ -23,7 +23,6 @@ struct AskBevelScreen: View {
     @State private var personalitySheetInitialTab: Int = 0
     @State private var showLiveVoiceCall: Bool = false
     @State private var showMedicalLegalSheet: Bool = false
-    @State private var copiedMessageId: String? = nil
     @State private var dictationBasePrefix: String = ""
     @State private var justCompletedGoal: Bool = false
     @State private var lastObservedActionCount: Int = 0
@@ -233,16 +232,20 @@ struct AskBevelScreen: View {
 
     private func topNavigationBar(hasKey: Bool) -> some View {
         ZStack {
-            // Centered Style Pill (`✨ Científico · Breve`)
+            // Centered Style Pill (shows living CORE badge when in active chat!)
             Button {
                 AppHaptics.selection()
                 personalitySheetInitialTab = 0
                 showPersonalityArchiveSheet = true
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.primaryAccent)
+                    if hasUserConversation {
+                        CoreMascotMiniBadge(size: 20, state: liveCoreState)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.primaryAccent)
+                    }
                     Text("\(store.coachPersonalityTone.rawValue) · \(store.coachDetailLevel.rawValue)")
                         .font(ImprovingFont.caption(13))
                         .fontWeight(.semibold)
@@ -317,14 +320,29 @@ struct AskBevelScreen: View {
 
     private func emptyHeroView(userName: String) -> some View {
         let heroHeight: CGFloat = isComposerFocused ? 96 : 154
+        let dynamicGaze: CGSize = {
+            if pendingImage != nil {
+                // Curiously glances down-left toward the attached photo thumbnail
+                return CGSize(width: -5.5, height: 6.0)
+            }
+            if isComposerFocused {
+                // Smoothly tracks left-to-right as the user types their message
+                let charProg = min(Double(inputText.count), 42.0) / 42.0
+                let sweepX = (charProg * 10.4) - 5.2
+                return CGSize(width: CGFloat(sweepX), height: 5.5)
+            }
+            return .zero
+        }()
         return GeometryReader { geo in
             ScrollView(showsIndicators: false) {
                 VStack(spacing: isComposerFocused ? 10 : 18) {
                     CoreMascotView(
                         state: liveCoreState,
                         height: heroHeight,
-                        gazeOffset: isComposerFocused ? CGSize(width: 0, height: 5.5) : .zero,
-                        interactive: true
+                        gazeOffset: dynamicGaze,
+                        interactive: true,
+                        heartRateBpm: store.liveCoreHeartRateBpm,
+                        statusBriefText: store.liveCoreStatusBriefText
                     )
 
                     VStack(spacing: isComposerFocused ? 4 : 7) {
@@ -569,71 +587,67 @@ struct AskBevelScreen: View {
                     .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                 }
 
-                Menu {
-                    ForEach(CoachAIEngine.availableCases.filter { $0 != .disabled }) { eng in
-                        Button {
-                            AppHaptics.selection()
-                            store.setCoachAIEngine(eng)
-                        } label: {
-                            if store.coachAIEngine == eng {
-                                Label(eng.fullTitle, systemImage: "checkmark")
-                            } else {
-                                Label(eng.fullTitle, systemImage: eng.icon)
+                if AppDistributionChannel.supportsCloudGemini {
+                    Menu {
+                        ForEach(CoachAIEngine.availableCases.filter { $0 != .disabled }) { eng in
+                            Button {
+                                AppHaptics.selection()
+                                store.setCoachAIEngine(eng)
+                            } label: {
+                                if store.coachAIEngine == eng {
+                                    Label(eng.fullTitle, systemImage: "checkmark")
+                                } else {
+                                    Label(eng.fullTitle, systemImage: eng.icon)
+                                }
                             }
                         }
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        AppHaptics.selection()
-                        store.setCoachAIEngine(.disabled)
-                        onClose()
+                        Divider()
+                        Button(role: .destructive) {
+                            AppHaptics.selection()
+                            store.setCoachAIEngine(.disabled)
+                            onClose()
+                        } label: {
+                            Label("Desactivar IA (Modo Sin IA)", systemImage: "eye.slash.fill")
+                        }
+                        Divider()
+                        Button(action: onOpenSettings) {
+                            Label("Configurar API Key y Ajustes", systemImage: "key.fill")
+                        }
                     } label: {
-                        Label("Desactivar IA (Modo Sin IA)", systemImage: "eye.slash.fill")
-                    }
-                    Divider()
-                    Button(action: onOpenSettings) {
-                        Label(
-                            AppDistributionChannel.supportsCloudGemini ? "Configurar API Key y Ajustes" : "Ajustes de Apple Intelligence",
-                            systemImage: AppDistributionChannel.supportsCloudGemini ? "key.fill" : "apple.intelligence"
-                        )
-                    }
-                } label: {
-                    let engineColor: Color = {
-                        switch store.coachAIEngine {
-                        case .gemini: return hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.textSecondary
-                        case .hybrid: return AiRedesignPalette.primaryAccent
-                        case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? AiRedesignPalette.activeGreen : AiRedesignPalette.amberPillFg
-                        case .disabled: return AiRedesignPalette.textMuted
+                        let engineColor: Color = {
+                            switch store.coachAIEngine {
+                            case .gemini: return hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.textSecondary
+                            case .hybrid: return AiRedesignPalette.primaryAccent
+                            case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? AiRedesignPalette.activeGreen : AiRedesignPalette.amberPillFg
+                            case .disabled: return AiRedesignPalette.textMuted
+                            }
+                        }()
+                        let engineLabel: String = {
+                            switch store.coachAIEngine {
+                            case .gemini: return hasKey ? "Gemini" : "API Key"
+                            case .hybrid: return "Híbrido"
+                            case .appleIntelligence: return "Apple Int."
+                            case .disabled: return "Sin IA"
+                            }
+                        }()
+                        HStack(spacing: 5) {
+                            Image(systemName: store.coachAIEngine.icon)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(engineColor)
+                            Text(engineLabel)
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.medium)
+                                .foregroundColor(AiRedesignPalette.isDark ? engineColor : AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(AiRedesignPalette.textMuted)
                         }
-                    }()
-                    let engineLabel: String = {
-                        if !AppDistributionChannel.supportsCloudGemini {
-                            return store.coachAIEngine == .disabled ? "Sin IA" : "Apple Int."
-                        }
-                        switch store.coachAIEngine {
-                        case .gemini: return hasKey ? "Gemini" : "API Key"
-                        case .hybrid: return "Híbrido"
-                        case .appleIntelligence: return "Apple Int."
-                        case .disabled: return "Sin IA"
-                        }
-                    }()
-                    HStack(spacing: 5) {
-                        Image(systemName: store.coachAIEngine.icon)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(engineColor)
-                        Text(engineLabel)
-                            .font(ImprovingFont.caption(12))
-                            .fontWeight(.medium)
-                            .foregroundColor(AiRedesignPalette.isDark ? engineColor : AiRedesignPalette.textPrimary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundColor(AiRedesignPalette.textMuted)
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                     }
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
-                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                 }
 
                 Button {
@@ -1006,8 +1020,14 @@ struct AskBevelScreen: View {
     }
 
     private func userMessageBubble(_ msg: CoachChatMessage) -> some View {
-        HStack {
+        HStack(alignment: .bottom, spacing: 6) {
             Spacer(minLength: 44)
+            Text(ImprovingStore.cleanClockTimestamp(msg.timestampLabel))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .padding(.bottom, 4)
+
             VStack(alignment: .trailing, spacing: 6) {
                 if let photoName = msg.attachedPhotoFilename, !photoName.isEmpty {
                     AsyncCachedMealPhotoView(filename: photoName, maxPixelSize: 510) {
@@ -1023,7 +1043,8 @@ struct AskBevelScreen: View {
                 }
                 Text(msg.text)
                     .font(ImprovingFont.body(14.5))
-                    .foregroundColor(AiRedesignPalette.isDark ? Color.white : Color.white)
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 11)
                     .background(
@@ -1049,86 +1070,106 @@ struct AskBevelScreen: View {
         }
     }
 
+    private func filteredAssistantHeadline(_ raw: String?) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        let low = t.lowercased()
+        // Never surface internal model / engine names as bubble headers
+        if low.contains("apple intelligence") || low.contains("apple int") || low.contains("gemini") || low == "improving ia" || low == "improving" {
+            return nil
+        }
+        return t
+    }
+
     private func assistantMessageBubble(_ msg: CoachChatMessage) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let displayTitle = filteredAssistantHeadline(msg.verdictTitle)
+        let cleanTime = ImprovingStore.cleanClockTimestamp(msg.timestampLabel)
+
+        return HStack(alignment: .top, spacing: 9) {
             CoreMascotMiniBadge(size: 28, state: liveCoreState)
                 .padding(.top, 4)
 
-            VStack(alignment: .leading, spacing: 9) {
-                if let title = msg.verdictTitle, !title.isEmpty {
-                    Text(title)
-                        .font(ImprovingFont.microLabel(11))
-                        .foregroundColor(AiRedesignPalette.activeGreen)
-                }
-
-                Text(msg.text)
-                    .font(ImprovingFont.body(14.5))
-                    .foregroundColor(AiRedesignPalette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if !msg.appliedActions.isEmpty {
-                    VStack(spacing: 7) {
-                        ForEach(msg.appliedActions) { act in
-                            appliedActionRow(act, messageId: msg.id)
-                        }
+            HStack(alignment: .bottom, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let title = displayTitle {
+                        Text(title)
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(2)
                     }
-                    .padding(.top, 2)
-                }
 
-                if !msg.bullets.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(msg.bullets, id: \.self) { b in
-                            HStack(alignment: .top, spacing: 7) {
-                                Circle()
-                                    .fill(AiRedesignPalette.primaryAccent)
-                                    .frame(width: 5, height: 5)
-                                    .padding(.top, 7)
-                                Text(b)
-                                    .font(ImprovingFont.caption(13))
-                                    .foregroundColor(AiRedesignPalette.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                    Text(msg.text)
+                        .font(ImprovingFont.body(14.5))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !msg.appliedActions.isEmpty {
+                        VStack(spacing: 7) {
+                            ForEach(msg.appliedActions) { act in
+                                appliedActionRow(act, messageId: msg.id)
                             }
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
+
+                    if !msg.bullets.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(msg.bullets, id: \.self) { b in
+                                HStack(alignment: .top, spacing: 7) {
+                                    Circle()
+                                        .fill(AiRedesignPalette.primaryAccent)
+                                        .frame(width: 5, height: 5)
+                                        .padding(.top, 7)
+                                    Text(b)
+                                        .font(ImprovingFont.caption(13))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(AiRedesignPalette.card)
+                        .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                )
+                .contextMenu {
+                    Button {
+                        var full = msg.text
+                        if !msg.bullets.isEmpty {
+                            full += "\n" + msg.bullets.map { "• \($0)" }.joined(separator: "\n")
+                        }
+                        UIPasteboard.general.string = full
+                    } label: {
+                        Label("Copiar respuesta", systemImage: "doc.on.doc")
+                    }
+                    Button(role: .destructive) {
+                        if voiceSynth.speakingMessageId == msg.id {
+                            voiceSynth.stop()
+                        }
+                        AppHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.deleteCoachMessage(id: msg.id)
+                        }
+                    } label: {
+                        Label("Quitar mensaje", systemImage: "trash")
+                    }
                 }
 
-                assistantMessageFooter(msg)
+                Text(cleanTime)
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textMuted)
+                    .padding(.bottom, 4)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 13)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(AiRedesignPalette.card)
-                    .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
-            )
-            .contextMenu {
-                Button {
-                    var full = msg.text
-                    if !msg.bullets.isEmpty {
-                        full += "\n" + msg.bullets.map { "• \($0)" }.joined(separator: "\n")
-                    }
-                    UIPasteboard.general.string = full
-                } label: {
-                    Label("Copiar respuesta", systemImage: "doc.on.doc")
-                }
-                Button(role: .destructive) {
-                    if voiceSynth.speakingMessageId == msg.id {
-                        voiceSynth.stop()
-                    }
-                    AppHaptics.selection()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        store.deleteCoachMessage(id: msg.id)
-                    }
-                } label: {
-                    Label("Quitar mensaje", systemImage: "trash")
-                }
-            }
-            Spacer(minLength: 14)
+            Spacer(minLength: 6)
         }
     }
 
@@ -1301,92 +1342,6 @@ struct AskBevelScreen: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(tint.opacity(act.isUndone ? 0.14 : 0.30), lineWidth: 0.8)
         )
-    }
-
-    private func assistantMessageFooter(_ msg: CoachChatMessage) -> some View {
-        let isCopied = copiedMessageId == msg.id
-        let isSpeaking = voiceSynth.speakingMessageId == msg.id
-        return HStack(spacing: 7) {
-            if let model = msg.modelUsed, !model.isEmpty {
-                Text("\(msg.timestampLabel) · \(model)")
-                    .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(AiRedesignPalette.textMuted)
-            } else {
-                Text(msg.timestampLabel)
-                    .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(AiRedesignPalette.textMuted)
-            }
-            Spacer()
-            Button {
-                AppHaptics.selection()
-                voiceSynth.toggleSpeak(text: msg.text, messageId: msg.id)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isSpeaking ? "stop.circle.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(isSpeaking ? "Parar" : "Escuchar")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                }
-                .foregroundColor(isSpeaking ? AiRedesignPalette.coralAccent : AiRedesignPalette.primaryAccent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(AiRedesignPalette.nestedTile))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                var full = msg.text
-                if !msg.bullets.isEmpty {
-                    full += "\n" + msg.bullets.map { "• \($0)" }.joined(separator: "\n")
-                }
-                UIPasteboard.general.string = full
-                AppHaptics.lightImpact()
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    copiedMessageId = msg.id
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                    if copiedMessageId == msg.id {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            copiedMessageId = nil
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(isCopied ? "Copiado" : "Copiar")
-                        .font(ImprovingFont.caption(10.5))
-                        .fontWeight(.semibold)
-                }
-                .foregroundColor(isCopied ? AiRedesignPalette.activeGreen : AiRedesignPalette.textMuted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(AiRedesignPalette.nestedTile))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                if voiceSynth.speakingMessageId == msg.id {
-                    voiceSynth.stop()
-                }
-                AppHaptics.selection()
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    store.deleteCoachMessage(id: msg.id)
-                }
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(AiRedesignPalette.textMuted)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Quitar mensaje")
-        }
-        .padding(.top, 2)
     }
 
     // MARK: - Actions

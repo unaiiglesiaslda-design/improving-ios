@@ -89,6 +89,7 @@ struct LiveVoiceCallView: View {
                         audioLevel: Double(activeEnergy),
                         isAssistantSpeaking: controller.state == .speaking,
                         interactive: true,
+                        heartRateBpm: store.liveCoreHeartRateBpm,
                         onTap: {
                             if controller.state == .speaking {
                                 controller.interruptOrAdvanceTurn()
@@ -111,7 +112,7 @@ struct LiveVoiceCallView: View {
                         HStack(spacing: 6) {
                             Image(systemName: controller.useSpeaker ? "speaker.wave.2.fill" : "iphone.gen3")
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text("\(controller.activeModelName) · \(controller.useSpeaker ? "Altavoz" : "Auricular")")
+                            Text("CORE · \(controller.useSpeaker ? "Altavoz" : "Auricular")")
                                 .font(ImprovingFont.caption(12))
                         }
                         .foregroundColor(AiRedesignPalette.textSecondary)

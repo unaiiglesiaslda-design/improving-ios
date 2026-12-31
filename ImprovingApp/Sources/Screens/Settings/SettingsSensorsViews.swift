@@ -132,10 +132,10 @@ struct SettingsSensorsHubScreen: View {
                     SettingsMenuRowView(
                         icon: "waveform.path.ecg",
                         iconColor: BevelColors.greenPrimary,
-                        title: "Motor fisiológico y método VFC",
+                        title: "Motor fisiológico y protocolo VFC",
                         subtitle: AppDistributionChannel.supportsProprietaryWearableProtocols
-                            ? "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod == .appleHealth ? "SDNN" : "RMSSD")) · \(store.dualSensorFusionMode.displayName)"
-                            : "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod == .appleHealth ? "SDNN" : "RMSSD"))",
+                            ? "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod.pickerSubtitle)) · \(store.dualSensorFusionMode.displayName)"
+                            : "\(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod.pickerSubtitle))",
                         badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                         badgeColor: BevelColors.greenPrimary
                     ) {
@@ -506,8 +506,8 @@ struct SettingsAppleHealthScreen: View {
                     SettingsMenuRowView(
                         icon: "waveform.path.ecg",
                         iconColor: BevelColors.greenPrimary,
-                        title: "Método VFC y diagnóstico de hoy",
-                        subtitle: "Actualmente \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · \(store.hrvCalculationMethod.baselineWindowDays) días de base",
+                        title: "Protocolo VFC y diagnóstico de hoy",
+                        subtitle: "Protocolo \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) (\(store.hrvCalculationMethod.pickerSubtitle)) · \(store.hrvCalculationMethod.baselineWindowDays) d de base",
                         badge: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod),
                         badgeColor: BevelColors.greenPrimary
                     ) {

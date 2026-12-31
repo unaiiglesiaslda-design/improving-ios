@@ -47,13 +47,12 @@ struct CoachNavigationDrawerView: View {
 
         let engineStatusText: String = {
             if !AppDistributionChannel.supportsCloudGemini {
-                if store.coachAIEngine == .disabled { return "IA desactivada" }
-                return AppleIntelligenceCoachService.isAvailableNow ? "Apple Int. activo" : "Motor local activo"
+                return store.coachAIEngine == .disabled ? "IA desactivada" : "CORE local activo"
             }
             switch store.coachAIEngine {
             case .gemini: return hasKey ? "Gemini activo" : "Configurar IA"
             case .hybrid: return "Híbrido activo"
-            case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? "Apple Int. activo" : "Apple Int."
+            case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? "CORE local activo" : "Local"
             case .disabled: return "IA desactivada"
             }
         }()

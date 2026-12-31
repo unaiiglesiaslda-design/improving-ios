@@ -67,9 +67,7 @@ struct OnboardingExperienceView: View {
                     ("Sensores", "En vivo")
                 ],
                 highlights: [
-                    AppDistributionChannel.supportsProprietaryWearableProtocols
-                        ? "Cálculo RMSSD durante todo el sueño (estándar clínico / WHOOP)"
-                        : "Cálculo RMSSD latido a latido durante todo el sueño (estándar clínico)",
+                    "Cálculo RMSSD latido a latido durante todo el sueño (estándar clínico)",
                     "Histórico navegable de 7 días hasta 1 año completo",
                     "Sincronización automática en segundo plano sin datos falsos"
                 ]

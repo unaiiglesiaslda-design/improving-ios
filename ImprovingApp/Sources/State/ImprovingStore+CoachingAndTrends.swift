@@ -72,20 +72,56 @@ extension ImprovingStore {
 
         switch section {
         case .hoy:
-            if av.hasRecoveryData { facts.append("Recuperación \(recoveryPercent)% (\(recoveryStatusText))") }
-            if av.hasStrainData { facts.append("Esfuerzo \(strainPercent)% (Strain \(String(format: "%.1f", strain21))/21, objetivo \(effortTargetRangeText))") }
-            if av.hasSleepData { facts.append("Sueño \(sleepDurationText) con puntuación \(sleepPercent)%") }
-            if av.hasHrvData { facts.append(String(format: "VFC nocturna %.1f ms", locale: AppFormatters.esLocale, hrvMs)) }
-            if av.hasRestingHrData { facts.append(String(format: "FCR durmiendo %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm)) }
-            if av.hasEnergyData { facts.append("Batería de energía al \(energyPercent)%") }
+            if av.hasRecoveryData {
+                let rec30 = trailingCalendarSummaries(days: 30).compactMap { validRecoveryPct(for: $0.summary) }
+                if !rec30.isEmpty {
+                    let avgRec = Int((Double(rec30.reduce(0, +)) / Double(rec30.count)).rounded())
+                    let dRec = recoveryPercent - avgRec
+                    facts.append("Recuperación \(recoveryPercent)% (\(dRec >= 0 ? "+" : "")\(dRec)% vs media \(avgRec)%, \(recoveryStatusText))")
+                } else {
+                    facts.append("Recuperación \(recoveryPercent)% (\(recoveryStatusText))")
+                }
+            }
+            if av.hasStrainData { facts.append("Esfuerzo \(strainPercent)% (rango objetivo \(effortTargetRangeText))") }
+            if av.hasSleepData {
+                let debt = d?.sleepDebtMinutes ?? 0
+                let debtPart = debt >= 20 ? ", deuda \(debt) min" : ""
+                facts.append("Sueño \(sleepDurationText) (\(sleepPercent)%\(debtPart))")
+            }
+            if av.hasHrvData {
+                let recentHrv = trailingCalendarSummaries(days: 30).compactMap { $0.summary?.hrvMs }
+                if !recentHrv.isEmpty {
+                    let avgH = recentHrv.reduce(0, +) / Double(recentHrv.count)
+                    let pct = avgH > 1 ? Int(((hrvMs - avgH) / avgH * 100.0).rounded()) : 0
+                    facts.append(String(format: "VFC %.1f ms (%@%d%% vs media %.1f ms)", locale: AppFormatters.esLocale, hrvMs, pct >= 0 ? "+" : "", pct, avgH))
+                } else {
+                    facts.append(String(format: "VFC %.1f ms", locale: AppFormatters.esLocale, hrvMs))
+                }
+            }
+            if av.hasRestingHrData {
+                let recentRhr = trailingCalendarSummaries(days: 30).compactMap { $0.summary?.restingHrBpm }
+                if !recentRhr.isEmpty {
+                    let avgR = recentRhr.reduce(0, +) / Double(recentRhr.count)
+                    let diffR = restingHrBpm - avgR
+                    facts.append(String(format: "FCR %.1f ppm (%@%.1f vs media)", locale: AppFormatters.esLocale, restingHrBpm, diffR >= 0 ? "+" : "", diffR))
+                } else {
+                    facts.append(String(format: "FCR %.1f ppm", locale: AppFormatters.esLocale, restingHrBpm))
+                }
+            }
+            if av.hasEnergyData { facts.append("Batería al \(energyPercent)%") }
             if av.hasStressData {
                 if dayOffset == 0 && !stressSamplesToday.isEmpty {
-                    facts.append("Estrés actual \(currentStressScore)/100 (\(stressStatusLabel)) con media diaria \(stressAvg ?? stressScore)/100")
+                    facts.append("Estrés actual \(currentStressScore)/100 (\(stressStatusLabel)) con media \(stressAvg ?? stressScore)/100")
                 } else {
                     facts.append("Estrés medio \(stressScore)/100 (\(stressStatusLabel))")
                 }
             }
-            if let steps = stepsCount { facts.append("\(steps) pasos acumulados") }
+            if totalCaloriesToday > 0 {
+                let g = effectiveNutritionGoals
+                let remP = max(g.proteinG - totalProteinToday, 0)
+                facts.append("Nutrición: \(totalCaloriesToday)/\(g.kcal) kcal, faltan \(remP) g de proteína")
+            }
+            if let steps = stepsCount { facts.append("\(steps) pasos") }
             let hrvStabHoy = hrvStabilityAndPeak(for: selectedDateIso)
             if hrvStabHoy.isPossibleParasympatheticSaturation {
                 facts.append("Alerta VFC: posible saturación parasimpática (falso verde) — \(hrvStabHoy.triggers.joined(separator: ", "))")
@@ -186,7 +222,14 @@ extension ImprovingStore {
 
         case .sueno:
             let sess = d?.sleepSession
-            if av.hasSleepData { facts.append("Puntuación del sueño \(sleepPercent)% (\(sleepStatusText)), duración real dormida \(sleepDurationText)") }
+            if av.hasSleepData {
+                let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+                let targetMin = Int((norms.sleepTargetHours * 60.0).rounded())
+                let actualMin = d?.asleepMinutes ?? 0
+                let deltaMin = actualMin - targetMin
+                let deltaStr = actualMin > 0 ? ", \(deltaMin >= 0 ? "+" : "")\(deltaMin) min vs meta \(targetMin / 60)h \(String(format: "%02d", targetMin % 60))m" : ""
+                facts.append("Sueño \(sleepDurationText) (\(sleepPercent)%, \(sleepStatusText)\(deltaStr))")
+            }
             if let bed = d?.inBedMinutes, bed > 0 { facts.append("Tiempo en cama \(sleepInBedText)") }
             if let s = sess?.startTimeLabel, let e = sess?.endTimeLabel { facts.append("Horario real: acostado \(s) hasta despertar \(e)") }
             if let eff = sess?.efficiencyPct { facts.append("Eficiencia del sueño \(eff)%") }
@@ -260,21 +303,42 @@ extension ImprovingStore {
             let last7 = trailingCalendarSummaries(days: 7)
             let strain7 = last7.compactMap { $0.summary?.strainPct }
             let strMin7 = last7.compactMap { $0.summary?.strengthMinutes }.reduce(0, +)
+            let cardioLoad = trainingLoadAnalysis(tab: .cardio, spanDays: 31, windowPageOffset: 0)
+            let muscularLoad = trainingLoadAnalysis(tab: .muscular, spanDays: 31, windowPageOffset: 0)
+            if av.hasRecoveryData {
+                facts.append("Recuperación \(recoveryPercent)% (\(recoveryStatusText)) · Esfuerzo hoy \(strainPercent)% (rango objetivo \(effortTargetRangeText))")
+            }
+            if cardioLoad.hasAnyData {
+                facts.append("Carga cardio: \(cardioLoad.currentLoad) (\(cardioLoad.currentState.rawValue), rango óptimo \(cardioLoad.optimalLow)–\(cardioLoad.optimalHigh))")
+            }
+            if muscularLoad.hasAnyData {
+                facts.append("Carga muscular: \(muscularLoad.currentLoad) (\(muscularLoad.currentState.rawValue))")
+            }
+            let muscleSnaps = muscleGroupSnapshots()
+            let freshMuscles = muscleSnaps.filter { $0.state == .recovered && $0.freshnessPct >= 85 }.prefix(3).map { "\($0.muscle.rawValue) \($0.freshnessPct)%" }
+            let tiredMuscles = muscleSnaps.filter { $0.state == .fatigued || $0.state == .exhausted }.prefix(3).map { "\($0.muscle.rawValue) \($0.freshnessPct)%" }
+            if !freshMuscles.isEmpty {
+                facts.append("Músculos frescos listos: \(freshMuscles.joined(separator: ", "))")
+            }
+            if !tiredMuscles.isEmpty {
+                facts.append("Músculos fatigados: \(tiredMuscles.joined(separator: ", "))")
+            }
+            if !workoutsToday.isEmpty {
+                facts.append("Entrenos hoy: \(workoutsToday.map { "\(AppSecurityGuard.sanitizeUntrustedTextForAI($0.title, maxLength: 60)) \($0.durationMin) min (\($0.strainPct)% esfuerzo)" }.joined(separator: ", "))")
+            } else if let lastWk = w30.last {
+                facts.append("Última sesión reciente: \(AppSecurityGuard.sanitizeUntrustedTextForAI(lastWk.title, maxLength: 60)) \(lastWk.durationMin) min (\(lastWk.strainPct)% esfuerzo)")
+            }
             if !w30.isEmpty {
                 let mins30 = w30.reduce(0) { $0 + $1.durationMin }
                 let kcal30 = w30.reduce(0) { $0 + $1.kcal }
-                facts.append("Últimos 30 días: \(w30.count) sesiones, \(mins30 / 60) h \(mins30 % 60) min y \(kcal30) kcal")
+                facts.append("30 días: \(w30.count) sesiones, \(mins30 / 60)h \(mins30 % 60)m y \(kcal30) kcal")
             }
             if !strain7.isEmpty {
                 let avg7 = Int((Double(strain7.reduce(0, +)) / Double(strain7.count)).rounded())
-                facts.append("Esfuerzo medio 7 días: \(avg7)%; fuerza 7 días: \(strMin7) min")
+                facts.append("Esfuerzo medio 7d: \(avg7)% · fuerza 7d: \(strMin7) min")
             }
-            if let vo2 = latestVo2Max { facts.append(String(format: "VO2 máx. %.1f mL/kg·min", locale: AppFormatters.esLocale, vo2)) }
-            if let hrr = latestHrRecoveryBpm { facts.append("Recuperación de FC 1 min: \(Int(hrr.rounded())) ppm") }
-            if av.hasRecoveryData { facts.append("Recuperación actual para entrenar: \(recoveryPercent)%") }
-            if !workoutsToday.isEmpty {
-                facts.append("Entrenamientos hoy: \(workoutsToday.map { "\(AppSecurityGuard.sanitizeUntrustedTextForAI($0.title, maxLength: 60)) \($0.durationMin)m" }.joined(separator: ", "))")
-            }
+            if let vo2 = latestVo2Max { facts.append(String(format: "VO2 máx. %.1f", locale: AppFormatters.esLocale, vo2)) }
+            if let hrr = latestHrRecoveryBpm { facts.append("HRR 1 min: \(Int(hrr.rounded())) ppm") }
             return (facts, !facts.isEmpty)
 
         case .diario:
@@ -842,7 +906,7 @@ extension ImprovingStore {
                     return sleepConsistencyPercent(on: dt).map { Double($0) }
                 },
                 bandLow: 75, bandHigh: 100, lineColorHex: 0x60A5FA,
-                detailNote: "Regularidad de tu hora de acostarte y despertarte en los últimos días (estilo WHOOP)."
+                detailNote: "Regularidad de tu hora de acostarte y despertarte en los últimos días."
             ),
             buildTrendItem(
                 id: "s_lat", title: "Tiempo que tardas en dormirte",

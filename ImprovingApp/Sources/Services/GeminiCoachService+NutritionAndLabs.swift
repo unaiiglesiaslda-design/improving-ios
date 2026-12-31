@@ -1062,8 +1062,9 @@ extension GeminiCoachService {
           ]
         }
         Reglas estrictas:
-        - Español natural de tú a tú, SIN asteriscos **, SIN paréntesis (), SIN inventar cifras marcadas como NO_DISPONIBLE.
-        - Exactamente 3 elementos en takeaways, cada uno de 1-2 frases concisas y accionables.
+        - Español natural y directo de tú a tú, SIN asteriscos **, SIN inventar cifras marcadas como NO_DISPONIBLE.
+        - NÚMEROS SIEMPRE EN DÍGITOS (`82%`, `7h 40m`, `+6,2 ms`, `4 sesiones`, `45 min`), PROHIBIDO escribir números con letras (`dos`, `tres`, `ochenta`).
+        - Exactamente 3 elementos en takeaways, cada uno de 1-2 frases concisas, directas y accionables.
         """
         let userPrompt = "Resumen semanal real de \(name):\n\(jsonStr)"
 

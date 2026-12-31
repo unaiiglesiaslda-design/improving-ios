@@ -489,12 +489,10 @@ actor GeminiCoachService {
     }
 
     let coachingStyles = [
-        "Abre con una observación fisiológica concreta conectando dos números reales del usuario y cierra con una decisión táctica para las próximas 4 horas.",
-        "Habla como un entrenador de élite revisando el parte a esta hora exacta del día: directo, cálido, específico y orientado a la acción inmediata.",
-        "Empieza señalando qué está respondiendo mejor o peor en su cuerpo ahora mismo y explica brevemente el porqué fisiológico antes de dar el paso práctico.",
-        "Adopta un tono conversacional cercano y humano, poniendo el foco en cómo gestionar el ritmo desde esta hora hasta la siguiente ventana de 4 horas.",
-        "Enfócate en el impacto práctico sobre la energía, el sistema nervioso y la noche que viene, sin sonar jamás a informe automático ni plantilla.",
-        "Destaca el contraste entre los datos de hoy y cómo conviene dosificar esfuerzos, comida, hidratación o descanso justo en esta franja horaria."
+        "Veredicto primero: en la frase 1 conecta 2 cifras reales con su delta y en la frase 2 da 1 acción medible para las próximas 4 horas.",
+        "Directo al grano como entrenador de élite: señala el dato más determinante ahora mismo y prescribe el ajuste exacto en minutos, intensidad u horario.",
+        "Causa y decisión: explica en 1 frase qué frena o impulsa tu cuerpo hoy con cifras exactas y cierra con el siguiente paso concreto.",
+        "Foco táctico horario: traduce tus lecturas reales en 1 recomendación práctica inmediata sin preámbulos ni frases de relleno."
     ]
 
     var variationCounter: Int = 0
@@ -505,7 +503,127 @@ actor GeminiCoachService {
         return variationCounter
     }
 
-    // MARK: - Human Speech Sanitizer (Zero Parentheses, Zero Robotic Prefixes)
+    // MARK: - Human Speech Sanitizer (Arabic Digits Enforced, Zero Robotic Prefixes, Clean Deltas)
+
+    /// Deterministic fallback converting Spanish spelled-out numbers before biometric/time/quantity units
+    /// (e.g. "ochenta y dos por ciento" -> "82%", "siete horas y media" -> "7h 30m", "cinco minutos" -> "5 min")
+    /// without touching idiomatic prose like "una vez" or "un poco".
+    nonisolated static func normalizeSpanishSpokenNumbersToDigits(_ input: String) -> String {
+        var text = input
+
+        // 1. Normalize "<digits> por ciento" -> "<digits>%"
+        if let pctDigits = try? NSRegularExpression(pattern: "\\b(\\d+(?:[\\.,]\\d+)?)\\s+por\\s+ciento\\b", options: [.caseInsensitive]) {
+            text = pctDigits.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1%")
+        }
+
+        // 2. Build Spanish number word parser (0..100 + common tens/hundreds)
+        let unitsMap: [String: Int] = [
+            "cero": 0, "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4,
+            "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10,
+            "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+            "dieciseis": 16, "diecisiete": 17, "dieciocho": 18, "diecinueve": 19,
+            "veinte": 20, "veintiun": 21, "veintiuno": 21, "veintiuna": 21, "veintidos": 22,
+            "veintitres": 23, "veinticuatro": 24, "veinticinco": 25, "veintiseis": 26,
+            "veintisiete": 27, "veintiocho": 28, "veintinueve": 29, "cien": 100, "ciento": 100
+        ]
+        let tensMap: [String: Int] = [
+            "treinta": 30, "cuarenta": 40, "cincuenta": 50,
+            "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90
+        ]
+
+        func parseSpanishNumber(_ rawPhrase: String) -> Int? {
+            let folded = rawPhrase
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let v = unitsMap[folded] { return v }
+            if let t = tensMap[folded] { return t }
+            let parts = folded.split(separator: " ").map(String.init)
+            if parts.count == 3, parts[1] == "y", let t = tensMap[parts[0]], let u = unitsMap[parts[2]], u < 10 {
+                return t + u
+            }
+            if parts.count == 2, parts[0] == "ciento", let rest = unitsMap[parts[1]] ?? tensMap[parts[1]] {
+                return 100 + rest
+            }
+            if parts.count == 4, parts[0] == "ciento", parts[2] == "y", let t = tensMap[parts[1]], let u = unitsMap[parts[3]], u < 10 {
+                return 100 + t + u
+            }
+            return nil
+        }
+
+        // Single-word or compound Spanish number token pattern
+        let numPhrasePattern = "(?:ciento\\s+)?(?:(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?:\\s+y\\s+(?:uno|una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve))?|veinti(?:[uú]n|uno|una|d[oó]s|tr[eé]s|cuatro|cinco|s[eé]is|siete|ocho|nueve)|dieci(?:s[eé]is|siete|ocho|nueve)|cero|cien|once|doce|trece|catorce|quince|diez|veinte|uno|una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)"
+
+        // 2a. "<num> horas y media" -> "<N>h 30m"
+        if let rxHalfHour = try? NSRegularExpression(pattern: "\\b(\(numPhrasePattern))\\s+horas?\\s+y\\s+media\\b", options: [.caseInsensitive]) {
+            let ns = text as NSString
+            let matches = rxHalfHour.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let phrase = ns.substring(with: m.range(at: 1))
+                if let val = parseSpanishNumber(phrase), val >= 1, val <= 24 {
+                    text = (text as NSString).replacingCharacters(in: m.range, with: "\(val)h 30m")
+                }
+            }
+        }
+
+        // 2b. "<num> por ciento" -> "<N>%"
+        if let rxPct = try? NSRegularExpression(pattern: "\\b(\(numPhrasePattern))\\s+por\\s+ciento\\b", options: [.caseInsensitive]) {
+            let ns = text as NSString
+            let matches = rxPct.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let phrase = ns.substring(with: m.range(at: 1))
+                if let val = parseSpanishNumber(phrase) {
+                    text = (text as NSString).replacingCharacters(in: m.range, with: "\(val)%")
+                }
+            }
+        }
+
+        // 2c. "<num> <unit>" with strict trailing word boundary (never corrupts "un horario", "una meseta", or "un segundo plano"!)
+        let strictUnitPattern = "(minutos?|min|horas?|segundos?|seg|d[ií]as?|semanas?|mes(?:es)?|series?|repeticiones?|reps?|litros?|mililitros?|gramos?|kilos?|kilogramos?|kil[oó]metros?|metros?|milisegundos?|pulsaciones?|latidos?|ppm|rpm|kcal|calor[ií]as?|vasos?|pasos?|bloques?|sesiones?|zonas?|puntos?|años?)"
+        if let rxUnit = try? NSRegularExpression(pattern: "\\b(\(numPhrasePattern))\\s+\(strictUnitPattern)\\b", options: [.caseInsensitive]) {
+            let ns = text as NSString
+            let matches = rxUnit.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let phrase = ns.substring(with: m.range(at: 1))
+                let unit = ns.substring(with: m.range(at: 2))
+                let lowPhrase = phrase.lowercased()
+                let lowUnit = unit.lowercased()
+                // Keep natural Spanish indefinite articles ("un día", "una semana", "un segundo plano", "una sesión") intact
+                if (lowPhrase == "un" || lowPhrase == "una") && ["día", "dia", "semana", "mes", "sesión", "sesion", "zona", "bloque", "año", "ano", "punto", "segundo"].contains(lowUnit) {
+                    continue
+                }
+                if let val = parseSpanishNumber(phrase) {
+                    let cleanUnit: String = {
+                        switch lowUnit {
+                        case "minuto", "minutos": return "min"
+                        case "hora", "horas": return "h"
+                        case "segundo", "segundos": return "s"
+                        case "milisegundo", "milisegundos": return "ms"
+                        case "litro", "litros": return "L"
+                        case "mililitro", "mililitros": return "ml"
+                        case "gramo", "gramos": return "g"
+                        case "kilo", "kilos", "kilogramo", "kilogramos": return "kg"
+                        case "kilómetro", "kilometros", "kilómetros", "kilometro": return "km"
+                        default: return unit
+                        }
+                    }()
+                    text = (text as NSString).replacingCharacters(in: m.range, with: "\(val) \(cleanUnit)")
+                }
+            }
+        }
+
+        // 2d. "Zona uno..cinco" -> "Zona 1..5"
+        let zoneWords: [(String, String)] = [
+            ("zona uno", "Zona 1"), ("zona dos", "Zona 2"), ("zona tres", "Zona 3"),
+            ("zona cuatro", "Zona 4"), ("zona cinco", "Zona 5")
+        ]
+        for (word, rep) in zoneWords {
+            if let zRx = try? NSRegularExpression(pattern: "\\b\(word)\\b", options: [.caseInsensitive]) {
+                text = zRx.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rep)
+            }
+        }
+
+        return text
+    }
 
     nonisolated static func sanitizeDirectHumanText(_ raw: String) -> String {
         var cleaned = raw
@@ -513,13 +631,16 @@ actor GeminiCoachService {
             .replacingOccurrences(of: "__", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let regex = try? NSRegularExpression(pattern: "^(Opini[oó]n\\s*(de\\s*)?(IA)?\\s*(\\([^)]*\\))?\\s*:\\s*|Veredicto\\s*:\\s*|An[aá]lisis\\s*:\\s*)", options: [.caseInsensitive]) {
+        if let regex = try? NSRegularExpression(pattern: "^(Opini[oó]n\\s*(de\\s*)?(IA)?\\s*(\\([^)]*\\))?\\s*:\\s*|Veredicto\\s*:\\s*|An[aá]lisis\\s*:\\s*|Resumen\\s*:\\s*|¡?Claro(\\s+que\\s+s[ií])?!\\s*|¡?Por\\s+supuesto!\\s*|Aqu[ií]\\s+tienes\\s*:\\s*)", options: [.caseInsensitive]) {
             cleaned = regex.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "")
         }
         // Preserve numbered lists like "1) Haz esto" -> "1. Haz esto" before parenthetical cleanup
         if let listRegex = try? NSRegularExpression(pattern: "(^|\\n)(\\s*\\d+)\\)\\s+") {
             cleaned = listRegex.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "$1$2. ")
         }
+        // Convert spoken Spanish numbers with units into clean Arabic digits
+        cleaned = normalizeSpanishSpokenNumbersToDigits(cleaned)
+
         // Keep short clinical/biomarker codes like "Vitamina D (25-OH)" clean without ugly double commas
         if let codeParenRegex = try? NSRegularExpression(pattern: "\\s*\\(([A-Za-z0-9/\\-\\+%]{1,10})\\)") {
             cleaned = codeParenRegex.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: " $1")

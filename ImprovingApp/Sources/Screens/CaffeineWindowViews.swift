@@ -909,7 +909,7 @@ struct CaffeineWindowDetailSheet: View {
                     .foregroundColor(BevelColors.textPrimary)
                 Group {
                     Text("Límite adulto (~400 mg/día): orientación para consumidores de la FDA.")
-                    Text("Retrasar 30–90 min tras despertar: Oura Ring; Houston Methodist.")
+                    Text("Retrasar 30–90 min tras despertar: Houston Methodist; fisiología del ritmo de cortisol.")
                     Text("Corte antes de dormir: ≥6 h (PubMed); 8+ h en personas sensibles (Sleep Foundation).")
                     Text("Vida media ~5,5 h (intervalo 1,5–10 h): revisión JISSN.")
                     Text("Variabilidad genética (metabolizadores rápidos/lentos CYP1A2): JAMA; Coffee & Health.")

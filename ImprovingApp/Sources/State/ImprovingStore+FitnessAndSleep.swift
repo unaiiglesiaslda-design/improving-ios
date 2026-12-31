@@ -694,6 +694,37 @@ extension ImprovingStore {
         )
     }
 
+    /// Real live heart rate (or resting HR fallback) to synchronize CORE's systolic pulse cadence.
+    var liveCoreHeartRateBpm: Double? {
+        if let live = liveHrBpm, live >= 38, live <= 220 {
+            return Double(live)
+        }
+        if dataAvailability.hasRestingHrData && restingHrBpm >= 38 && restingHrBpm <= 140 {
+            return restingHrBpm
+        }
+        return nil
+    }
+
+    /// Compact 1-line real biometric summary displayed when long-pressing CORE.
+    var liveCoreStatusBriefText: String {
+        let av = dataAvailability
+        let st = liveCoreMascotState()
+        var parts: [String] = []
+        if st == .highStress, av.hasStressData {
+            parts.append("Estrés \(currentStressScore)/100")
+            parts.append("Calma 4–6 activa")
+        } else {
+            if av.hasRecoveryData { parts.append("Rec \(recoveryPercent)%") }
+            if av.hasHrvData { parts.append(String(format: "VFC %.0f ms", locale: AppFormatters.esLocale, hrvMs)) }
+            if av.hasEnergyData { parts.append("Batería \(energyPercent)%") }
+            else if av.hasSleepData { parts.append("Sueño \(sleepDurationText)") }
+        }
+        if parts.isEmpty {
+            return st.accessibilityDescription
+        }
+        return parts.prefix(3).joined(separator: " · ")
+    }
+
     func beginLightsOutSleep(at date: Date = Date()) {
         let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
         var cfg = notificationSettings

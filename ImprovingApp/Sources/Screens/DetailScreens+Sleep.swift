@@ -1440,7 +1440,7 @@ struct SleepSessionDetailScreen: View {
                                     comparisonLegendLabel: "Apple Watch",
                                     referenceLineValue: selectedVital == .vfc ? activePrimaryValue : nil,
                                     referenceLineLabel: (selectedVital == .vfc && activePrimaryValue != nil)
-                                        ? "VFC \(store.hrvCalculationMethod.displayName)"
+                                        ? "VFC \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod))"
                                         : nil,
                                     highlightSpans: vitalSwsSpans,
                                     highlightLegendLabel: vitalSwsSpans.isEmpty ? nil : "SWS (Profundo)",

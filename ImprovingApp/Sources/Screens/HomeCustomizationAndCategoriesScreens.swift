@@ -289,7 +289,7 @@ struct AllCategoriesDirectoryScreen: View {
                 ] + (store.isAIEnabled ? [
                     DirectoryRow(id: "j_coach", title: "Coach Improving IA", subtitle: "Chat con tus datos reales", valueText: "IA", icon: "sparkles", accent: BevelColors.indigoEnd) { onNavigate(.askBevel) }
                 ] : []) + [
-                    DirectoryRow(id: "j_physio", title: "Motor fisiológico y VFC", subtitle: "Método \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays) d", valueText: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onNavigate(.settingsPhysiology) },
+                    DirectoryRow(id: "j_physio", title: "Motor fisiológico y VFC", subtitle: "Protocolo \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod)) · Base \(store.hrvCalculationMethod.baselineWindowDays) d", valueText: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onNavigate(.settingsPhysiology) },
                     DirectoryRow(
                         id: "j_sensors",
                         title: "Sensores y Apple Salud",

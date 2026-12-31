@@ -28,16 +28,12 @@ enum SettingsSearchCatalog {
         ),
         SettingsSearchItem(
             id: "physio_hrv_method",
-            title: "Método de cálculo de VFC (HRV)",
-            subtitle: AppDistributionChannel.isAppStoreBuild
-                ? "Elegir motor Todo el sueño (RMSSD), Sueño profundo (SWS) o Apple Salud (SDNN)"
-                : "Elegir motor Bevel (RMSSD), WHOOP o Apple Salud (SDNN)",
+            title: "Protocolo de cálculo de VFC (HRV)",
+            subtitle: "Elegir protocolo Equilibrado (toda la noche), Rendimiento (sueño profundo) o Estándar (SDNN)",
             sectionLabel: "Motor Fisiológico",
             icon: "waveform.path.ecg",
             iconHex: 0x10B981,
-            keywords: AppDistributionChannel.isAppStoreBuild
-                ? ["vfc", "hrv", "rmssd", "sdnn", "metodo", "fcr", "linea base", "calibracion", "ewma", "tanaka"]
-                : ["vfc", "hrv", "rmssd", "sdnn", "bevel", "metodo", "fcr", "linea base", "calibracion", "ewma", "tanaka"],
+            keywords: ["vfc", "hrv", "rmssd", "sdnn", "protocolo", "metodo", "equilibrado", "rendimiento", "estandar", "sueno profundo", "toda la noche", "fcr", "linea base", "calibracion", "ewma", "tanaka"],
             route: .settingsPhysiology
         ),
         SettingsSearchItem(

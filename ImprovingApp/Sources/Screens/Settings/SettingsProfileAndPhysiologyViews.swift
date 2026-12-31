@@ -348,10 +348,10 @@ struct SettingsPhysiologyCalibrationScreen: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(BevelColors.greenPrimary)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("MÉTODO DE CÁLCULO DE VFC (HRV)")
+                                Text("PROTOCOLO DE CÁLCULO (VFC Y RECUPERACIÓN)")
                                     .font(ImprovingFont.microLabel(11))
                                     .foregroundColor(BevelColors.greenPrimary)
-                                Text("Define cómo se calcula tu VFC, FCR nocturna y Recuperación")
+                                Text("Elige cómo calculamos tu VFC, pulso en reposo y Recuperación")
                                     .font(ImprovingFont.caption(11.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -364,18 +364,21 @@ struct SettingsPhysiologyCalibrationScreen: View {
                                     AppHaptics.selection()
                                     store.setHRVCalculationMethod(method)
                                 } label: {
-                                    VStack(spacing: 2) {
+                                    VStack(spacing: 3) {
                                         Text(AppDistributionChannel.displayName(for: method))
-                                            .font(ImprovingFont.caption(11.5))
+                                            .font(ImprovingFont.caption(12))
                                             .fontWeight(.bold)
                                             .foregroundColor(active ? .white : BevelColors.textPrimary)
                                             .lineLimit(1)
-                                            .minimumScaleFactor(0.75)
-                                        Text(method == .appleHealth ? "SDNN" : "RMSSD")
+                                            .minimumScaleFactor(0.8)
+                                        Text(method.pickerSubtitle)
                                             .font(ImprovingFont.microLabel(9))
-                                            .foregroundColor(active ? .white.opacity(0.85) : BevelColors.textMuted)
+                                            .foregroundColor(active ? .white.opacity(0.88) : BevelColors.textMuted)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.78)
                                     }
                                     .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 4)
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -390,9 +393,7 @@ struct SettingsPhysiologyCalibrationScreen: View {
                             }
                         }
 
-                        Text(AppDistributionChannel.isAppStoreBuild
-                             ? AppDistributionChannel.subtitle(for: store.hrvCalculationMethod)
-                             : store.hrvCalculationMethod.technicalSubtitle)
+                        Text(AppDistributionChannel.subtitle(for: store.hrvCalculationMethod))
                             .font(ImprovingFont.caption(11.5))
                             .foregroundColor(BevelColors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -423,7 +424,7 @@ struct SettingsPhysiologyCalibrationScreen: View {
                                 .foregroundColor(maturity.isMature ? BevelColors.greenPrimary : BevelColors.amberStart)
                             Spacer()
                             if store.hrvCalculationMethod.usesEwmaBaselineDecay {
-                                Text("EWMA reciente")
+                                Text("Base reactiva (30 d)")
                                     .font(ImprovingFont.microLabel(9.5))
                                     .foregroundColor(BevelColors.textMuted)
                             }
@@ -475,10 +476,10 @@ struct SettingsPhysiologyCalibrationScreen: View {
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.skyBlue)
 
-                        diagRow("Método VFC", value: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), valueColor: BevelColors.greenPrimary)
+                        diagRow("Protocolo VFC", value: AppDistributionChannel.shortLabel(for: store.hrvCalculationMethod), valueColor: BevelColors.greenPrimary)
                         diagRow("Ancla FCR", value: store.hrvCalculationMethod.rhrMethodLabel)
                         diagRow("Ventana base", value: "\(store.hrvCalculationMethod.baselineWindowDays) días")
-                        diagRow("Fuente VFC hoy", value: store.currentDaySummary?.hrvMethodLabel ?? "Sin lectura hoy")
+                        diagRow("Fuente VFC hoy", value: HRVCalculationMethod.displayMethodLabel(store.currentDaySummary?.hrvMethodLabel) ?? "Sin lectura hoy")
 
                         if AppDistributionChannel.supportsProprietaryWearableProtocols,
                            let fusionLbl = store.currentDaySummary?.dualSensorFusionLabel, !fusionLbl.isEmpty {

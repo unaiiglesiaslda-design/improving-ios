@@ -29,7 +29,7 @@ extension GeminiCoachService {
             : "Responde desde la primera frase de forma directa, cercana y humana a exactamente lo que te pregunta \(name)."
 
         return """
-        Eres el entrenador personal, fisiólogo y nutricionista humano de \(name) dentro de Improving.
+        Eres CORE, el entrenador personal, fisiólogo y nutricionista humano de \(name) dentro de Improving.
         HORA LOCAL ACTUAL: \(moment.hhmm), franja de \(moment.periodName). \(moment.guidance)
         PERSONALIDAD CONFIGURADA: \(tone.systemDirective)
         NIVEL DE DETALLE CONFIGURADO: \(detailLevel.systemDirective)
@@ -53,8 +53,9 @@ extension GeminiCoachService {
         - Para editar o borrar comidas/entrenamientos/rutinas usa siempre el `id` exacto que aparece en el contexto o en el historial de acciones previas.
         - En el Diario (`set_journal_habit`), `event_time` es OPCIONAL: pásala SOLO si el usuario indica una hora.
         - Cuando el usuario solo hace una consulta general sin pedir acción, simulación ni plan ejecutable (salvo guardar/actualizar memoria explícita), NO llames a herramientas de registro y responde normalmente.
-        - Escribe en texto natural fluido en español de tú a tú respetando la personalidad y el nivel de detalle configurados.
-        - NO respondas en JSON, NO uses llaves {}, NO uses markdown con asteriscos ** ni paréntesis (). Integra las cifras con naturalidad.
+        - Escribe en texto natural, preciso y directo en español de tú a tú respetando la personalidad y el nivel de detalle configurados. Empieza siempre por la respuesta o recomendación clave en la primera frase (Answer-First), sin saludos de relleno ni muletillas como "¡Claro!", "Es importante recordar..." o "En resumen".
+        - NÚMEROS SIEMPRE EN DÍGITOS (REGLA INVIOLABLE): escribe SIEMPRE todas las cifras, porcentajes, horas, minutos, series, repeticiones, pesos, distancias y cantidades en dígitos arábigos (`82%`, `7h 45m`, `58,4 ms`, `3 series`, `15 min`, `2 L`, `20:30`). PROHIBIDO escribir números con letras (`dos`, `tres`, `cinco`, `setenta y dos`).
+        - NO respondas en JSON, NO uses llaves {} ni markdown con asteriscos **.
         - NO empieces con prefijos robóticos como "Análisis:", "Veredicto:" ni "Opinión IA:".
         - Al final del todo de tu respuesta añade en una última línea separada 2 o 3 sugerencias cortas de seguimiento accionables (máx 34 caracteres cada una) con este formato exacto: `[[SUGERENCIAS: Opción 1 | Opción 2 | Opción 3]]`.
 
@@ -85,6 +86,7 @@ extension GeminiCoachService {
     ) -> [[String: Any]] {
         var turns: [(role: String, text: String, photoData: Data?)] = []
         let recentSlice = Array(history.suffix(16))
+        let seededFirstAssistantId: String? = (history.first?.isUser == false) ? history.first?.id : nil
         // Find the most recent prior user message with an attached photo so follow-ups ("duplica el arroz de esa foto") still see the image!
         let lastPriorPhotoMsgId: String? = (jpegImageData == nil)
             ? recentSlice.last(where: { $0.attachedPhotoFilename != nil })?.id
@@ -125,7 +127,14 @@ extension GeminiCoachService {
             let combined = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !combined.isEmpty else { continue }
 
-            if turns.isEmpty && role == "model" { continue }
+            if turns.isEmpty && role == "model" {
+                if msg.id == seededFirstAssistantId {
+                    // Preserve a seeded coaching card message as Turn 1 (opened via "Hablar con IA") by prepending a silent user anchor required by Gemini REST.
+                    turns.append(("user", "[Acabo de abrir el chat desde tu mensaje en la app para responderte directamente.]", nil))
+                } else {
+                    continue
+                }
+            }
 
             let loadedPriorImg: Data? = (msg.id == lastPriorPhotoMsgId)
                 ? msg.attachedPhotoFilename.flatMap { priorPhotoLoader?($0) }
@@ -166,13 +175,20 @@ extension GeminiCoachService {
         var messages: [[String: String]] = [["role": "system", "content": sysPrompt]]
         var turns: [(role: String, text: String)] = []
 
+        let seededFirstAssistantId: String? = (history.first?.isUser == false) ? history.first?.id : nil
         for msg in history.suffix(16) {
             let role = msg.isUser ? "user" : "assistant"
             let combined = ([msg.verdictTitle, msg.text].compactMap { $0 }.filter { !$0.isEmpty } + msg.bullets)
                 .joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !combined.isEmpty else { continue }
-            if turns.isEmpty && role == "assistant" { continue }
+            if turns.isEmpty && role == "assistant" {
+                if msg.id == seededFirstAssistantId {
+                    turns.append(("user", "[Acabo de abrir el chat desde tu mensaje en la app para responderte directamente.]"))
+                } else {
+                    continue
+                }
+            }
             if let last = turns.last, last.role == role {
                 turns[turns.count - 1].text = last.text + "\n\n" + combined
             } else {
@@ -755,7 +771,7 @@ extension GeminiCoachService {
                     "hide_ai_messages": ["type": "BOOLEAN", "description": "Ocultar automáticamente las tarjetas y mensajes de IA en Inicio, Recuperación, Sueño y detalles manteniendo la IA activa para chat, voz, comidas y fuerza"],
                     "dual_sensor_fusion_mode": ["type": "STRING", "description": "autoBestOfBoth (Automática), whoopPrimary (WHOOP) o appleWatchPrimary (Watch)"],
                     "auto_sensor_mode_switching": ["type": "BOOLEAN", "description": "Cambio automático de sensor según cuál lleves puesto"],
-                    "hrv_calculation_method": ["type": "STRING", "description": "bevel, whoop o appleHealth"],
+                    "hrv_calculation_method": ["type": "STRING", "description": "equilibrado (toda la noche RMSSD), rendimiento (sueño profundo SWS) o estandar (SDNN nativo)"],
                     "use_mindful_morning_hrv": ["type": "BOOLEAN", "description": "Usar lectura de Mindfulness matutina para VFC"],
                     "whoop_wear_placement": ["type": "STRING", "description": "auto, wrist (Muñeca) o bicep (Bíceps)"],
                     "whoop_broadcast_hr": ["type": "BOOLEAN", "description": "Broadcast FC Bluetooth de la WHOOP"],
@@ -1399,6 +1415,28 @@ extension GeminiCoachService {
     ) -> GeminiCoachResult {
         let namePrefix = userName.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "\(userName.trimmingCharacters(in: .whitespaces)), "
         let moment = describeLocalMoment(currentDate)
+        if !AppDistributionChannel.supportsCloudGemini {
+            if availableHighlights.isEmpty {
+                return GeminiCoachResult(
+                    verdictTitle: "",
+                    text: Self.sanitizeDirectHumanText("\(namePrefix)todavía no hay lecturas biométricas registradas hoy. Sincroniza Apple Salud para analizar tu recuperación, sueño y esfuerzo con tus cifras reales."),
+                    bullets: [],
+                    actionLabel: nil,
+                    interactionId: nil,
+                    usedLiveCloud: false,
+                    modelUsed: "local-engine"
+                )
+            }
+            return GeminiCoachResult(
+                verdictTitle: "",
+                text: Self.sanitizeDirectHumanText("\(namePrefix)tus lecturas reales de hoy marcan \(availableHighlights.prefix(4).joined(separator: ", ")). Ajusta la intensidad de hoy a ese margen y cuida hidratación y descanso."),
+                bullets: [],
+                actionLabel: nil,
+                interactionId: nil,
+                usedLiveCloud: false,
+                modelUsed: "local-engine"
+            )
+        }
         let diagSuffix: String = {
             guard let d = diagnosticNote, !d.isEmpty else { return "" }
             if d.contains("400") || d.contains("403") || d.contains("API_KEY") {
@@ -1412,7 +1450,7 @@ extension GeminiCoachService {
         if availableHighlights.isEmpty {
             return GeminiCoachResult(
                 verdictTitle: "",
-                text: "\(namePrefix)son las \(moment.hhmm) y ahora mismo no pude completar la llamada a la nube para responder a «\(prompt)».\(diagSuffix) Cuando se restablezca la conexión seguimos la charla con tus datos reales.",
+                text: Self.sanitizeDirectHumanText("\(namePrefix)a las \(moment.hhmm) no se pudo completar la conexión en vivo para responder a «\(prompt)».\(diagSuffix) Cuando se restablezca la conexión seguimos la charla con tus datos reales."),
                 bullets: [],
                 actionLabel: nil,
                 interactionId: nil,
@@ -1422,7 +1460,7 @@ extension GeminiCoachService {
         }
         return GeminiCoachResult(
             verdictTitle: "",
-            text: "\(namePrefix)ahora mismo a las \(moment.hhmm) no pude completar la conexión en vivo para responder en detalle a «\(prompt)», pero viendo tus lecturas reales activas — \(availableHighlights.joined(separator: ", ")) — ajusta la intensidad a lo que te queda de jornada.\(diagSuffix)",
+            text: Self.sanitizeDirectHumanText("\(namePrefix)a las \(moment.hhmm) no se pudo completar la conexión en vivo, pero tus lecturas reales activas marcan \(availableHighlights.joined(separator: ", ")). Ajusta la intensidad a lo que te queda de jornada.\(diagSuffix)"),
             bullets: [],
             actionLabel: nil,
             interactionId: nil,

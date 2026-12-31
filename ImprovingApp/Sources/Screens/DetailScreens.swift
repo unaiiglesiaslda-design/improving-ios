@@ -95,7 +95,7 @@ enum PillarInfoKind: String, Identifiable {
         case .strain:
             return "Evalúa la carga cardiovascular y muscular acumulada en el día usando un modelo logarítmico tipo Banister TRIMP calibrado a tu FC máxima (fórmula de Tanaka), zonas cardíacas, calorías activas y sesiones registradas."
         case .recovery:
-            return "Mide cuán preparado está tu sistema nervioso para asimilar carga comparando tu VFC nocturna (RMSSD/SDNN) y FC en reposo frente a tu propia línea base móvil de 60 días, ajustado por frecuencia respiratoria, SpO₂ y temperatura."
+            return "Mide cuán preparado está tu sistema nervioso para asimilar carga comparando tu VFC nocturna (RMSSD/SDNN) y FC en reposo frente a tu propia línea base móvil de 30–60 días, ajustado por frecuencia respiratoria, SpO₂ y temperatura."
         case .sleep:
             return "Combina tu duración neta frente a tu meta fisiológica personalizada, la proporción de fases reparadoras (Sueño profundo y REM), la eficiencia en cama, la continuidad y el descenso nocturno de la frecuencia cardíaca."
         case .stress:
@@ -117,7 +117,7 @@ enum PillarInfoKind: String, Identifiable {
             ]
         case .recovery:
             return [
-                ("waveform.path.ecg", "Línea base personal (60 d)", "No te compara con promedios genéricos sino contra tus propias noches recientes."),
+                ("waveform.path.ecg", "Línea base personal (30–60 d)", "No te compara con promedios genéricos sino contra tus propias noches recientes."),
                 ("checkmark.seal.fill", "Escala semafórica", "Verde (67–100%) listo para exigirte · Ámbar (34–66%) entreno moderado · Rojo (<34%) prioriza descanso."),
                 ("applewatch", "Resiliencia en modo ahorro", "Si faltan sensores puntuales, recalcula con las señales reales disponibles sin inventar datos.")
             ]
@@ -670,14 +670,22 @@ struct DetailInlineAiCoachingCard: View {
                                 .scaleEffect(0.72)
                                 .tint(accentTint)
                         } else {
+                            if let c = card {
+                                Text(ImprovingStore.cleanClockTimestamp(c.generatedAtLabel))
+                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                                    .padding(.trailing, 2)
+                            }
+
                             Button {
                                 AppHaptics.selection()
                                 store.refreshCoachingIfNeeded(for: section, force: true)
                             } label: {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 12, weight: .medium))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Actualizar análisis")
@@ -689,9 +697,9 @@ struct DetailInlineAiCoachingCard: View {
                                 }
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.system(size: 11.5, weight: .medium))
                                     .foregroundColor(AiRedesignPalette.textSecondary)
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Ocultar análisis")
@@ -704,17 +712,6 @@ struct DetailInlineAiCoachingCard: View {
                             .foregroundColor(AiRedesignPalette.textSecondary)
                             .lineSpacing(2.5)
                             .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(spacing: 6) {
-                            Image(systemName: c.isLiveAI ? "bolt.fill" : "clock")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(c.isLiveAI ? accentTint : AiRedesignPalette.textMuted)
-                            Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel) (cada 4h)")
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(AiRedesignPalette.textMuted)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.top, 2)
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().scaleEffect(0.78).tint(accentTint)
@@ -1205,7 +1202,7 @@ struct RecuperacionScreen: View {
         let recColor = DetailSemanticColors.recoveryColor(pct: store.recoveryPercent, hasData: avail.hasRecoveryData)
 
         let protocolSummaryLine: String = {
-            var parts = ["Protocolo \(store.hrvCalculationMethod.displayName)", store.hrvCalculationMethod.rhrMethodLabel]
+            var parts = ["Protocolo \(AppDistributionChannel.displayName(for: store.hrvCalculationMethod))", store.hrvCalculationMethod.rhrMethodLabel]
             if let lock = store.morningLockDisplayStatus {
                 parts.append(lock.summary)
             }

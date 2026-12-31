@@ -28,35 +28,17 @@ enum AppDistributionChannel {
     nonisolated static let termsOfUseURLString: String = "https://unaiiglesiaslda-design.github.io/improving-ios/terms"
     nonisolated static let supportEmail: String = "unai.iglesiaslda@gmail.com"
 
-    /// App-Store-safe display name for HRV calculation methods (strips third-party trademarks in App Store builds).
+    /// Copyright-free, intuitive display name for HRV calculation protocols (unified across all builds).
     nonisolated static func displayName(for method: HRVCalculationMethod) -> String {
-        guard isAppStoreBuild else { return method.displayName }
-        switch method {
-        case .bevel: return "Todo el sueño (RMSSD)"
-        case .whoop: return "Sueño profundo (SWS)"
-        case .appleHealth: return "Apple Salud (SDNN)"
-        }
+        method.displayName
     }
 
     nonisolated static func shortLabel(for method: HRVCalculationMethod) -> String {
-        guard isAppStoreBuild else { return method.shortLabel }
-        switch method {
-        case .bevel: return "RMSSD · Sueño"
-        case .whoop: return "RMSSD · SWS"
-        case .appleHealth: return "SDNN · Salud"
-        }
+        method.shortLabel
     }
 
     nonisolated static func subtitle(for method: HRVCalculationMethod) -> String {
-        guard isAppStoreBuild else { return method.technicalSubtitle }
-        switch method {
-        case .bevel:
-            return "Calcula RMSSD latido a latido durante todas las fases de sueño y línea base móvil de 60 días."
-        case .whoop:
-            return "Pondera la variabilidad RMSSD del sueño profundo (SWS) y el último tercio nocturno con base EWMA de 30 días."
-        case .appleHealth:
-            return "Usa directamente las lecturas SDNN nativas registradas en Apple Salud durante la noche."
-        }
+        method.technicalSubtitle
     }
 
     /// Standard medical & wellness disclaimer required by App Store Review Guideline 1.4.1.
