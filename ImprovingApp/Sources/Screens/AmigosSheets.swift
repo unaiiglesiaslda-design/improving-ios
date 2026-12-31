@@ -1,6 +1,7 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Modals: Add Friend, Circle, Privacy/Profile, Create Challenge & Friend Detail
 
@@ -476,7 +477,20 @@ struct FriendPrivacyProfileSheet: View {
                                 Toggle(
                                     isOn: Binding(
                                         get: { store.biometricAppLockEnabled },
-                                        set: { store.setBiometricAppLockEnabled($0) }
+                                        set: { desired in
+                                            Task {
+                                                let ok = await AppBiometricLockManager.shared.verifyOwnerIdentity(
+                                                    reason: desired
+                                                        ? "Verifica tu identidad para activar el bloqueo biométrico de Improving."
+                                                        : "Verifica tu identidad para desactivar el bloqueo biométrico de Improving."
+                                                )
+                                                if ok {
+                                                    await MainActor.run {
+                                                        store.setBiometricAppLockEnabled(desired)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     )
                                 ) {
                                     HStack(spacing: 10) {
@@ -1921,7 +1935,13 @@ struct TwoFactorSetupSheet: View {
                                         .truncationMode(.middle)
                                     Spacer()
                                     Button {
-                                        UIPasteboard.general.string = enrollment.secret
+                                        UIPasteboard.general.setItems(
+                                            [[UTType.plainText.identifier: enrollment.secret]],
+                                            options: [
+                                                .localOnly: true,
+                                                .expirationDate: Date().addingTimeInterval(60)
+                                            ]
+                                        )
                                         AppHaptics.success()
                                         copiedSecret = true
                                     } label: {

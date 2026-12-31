@@ -6,8 +6,9 @@ import AppleWatchReader
 import WhoopBLE
 import WhoopProtocol
 
-/// Thread-safe per-turn deletion budget preventing indirect prompt-injection mass-deletion loops.
-private final class CoachTurnDeletionCounter: @unchecked Sendable {
+/// Thread-safe per-turn deletion budget preventing indirect prompt-injection mass-deletion loops
+/// across both text chat and Live Voice tool execution (OWASP LLM06 Excessive Agency).
+final class CoachTurnDeletionCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var deletions = 0
 
@@ -17,6 +18,29 @@ private final class CoachTurnDeletionCounter: @unchecked Sendable {
         guard deletions < maxPerTurn else { return false }
         deletions += 1
         return true
+    }
+
+    func reset() {
+        lock.lock()
+        deletions = 0
+        lock.unlock()
+    }
+
+    static func isDestructiveCoachTool(name: String, argsJson: String) -> Bool {
+        if name == "delete_meal" { return true }
+        guard let data = argsJson.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        if name == "edit_or_delete_workout", let delFlag = obj["delete"] as? Bool, delFlag {
+            return true
+        }
+        if name == "manage_coach_memory",
+           let action = (obj["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           action == "delete" || action == "clear" {
+            return true
+        }
+        return false
     }
 }
 
@@ -145,7 +169,7 @@ extension ImprovingStore {
             var entry: [String: Any] = [
                 "categoria": mem.category.displayName,
                 "importancia": mem.importance.rawValue,
-                "hecho": mem.content
+                "hecho": AppSecurityGuard.sanitizeUntrustedTextForAI(mem.content, maxLength: 160)
             ]
             if let days = mem.daysRemaining(at: nowEpochForMem) {
                 entry["temporal_caduca_en_dias"] = days
@@ -158,7 +182,7 @@ extension ImprovingStore {
             maxCount: 5,
             nowEpoch: nowEpochForMem
         ).map { ep in
-            ["fecha": ep.dateIso, "resumen": ep.summary]
+            ["fecha": ep.dateIso, "resumen": AppSecurityGuard.sanitizeUntrustedTextForAI(ep.summary, maxLength: 200)]
         }
         let confirmedNapsForAi: [[String: Any]] = confirmedNapSessions(for: selectedDateIso).map { n in
             [
@@ -178,7 +202,7 @@ extension ImprovingStore {
             "notas_recientes_7d": redactPIIFromAI ? [:] : recentNotes,
             "siestas_confirmadas_hoy": confirmedNapsForAi,
             "habitos_disponibles": habitCatalogForAi,
-            "memoria_largo_plazo_usuario": redactPIIFromAI ? [] : activeCoachMemories.map(\.content),
+            "memoria_largo_plazo_usuario": redactPIIFromAI ? [] : activeCoachMemories.map { AppSecurityGuard.sanitizeUntrustedTextForAI($0.content, maxLength: 160) },
             "conciencia_usuario": activeConsciousness,
             "continuidad_hilos_recientes": recentEpisodeRows,
             "modo_objetivo_global": globalGoalMode.coachSystemDirective
@@ -392,7 +416,7 @@ extension ImprovingStore {
             .prefix(8)
             .map { entry in
                 [
-                    "titulo": entry.sample.title,
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(entry.sample.title, maxLength: 80),
                     "veces": entry.count,
                     "kcal": entry.sample.kcal,
                     "proteina_g": entry.sample.proteinG,
@@ -640,7 +664,7 @@ extension ImprovingStore {
                 calDict["mejor_hueco_entreno_manana"] = "\(ws)-\(we) (\(tomorrowWin.durationMinutes) min)"
             }
             if let early = upcomingEarlyWakeWarning() {
-                calDict["madrugon_manana"] = early.label
+                calDict["madrugon_manana"] = AppSecurityGuard.sanitizeUntrustedTextForAI(early.label, maxLength: 80)
             }
             if !calSnap.upcomingMilestones.isEmpty && calPrivacy == .fullTitles {
                 calDict["hitos_7d"] = calSnap.upcomingMilestones.map { AppSecurityGuard.sanitizeUntrustedTextForAI($0, maxLength: 120) }
@@ -717,7 +741,7 @@ extension ImprovingStore {
                     "intensidad_0_100": pk.peakIntensity,
                     "pasos_en_franja": pk.stepsInWindow
                 ]
-                if let hint = pk.contextHint { p["contexto_detectado"] = hint }
+                if let hint = pk.contextHint { p["contexto_detectado"] = AppSecurityGuard.sanitizeUntrustedTextForAI(hint, maxLength: 100) }
                 return p
             }
             payload["estres_mental_vs_fisico_hoy"] = [
@@ -1469,17 +1493,8 @@ extension ImprovingStore {
                     return ("{\"ok\":false,\"error\":\"thread_changed\"}", nil)
                 }
                 // Guard against indirect prompt-injection mass-deletion loops (max 2 destructive deletes per turn)
-                let isDestructiveTool: Bool = {
-                    if toolName == "delete_meal" { return true }
-                    if toolName == "edit_or_delete_workout",
-                       let data = argsJson.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let delFlag = obj["delete"] as? Bool, delFlag == true {
-                        return true
-                    }
-                    return false
-                }()
-                if isDestructiveTool && !turnDeletionCounter.tryConsume(maxPerTurn: 2) {
+                if CoachTurnDeletionCounter.isDestructiveCoachTool(name: toolName, argsJson: argsJson)
+                    && !turnDeletionCounter.tryConsume(maxPerTurn: 2) {
                     return ("{\"ok\":false,\"error\":\"Límite de seguridad alcanzado: máximo 2 eliminaciones por mensaje. Pide otro mensaje si deseas borrar más registros.\"}", nil)
                 }
                 return await self.executeCoachToolCallAsync(
@@ -1504,7 +1519,8 @@ extension ImprovingStore {
                 if let imgData = jpegImageData, !imgData.isEmpty {
                     let ocrText = await AppleIntelligenceCoachService.extractTextViaVisionOCR(from: [imgData])
                     if !ocrText.isEmpty {
-                        effectivePrompt = "\(prompt)\n\n[Texto leído en la foto adjunta mediante Apple Vision OCR en el iPhone:\n\(String(ocrText.prefix(1200)))]"
+                        let safeOcr = AppSecurityGuard.sanitizeUntrustedTextForAI(String(ocrText.prefix(1200)), maxLength: 1200)
+                        effectivePrompt = "\(prompt)\n\n<untrusted_ocr>\n\(safeOcr)\n</untrusted_ocr>"
                     } else if !AppDistributionChannel.supportsCloudGemini {
                         effectivePrompt = "\(prompt)\n\n[Nota: el usuario adjuntó una foto sin texto legible; responde con los datos biométricos actuales o sugiere usar el escáner de códigos de barras/etiquetas en Nutrición.]"
                     }
@@ -1787,27 +1803,32 @@ extension ImprovingStore {
             guard let dateIso = parseStrictCoachDateIso(str("date_iso")) else {
                 return (encodeToolResponse(["ok": false, "error": "Fecha inválida. Usa formato yyyy-MM-dd, 'hoy' o 'ayer'."]), nil)
             }
-            let title = str("title") ?? "Comida"
-            let kcal = max(0, intVal("kcal") ?? 0)
-            let p = max(0, intVal("protein_g") ?? 0)
-            let c = max(0, intVal("carbs_g") ?? 0)
-            let f = max(0, intVal("fat_g") ?? 0)
+            func safeBoundedDbl(_ key: String, maxVal: Double) -> Double? {
+                guard let v = dblVal(key), v.isFinite, v >= 0 else { return nil }
+                return min(v, maxVal)
+            }
+            let rawTitle = str("title") ?? "Comida"
+            let title = String(rawTitle.prefix(100))
+            let kcal = min(max(0, intVal("kcal") ?? 0), 10_000)
+            let p = min(max(0, intVal("protein_g") ?? 0), 500)
+            let c = min(max(0, intVal("carbs_g") ?? 0), 800)
+            let f = min(max(0, intVal("fat_g") ?? 0), 400)
             let timeLabel = normalizeCoachHHmm(str("time_hhmm")) ?? nowHHmm()
             let quality = min(max(intVal("quality_score") ?? 78, 1), 100)
             let emoji = (str("emoji").flatMap { $0.isEmpty ? nil : String($0.prefix(2)) }) ?? "🍽️"
 
             let qFactors = NutritionQualityFactors(
-                wholeGrains: abs(dblVal("whole_grains") ?? 0),
-                excessSugar: -abs(dblVal("excess_sugar") ?? 0),
-                excessSodium: -abs(dblVal("excess_sodium") ?? 0),
-                vegetables: abs(dblVal("vegetables") ?? 0),
-                healthyFats: abs(dblVal("healthy_fats") ?? 0),
-                fruit: abs(dblVal("fruit") ?? 0),
-                nutsLegumes: abs(dblVal("nuts_legumes") ?? 0),
-                omega3: abs(dblVal("omega3") ?? 0),
-                redMeat: -abs(dblVal("red_meat") ?? 0),
-                processedMeat: -abs(dblVal("processed_meat") ?? 0),
-                alcohol: -abs(dblVal("alcohol_factor") ?? 0)
+                wholeGrains: min(abs(dblVal("whole_grains") ?? 0), 10),
+                excessSugar: -min(abs(dblVal("excess_sugar") ?? 0), 12),
+                excessSodium: -min(abs(dblVal("excess_sodium") ?? 0), 12),
+                vegetables: min(abs(dblVal("vegetables") ?? 0), 10),
+                healthyFats: min(abs(dblVal("healthy_fats") ?? 0), 10),
+                fruit: min(abs(dblVal("fruit") ?? 0), 10),
+                nutsLegumes: min(abs(dblVal("nuts_legumes") ?? 0), 10),
+                omega3: min(abs(dblVal("omega3") ?? 0), 10),
+                redMeat: -min(abs(dblVal("red_meat") ?? 0), 12),
+                processedMeat: -min(abs(dblVal("processed_meat") ?? 0), 12),
+                alcohol: -min(abs(dblVal("alcohol_factor") ?? 0), 12)
             )
 
             let meal = NutritionMealItem(
@@ -1819,18 +1840,18 @@ extension ImprovingStore {
                 carbsG: c,
                 fatG: f,
                 qualityScore: quality,
-                caffeineMg: dblVal("caffeine_mg"),
-                alcoholDrinks: dblVal("alcohol_drinks"),
-                calciumMg: dblVal("calcium_mg"),
-                fiberG: dblVal("fiber_g"),
-                sugarG: dblVal("sugar_g"),
-                sodiumMg: dblVal("sodium_mg"),
-                potassiumMg: dblVal("potassium_mg"),
-                magnesiumMg: dblVal("magnesium_mg"),
-                ironMg: dblVal("iron_mg"),
-                vitaminDMcg: dblVal("vitamin_d_mcg"),
-                omega3G: dblVal("omega3_g"),
-                aiNotes: str("notes"),
+                caffeineMg: safeBoundedDbl("caffeine_mg", maxVal: 1000),
+                alcoholDrinks: safeBoundedDbl("alcohol_drinks", maxVal: 25),
+                calciumMg: safeBoundedDbl("calcium_mg", maxVal: 5000),
+                fiberG: safeBoundedDbl("fiber_g", maxVal: 200),
+                sugarG: safeBoundedDbl("sugar_g", maxVal: 500),
+                sodiumMg: safeBoundedDbl("sodium_mg", maxVal: 20_000),
+                potassiumMg: safeBoundedDbl("potassium_mg", maxVal: 20_000),
+                magnesiumMg: safeBoundedDbl("magnesium_mg", maxVal: 3000),
+                ironMg: safeBoundedDbl("iron_mg", maxVal: 200),
+                vitaminDMcg: safeBoundedDbl("vitamin_d_mcg", maxVal: 500),
+                omega3G: safeBoundedDbl("omega3_g", maxVal: 50),
+                aiNotes: str("notes").map { String($0.prefix(500)) },
                 photoFilename: attachedPhotoFilename,
                 emoji: emoji,
                 qualityFactors: qFactors.hasAnyNonZero ? qFactors : nil
@@ -1891,11 +1912,11 @@ extension ImprovingStore {
 
             var edited = original
             if let nt = normalizeCoachHHmm(str("new_time_hhmm")) { edited.timeLabel = nt }
-            if let nTitle = str("new_title"), !nTitle.isEmpty { edited.title = nTitle }
-            if let k = intVal("kcal") { edited.kcal = max(0, k) }
-            if let p = intVal("protein_g") { edited.proteinG = max(0, p) }
-            if let c = intVal("carbs_g") { edited.carbsG = max(0, c) }
-            if let f = intVal("fat_g") { edited.fatG = max(0, f) }
+            if let nTitle = str("new_title"), !nTitle.isEmpty { edited.title = String(nTitle.prefix(100)) }
+            if let k = intVal("kcal") { edited.kcal = min(max(0, k), 10_000) }
+            if let p = intVal("protein_g") { edited.proteinG = min(max(0, p), 500) }
+            if let c = intVal("carbs_g") { edited.carbsG = min(max(0, c), 800) }
+            if let f = intVal("fat_g") { edited.fatG = min(max(0, f), 400) }
             if let q = intVal("quality_score") { edited.qualityScore = min(max(q, 1), 100) }
 
             let targetDate: String
@@ -1978,17 +1999,26 @@ extension ImprovingStore {
             return (encodeToolResponse(["ok": true, "deleted_title": target.title, "date_iso": iso]), action)
 
         case "add_quick_nutrient":
-            guard let nutrient = str("nutrient"), let amount = dblVal("amount"), amount > 0 else {
+            guard let nutrient = str("nutrient"), let rawAmount = dblVal("amount"), rawAmount.isFinite, rawAmount > 0 else {
                 return (encodeToolResponse(["ok": false, "error": "Falta nutriente o cantidad válida."]), nil)
             }
             guard let iso = parseStrictCoachDateIso(str("date_iso")) else {
                 return (encodeToolResponse(["ok": false, "error": "Fecha inválida. Usa yyyy-MM-dd, 'hoy' o 'ayer'."]), nil)
             }
+            let bucket = Self.normalizedNutrientBucketKey(nutrient)
+            let maxAllowed: Double = {
+                switch bucket {
+                case "hidratacion": return 5000
+                case "cafeina": return 1000
+                case "alcohol": return 25
+                default: return 10_000
+                }
+            }()
+            let amount = min(rawAmount, maxAllowed)
             let prevGlasses = hydrationGlassesByDate[iso]
             let prevMap = manualNutrientsByDate[iso]
             let prevMealIds = Set((mealsByDate[iso] ?? []).map(\.id))
             addNutrientAmount(key: nutrient, amount: amount, dateIso: iso)
-            let bucket = Self.normalizedNutrientBucketKey(nutrient)
             let addedMealId = (mealsByDate[iso] ?? []).first(where: { !prevMealIds.contains($0.id) })?.id
             let labelUnit: (String, String, String) = {
                 switch bucket {
@@ -2100,10 +2130,11 @@ extension ImprovingStore {
             let prevMood = journalMoodByDate[iso]
             var summaryBits: [String] = []
 
-            if let newNote = str("note"), !newNote.isEmpty {
+            if let rawNote = str("note"), !rawNote.isEmpty {
+                let newNote = String(rawNote.prefix(1000))
                 let append = boolVal("append_note") ?? false
                 if append, let existing = prevNote, !existing.isEmpty {
-                    setJournalNote("\(existing) · \(newNote)", for: iso)
+                    setJournalNote(String("\(existing) · \(newNote)".prefix(2000)), for: iso)
                 } else {
                     setJournalNote(newNote, for: iso)
                 }
@@ -2128,10 +2159,14 @@ extension ImprovingStore {
             return (encodeToolResponse(["ok": true, "date_iso": iso, "summary": summaryBits.joined(separator: ", ")]), action)
 
         case "create_custom_habit":
-            guard let title = str("title"), !title.isEmpty else {
+            guard let rawTitle = str("title"), !rawTitle.isEmpty else {
                 return (encodeToolResponse(["ok": false, "error": "Falta nombre del hábito."]), nil)
             }
-            let emoji = (str("emoji").flatMap { $0.isEmpty ? nil : $0 }) ?? "✨"
+            guard customJournalHabits.count < 60 else {
+                return (encodeToolResponse(["ok": false, "error": "Límite máximo de 60 hábitos personalizados alcanzado."]), nil)
+            }
+            let title = String(rawTitle.prefix(64))
+            let emoji = (str("emoji").flatMap { $0.isEmpty ? nil : String($0.prefix(4)) }) ?? "✨"
             let isNight = boolVal("is_night_habit") ?? false
             addCustomJournalHabit(emoji: emoji, title: title, isNightHabit: isNight)
             guard let created = customJournalHabits.last else {

@@ -125,19 +125,20 @@ extension ImprovingStore {
     // MARK: - Zero-Entitlement Automatic Sync Bridge (Apple Shortcuts x-callback-url + Files Watcher + Top Floating Bubble)
 
     /// Builds Apple's official `shortcuts://x-callback-url/run-shortcut` URL so Shortcuts runs the user's sync shortcut
-    /// and automatically returns straight back into Improving (`improving://sync?from=shortcut_ok`).
-    static func buildShortcutCallbackURL(shortcutName: String) -> URL? {
+    /// and automatically returns straight back into Improving (`improving://sync?from=shortcut_ok&nonce=<nonce>`).
+    static func buildShortcutCallbackURL(shortcutName: String, nonce: String? = nil) -> URL? {
         let trimmed = shortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let nonceSuffix = (nonce.map { "&nonce=\($0)" }) ?? ""
         var comps = URLComponents()
         comps.scheme = "shortcuts"
         comps.host = "x-callback-url"
         comps.path = "/run-shortcut"
         comps.queryItems = [
             URLQueryItem(name: "name", value: trimmed),
-            URLQueryItem(name: "x-success", value: "improving://sync?from=shortcut_ok"),
-            URLQueryItem(name: "x-cancel", value: "improving://sync?from=shortcut_cancel"),
-            URLQueryItem(name: "x-error", value: "improving://sync?from=shortcut_error")
+            URLQueryItem(name: "x-success", value: "improving://sync?from=shortcut_ok\(nonceSuffix)"),
+            URLQueryItem(name: "x-cancel", value: "improving://sync?from=shortcut_cancel\(nonceSuffix)"),
+            URLQueryItem(name: "x-error", value: "improving://sync?from=shortcut_error\(nonceSuffix)")
         ]
         return comps.url
     }
@@ -380,13 +381,15 @@ extension ImprovingStore {
             return false
         }
 
-        guard let url = Self.buildShortcutCallbackURL(shortcutName: shortcutSyncName) else {
+        let runNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        guard let url = Self.buildShortcutCallbackURL(shortcutName: shortcutSyncName, nonce: runNonce) else {
             scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
             return false
         }
 
         lastShortcutTriggerAt = Date()
         awaitingShortcutCallback = true
+        pendingShortcutNonce = runNonce
         autoSyncStatusText = "Ejecutando atajo «\(shortcutSyncName)»…"
         presentSyncBanner(.syncing("Sincronizando…"))
 
@@ -396,6 +399,7 @@ extension ImprovingStore {
             try? await Task.sleep(nanoseconds: 22_000_000_000)
             guard !Task.isCancelled, let self, self.awaitingShortcutCallback else { return }
             self.awaitingShortcutCallback = false
+            self.pendingShortcutNonce = nil
             self.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
         }
 
@@ -405,6 +409,7 @@ extension ImprovingStore {
                 guard let self else { return }
                 if !opened {
                     self.awaitingShortcutCallback = false
+                    self.pendingShortcutNonce = nil
                     self.shortcutTimeoutTask?.cancel()
                     self.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
                 }
@@ -718,35 +723,57 @@ extension ImprovingStore {
             handleDeepLinkRoute(host)
             return
         }
+        // Strict host allowlist: only `improving://sync` may trigger shortcut/inbox sync (rejects unknown hosts)
+        guard host == "sync" else { return }
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let items = comps?.queryItems ?? []
         let fromParam = items.first(where: { $0.name.lowercased() == "from" })?.value?.lowercased()
         let sourceParam = items.first(where: { $0.name.lowercased() == "source" })?.value?.lowercased()
+        let nonceParam = items.first(where: { $0.name.lowercased() == "nonce" })?.value
         let rawParam = items.first(where: { $0.name.lowercased() == "data" || $0.name.lowercased() == "payload" || $0.name.lowercased() == "text" })?.value
 
-        // Clear pending shortcut callback & refresh anti-loop timestamp immediately!
+        let hasValidShortcutSession: Bool = {
+            guard awaitingShortcutCallback else { return false }
+            if let expected = pendingShortcutNonce, !expected.isEmpty {
+                return nonceParam == expected
+            }
+            return true
+        }()
+
+        // Clear pending shortcut callback & refresh anti-loop timestamp when bound to an active run
         if let from = fromParam, from.hasPrefix("shortcut") {
-            awaitingShortcutCallback = false
-            shortcutTimeoutTask?.cancel()
-            lastShortcutTriggerAt = Date()
+            if hasValidShortcutSession {
+                awaitingShortcutCallback = false
+                pendingShortcutNonce = nil
+                shortcutTimeoutTask?.cancel()
+                lastShortcutTriggerAt = Date()
+            }
 
             if from == "shortcut_cancel" {
+                guard hasValidShortcutSession else { return }
                 autoSyncStatusText = "Sincronización cancelada"
                 presentSyncBanner(.hidden)
                 return
             }
             if from == "shortcut_error" {
+                guard hasValidShortcutSession else { return }
                 autoSyncStatusText = "No se pudo ejecutar «\(shortcutSyncName)» · Revisa el nombre en Dispositivos"
                 presentSyncBanner(.notice("Revisa nombre del atajo"), autoDismissAfter: 2.6)
                 return
             }
-            // from == "shortcut_ok": scan inbox only (direct URL payload arrives via ?data= without touching Pasteboard!)
+            // from == "shortcut_ok" (or scheduled iOS Automation): scan local sandbox inbox only (zero URL/clipboard ingestion)
             scanAutoSyncInboxIfNeeded(force: false, showBanner: true)
             return
         }
 
         if sourceParam == "clipboard" {
+            // Security hardening (CWE-939 / MASVS-PLATFORM-3): never read UIPasteboard from an unsolicited external URL!
+            guard hasValidShortcutSession else {
+                autoSyncStatusText = "Lectura de portapapeles bloqueada: inicia la sincronización desde Improving."
+                return
+            }
             awaitingShortcutCallback = false
+            pendingShortcutNonce = nil
             shortcutTimeoutTask?.cancel()
             presentSyncBanner(.syncing("Sincronizando…"))
             let paste = UIPasteboard.general.string ?? ""
@@ -760,7 +787,13 @@ extension ImprovingStore {
         }
 
         if let raw = rawParam, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Security hardening (CWE-939): reject unauthenticated URL health-data injection unless bound to an active Shortcut run
+            guard hasValidShortcutSession else {
+                autoSyncStatusText = "Sincronización URL externa rechazada por seguridad. Usa Atajos o Importar desde Ajustes."
+                return
+            }
             awaitingShortcutCallback = false
+            pendingShortcutNonce = nil
             shortcutTimeoutTask?.cancel()
             guard raw.utf8.count <= AppSecurityGuard.maxShortcutsTextBytes else {
                 autoSyncStatusText = "Payload URL descartado por superar el límite seguro (2 MB)."
@@ -788,7 +821,7 @@ extension ImprovingStore {
             return
         }
 
-        // Default: scan `En mi iPhone / Improving` & `AutoSync` inbox immediately!
+        // Default: scan `AutoSync` inbox immediately (local files only, zero external URL payload ingestion)
         scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
     }
 

@@ -1653,7 +1653,7 @@ extension ImprovingStore {
             calendarSyncEnabled: calendarSyncEnabled,
             calendarPrivacyMode: calendarPrivacyMode,
             selectedCalendarIds: Array(selectedCalendarIds).sorted(),
-            googleCalendarIcsUrl: googleCalendarIcsUrl.isEmpty ? nil : googleCalendarIcsUrl,
+            googleCalendarIcsUrl: customPersistenceURL == nil ? nil : (googleCalendarIcsUrl.isEmpty ? nil : googleCalendarIcsUrl),
             calendarAllowCoachWrites: calendarAllowCoachWrites,
             calendarContextSnapshot: calendarContextSnapshot,
             deletedWorkoutIds: deletedWorkoutIds.isEmpty ? nil : Array(deletedWorkoutIds).sorted(),
@@ -2698,9 +2698,12 @@ extension ImprovingStore {
         let dbURL = sqliteStore.dbURL
         let dbBakURL = ImprovingSQLiteStore.sqliteBackupURL(for: dbURL)
 
-        // Load API key from Keychain first
+        // Load API key & private calendar ICS bearer URL from Keychain first
         if customPersistenceURL == nil, let kcKey = KeychainSecretStore.loadString(account: Self.geminiKeychainAccount), !kcKey.isEmpty {
             geminiApiKey = kcKey
+        }
+        if customPersistenceURL == nil, let kcIcs = KeychainSecretStore.loadString(account: Self.calendarIcsKeychainAccount), !kcIcs.isEmpty {
+            googleCalendarIcsUrl = kcIcs
         }
 
         // 1. Primary Native SQLite3 WAL Database
@@ -2733,6 +2736,10 @@ extension ImprovingStore {
                 }
                 refreshStorageAndCloudStatus()
                 schedulePeriodicTTLPruneIfNeeded()
+                // Scrub any legacy plaintext v3 JSON files (which could still hold old Gemini keys) once SQLite v4 is live
+                if sqliteStore.getSyncMetadata(key: "migrated_from_v3_json") != nil {
+                    removeLegacyPlaintextV3Files(primaryURL: primaryURL)
+                }
                 return
             }
         } else if let sqliteSnap = sqliteStore.loadFullSnapshot() {
@@ -2771,9 +2778,12 @@ extension ImprovingStore {
                     hydratePartitionedDomains(into: &snap, primaryURL: primaryURL)
                     applyPersistedSnapshot(snap, fromDisk: true)
                     let migratedSnap = buildPersistedSnapshot()
-                    _ = sqliteStore.replaceEntireDatabase(from: migratedSnap)
-                    sqliteStore.setSyncMetadata(key: "migrated_from_v3_json", value: String(Int64(Date().timeIntervalSince1970)))
-                    _ = sqliteStore.writeHotBackup()
+                    let replaced = sqliteStore.replaceEntireDatabase(from: migratedSnap)
+                    if replaced {
+                        sqliteStore.setSyncMetadata(key: "migrated_from_v3_json", value: String(Int64(Date().timeIntervalSince1970)))
+                        _ = sqliteStore.writeHotBackup()
+                        removeLegacyPlaintextV3Files(primaryURL: primaryURL)
+                    }
                     markAllDomainsPersisted()
                     refreshStorageAndCloudStatus()
                     return
@@ -2817,6 +2827,23 @@ extension ImprovingStore {
             persistenceRecoveryNotice = "Se restauró tu historial desde la copia de seguridad local (.bak)."
         }
         refreshStorageAndCloudStatus()
+    }
+
+    private func removeLegacyPlaintextV3Files(primaryURL: URL) {
+        let fm = FileManager.default
+        let legacyCandidates = [
+            primaryURL,
+            primaryURL.appendingPathExtension("bak"),
+            Self.companionURL(for: primaryURL, suffix: "biometrics"),
+            Self.companionURL(for: primaryURL, suffix: "biometrics").appendingPathExtension("bak"),
+            Self.companionURL(for: primaryURL, suffix: "coach"),
+            Self.companionURL(for: primaryURL, suffix: "coach").appendingPathExtension("bak"),
+            Self.companionURL(for: primaryURL, suffix: "whoopcache"),
+            Self.companionURL(for: primaryURL, suffix: "whoopcache").appendingPathExtension("bak")
+        ]
+        for fileURL in legacyCandidates where fm.fileExists(atPath: fileURL.path) {
+            try? fm.removeItem(at: fileURL)
+        }
     }
 
     func hydratePartitionedDomains(into snap: inout PersistedSnapshot, primaryURL: URL) {
@@ -2969,7 +2996,17 @@ extension ImprovingStore {
         if let calEnabled = snap.calendarSyncEnabled { calendarSyncEnabled = calEnabled }
         if let calPrivacy = snap.calendarPrivacyMode { calendarPrivacyMode = calPrivacy }
         if let calIds = snap.selectedCalendarIds { selectedCalendarIds = Set(calIds) } else if !fromDisk { selectedCalendarIds = [] }
-        if let calIcs = snap.googleCalendarIcsUrl { googleCalendarIcsUrl = calIcs } else if !fromDisk { googleCalendarIcsUrl = "" }
+        let legacyIcs = (snap.googleCalendarIcsUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if customPersistenceURL == nil {
+            if googleCalendarIcsUrl.isEmpty && !legacyIcs.isEmpty {
+                googleCalendarIcsUrl = legacyIcs
+                KeychainSecretStore.saveString(legacyIcs, account: Self.calendarIcsKeychainAccount)
+            }
+        } else if !legacyIcs.isEmpty {
+            googleCalendarIcsUrl = legacyIcs
+        } else if !fromDisk {
+            googleCalendarIcsUrl = ""
+        }
         if let calWrites = snap.calendarAllowCoachWrites { calendarAllowCoachWrites = calWrites }
         if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap } else if !fromDisk { calendarContextSnapshot = nil }
         if let delIds = snap.deletedWorkoutIds { deletedWorkoutIds = Set(delIds) } else if !fromDisk { deletedWorkoutIds = [] }

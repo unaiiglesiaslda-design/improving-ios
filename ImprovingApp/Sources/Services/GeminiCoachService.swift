@@ -437,11 +437,22 @@ actor GeminiCoachService {
         return nil
     }
 
-    func testGeminiConnection(apiKey: String, selectedModel: String) async -> (ok: Bool, detail: String, resolvedModel: String?) {
+    func testGeminiConnection(
+        apiKey: String,
+        selectedModel: String,
+        allowCloudAI: Bool = true,
+        allowKeylessFallback: Bool = false
+    ) async -> (ok: Bool, detail: String, resolvedModel: String?) {
+        guard AppDistributionChannel.supportsCloudGemini, allowCloudAI else {
+            return (false, "La IA en la nube está desactivada en tus ajustes de Privacidad.", nil)
+        }
         let cleanKey = Self.sanitizeApiKey(apiKey)
         let trimmedModel = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty else {
-            // Test keyless cloud fallback when user has no API key
+            guard allowKeylessFallback else {
+                return (false, "Introduce tu API Key de Google AI Studio (o activa el respaldo sin clave en Privacidad).", nil)
+            }
+            // Test keyless cloud fallback ONLY when explicitly enabled by the user
             if let _ = await callKeylessCloudChat(prompt: "Di solo OK", sysPrompt: "Responde únicamente OK.", history: [], seed: nextSeed()) {
                 return (true, "✓ Motor cloud Improving IA activo (sin API Key)", nil)
             }

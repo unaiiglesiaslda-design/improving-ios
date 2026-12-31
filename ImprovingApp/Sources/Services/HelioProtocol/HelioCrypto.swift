@@ -512,8 +512,11 @@ final class HelioChannelCipher: @unchecked Sendable {
     }
 
     func decrypt(sessionId: UInt8, cipher: [UInt8], plainLength: Int) throws -> [UInt8] {
+        guard plainLength >= 0, plainLength <= 4 * 1024 * 1024 else {
+            throw CipherError.badEncryptedLength(expected: 0, got: cipher.count)
+        }
         let expected = Self.encryptedSize(plainLength: plainLength)
-        guard plainLength >= 0, cipher.count == expected else {
+        guard cipher.count == expected else {
             throw CipherError.badEncryptedLength(expected: expected, got: cipher.count)
         }
         let plain = try HelioCryptoPrimitives.aesEcbDecrypt(key: messageKey(sessionId: sessionId), data: cipher)
@@ -524,7 +527,8 @@ final class HelioChannelCipher: @unchecked Sendable {
         guard check == crc else { throw CipherError.crcMismatch }
         let delta = ((counter + Self.counterMod) - rxCounter) % Self.counterMod
         guard delta <= Self.replayWindow else { throw CipherError.replayCounterOutOfWindow }
-        rxCounter = counter
+        // Advance past `counter` so replaying the exact same encrypted frame is rejected (delta == 0xFFFF_FFFF)
+        rxCounter = (counter + 1) % Self.counterMod
         return payload
     }
 }

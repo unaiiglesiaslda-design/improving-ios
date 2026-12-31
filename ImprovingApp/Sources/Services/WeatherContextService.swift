@@ -168,16 +168,28 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
     /// Free Open-Meteo Geocoding lookup for any user-typed city name (no API key needed).
     func geocodeCity(_ query: String) async -> (name: String, lat: Double, lon: Double)? {
         let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty,
-              let encoded = cleaned.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://geocoding-api.open-meteo.com/v1/search?name=\(encoded)&count=1&language=es&format=json") else {
-            return nil
-        }
+        guard !cleaned.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "geocoding-api.open-meteo.com"
+        comps.path = "/v1/search"
+        comps.queryItems = [
+            URLQueryItem(name: "name", value: String(cleaned.prefix(80))),
+            URLQueryItem(name: "count", value: "1"),
+            URLQueryItem(name: "language", value: "es"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, resp) = try await session.data(from: url)
-            guard let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  data.count <= AppSecurityGuard.maxWeatherResponseBytes,
+            let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                request: req,
+                session: session,
+                maxBytes: AppSecurityGuard.maxWeatherResponseBytes
+            )
+            guard (200...299).contains(http.statusCode),
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let results = obj["results"] as? [[String: Any]],
                   let first = results.first,
@@ -192,26 +204,39 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Fetches real-time weather from Open-Meteo for exact coordinates (100% free, zero API key).
+    /// Fetches real-time weather from Open-Meteo using privacy-minimized coarse coordinates (~1.1 km).
     func fetchWeather(latitude: Double, longitude: Double, cityName: String) async -> WeatherPhysiologySnapshot? {
-        let urlStr = String(
-            format: "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,apparent_temperature,uv_index,weather_code,wind_speed_10m&timezone=auto",
-            latitude,
-            longitude
-        )
-        guard let url = URL(string: urlStr) else { return nil }
+        // Data minimization (OWASP MASVS-PRIVACY): round GPS coordinates to 0.01 deg (~1.1 km) before leaving device
+        let coarseLat = (latitude * 100.0).rounded() / 100.0
+        let coarseLon = (longitude * 100.0).rounded() / 100.0
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.open-meteo.com"
+        comps.path = "/v1/forecast"
+        comps.queryItems = [
+            URLQueryItem(name: "latitude", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), coarseLat)),
+            URLQueryItem(name: "longitude", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), coarseLon)),
+            URLQueryItem(name: "current", value: "temperature_2m,relative_humidity_2m,apparent_temperature,uv_index,weather_code,wind_speed_10m"),
+            URLQueryItem(name: "timezone", value: "auto")
+        ]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, resp) = try await session.data(from: url)
-            guard let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  data.count <= AppSecurityGuard.maxWeatherResponseBytes else {
+            let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                request: req,
+                session: session,
+                maxBytes: AppSecurityGuard.maxWeatherResponseBytes
+            )
+            guard (200...299).contains(http.statusCode) else {
                 return nil
             }
             return Self.parseOpenMeteoResponse(
                 data: data,
                 cityName: cityName,
-                latitude: latitude,
-                longitude: longitude
+                latitude: coarseLat,
+                longitude: coarseLon
             )
         } catch {
             return nil

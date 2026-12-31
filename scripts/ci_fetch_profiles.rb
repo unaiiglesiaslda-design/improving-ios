@@ -35,6 +35,9 @@ def asc_request(method, path, jwt, body = nil)
   uri = URI("https://api.appstoreconnect.apple.com#{path}")
   http = Net::HTTP.new(uri.host, uri.port)
   http.use_ssl = true
+  http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+  http.min_version = OpenSSL::SSL::TLS1_2_VERSION
+  http.open_timeout = 15
   http.read_timeout = 30
   req_class = {
     "GET" => Net::HTTP::Get,
@@ -222,11 +225,15 @@ profile_dirs = [
 profile_dirs.each { |d| FileUtils.mkdir_p(d) }
 
 def install_profile(profile, dirs)
-  uuid = profile.dig("attributes", "uuid") || die("Perfil sin UUID")
-  name = profile.dig("attributes", "name") || die("Perfil sin nombre")
+  uuid = profile.dig("attributes", "uuid").to_s.strip
+  die("Perfil con UUID inválido") unless uuid =~ /\A[0-9A-Fa-f-]{36}\z/
+  name = profile.dig("attributes", "name").to_s.strip
+  die("Perfil sin nombre") if name.empty? || name.include?("\n") || name.include?("\r")
   content = Base64.decode64(profile.dig("attributes", "profileContent") || die("Perfil sin contenido"))
   dirs.each do |d|
-    File.binwrite(File.join(d, "#{uuid}.mobileprovision"), content)
+    dest = File.join(d, "#{uuid}.mobileprovision")
+    File.binwrite(dest, content)
+    File.chmod(0o600, dest)
   end
   puts ">> Instalado perfil '#{name}' (UUID=#{uuid})"
   [uuid, name]
@@ -257,16 +264,22 @@ rescue => e
 end
 
 if github_env && !github_env.empty?
+  env_pairs = {
+    "MAIN_PROFILE_UUID" => main_uuid,
+    "MAIN_PROFILE_NAME" => main_name,
+    "WIDGETS_PROFILE_UUID" => widgets_uuid,
+    "WIDGETS_PROFILE_NAME" => widgets_name,
+    "WATCH_PROFILE_UUID" => watch_uuid,
+    "WATCH_PROFILE_NAME" => watch_name,
+    "WATCH_WIDGETS_PROFILE_UUID" => watch_widgets_uuid,
+    "WATCH_WIDGETS_PROFILE_NAME" => watch_widgets_name,
+    "ASC_LATEST_BUILD" => max_asc_build.to_s,
+  }
   File.open(github_env, "a") do |f|
-    f.puts "MAIN_PROFILE_UUID=#{main_uuid}"
-    f.puts "MAIN_PROFILE_NAME=#{main_name}"
-    f.puts "WIDGETS_PROFILE_UUID=#{widgets_uuid}"
-    f.puts "WIDGETS_PROFILE_NAME=#{widgets_name}"
-    f.puts "WATCH_PROFILE_UUID=#{watch_uuid}"
-    f.puts "WATCH_PROFILE_NAME=#{watch_name}"
-    f.puts "WATCH_WIDGETS_PROFILE_UUID=#{watch_widgets_uuid}"
-    f.puts "WATCH_WIDGETS_PROFILE_NAME=#{watch_widgets_name}"
-    f.puts "ASC_LATEST_BUILD=#{max_asc_build}"
+    env_pairs.each do |k, v|
+      die("Valor inválido para GITHUB_ENV (#{k})") if v.include?("\n") || v.include?("\r")
+      f.puts "#{k}=#{v}"
+    end
   end
 end
 puts ">> Provisioning Profiles listos (4 targets: iOS + Widgets + Watch + WatchWidgets)."

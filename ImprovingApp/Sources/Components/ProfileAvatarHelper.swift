@@ -108,7 +108,7 @@ enum ProfilePhotoStorage {
         let filename = "\(filePrefix)\(Int64(Date().timeIntervalSince1970 * 1000)).jpg"
         let dest = dir.appendingPathComponent(filename)
         do {
-            try jpeg.write(to: dest, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try jpeg.write(to: dest, options: [.atomic, .completeFileProtection])
             imageCache.removeAllObjects()
             imageCache.setObject(normalized, forKey: filename as NSString, cost: jpeg.count)
             return filename

@@ -194,10 +194,8 @@ enum CoachConsciousnessEngine {
         var events: [CoachMemoryChatEvent] = []
 
         for op in ops.prefix(3) {
-            let cleanContent = op.content
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "\n", with: " ")
-            let clipped = String(cleanContent.prefix(140))
+            let clipped = AppSecurityGuard.sanitizeUntrustedTextForAI(op.content, maxLength: 140)
+            guard !clipped.isEmpty else { continue }
 
             func findBestActiveMatch(query: String) -> Int? {
                 let qFold = normalizeText(query)

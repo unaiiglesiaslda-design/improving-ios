@@ -78,7 +78,7 @@ enum HelioZeppAuthParser {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "about" else {
             return false
         }
-        if scheme == "about" { return true }
+        if scheme == "about" { return url.absoluteString.lowercased() == "about:blank" }
         guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
         let allowedSuffixes = [
             "zepp.com",
@@ -128,6 +128,12 @@ enum HelioZeppAuthParser {
         return ordered
     }
 
+    /// Strict cookie domain match preventing substring spoofing (e.g. `evil-zepp.com.attacker.org`).
+    nonisolated static func isTrustedZeppCookieDomain(_ rawDomain: String) -> Bool {
+        let normalized = rawDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return normalized == "zepp.com" || normalized.hasSuffix(".zepp.com")
+            || normalized == "huami.com" || normalized.hasSuffix(".huami.com")
+    }
     /// Extracts `(userId, appToken, preferredRegionHost)` from active `watchface.zepp.com` cookies (zero credential persistence).
     nonisolated static func parseCookieCredentials(cookies: [String: String]) -> ZeppCookieCredentials? {
         let idDnsHint = cookies["id-dns"]?.removingPercentEncoding ?? cookies["id-dns"]
@@ -269,12 +275,11 @@ enum HelioZeppAuthFetcher {
         appToken: String,
         preferredRegionHost: String? = nil
     ) async -> [ZeppDiscoveredDevice] {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 7.0
-        cfg.timeoutIntervalForResource = 12.0
-        cfg.httpCookieStorage = nil
-        cfg.urlCache = nil
-        let session = URLSession(configuration: cfg)
+        let session = AppSecurityGuard.makeSecureEphemeralSession(
+            timeout: 7.0,
+            resourceTimeout: 12.0,
+            validateRedirects: true
+        )
         defer { session.invalidateAndCancel() }
 
         let hosts = HelioZeppAuthParser.prioritizedHosts(preferredRegionHost: preferredRegionHost)
@@ -332,8 +337,11 @@ enum HelioZeppAuthFetcher {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
 
             do {
-                let (data, response) = try await session.data(for: req)
-                guard let http = response as? HTTPURLResponse else { continue }
+                let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                    request: req,
+                    session: session,
+                    maxBytes: 512 * 1024
+                )
                 if http.statusCode == 200 {
                     let found = HelioZeppAuthParser.parseDevicesResponse(data: data)
                     if !found.isEmpty { return found }
@@ -432,6 +440,7 @@ struct HelioZeppLoginSheet: View {
                                     let hex = dev.authKeyHex
                                     let label = dev.displayName
                                     activeFetchTask?.cancel()
+                                    discoveredDevices = []
                                     sessionHolder.wipeAllData()
                                     onAuthKeyExtracted(hex, label)
                                     dismiss()
@@ -545,6 +554,7 @@ struct HelioZeppLoginSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar") {
                         activeFetchTask?.cancel()
+                        discoveredDevices = []
                         sessionHolder.wipeAllData()
                         dismiss()
                     }
@@ -552,6 +562,7 @@ struct HelioZeppLoginSheet: View {
             }
             .onDisappear {
                 activeFetchTask?.cancel()
+                discoveredDevices = []
                 sessionHolder.wipeAllData()
             }
         }
@@ -710,7 +721,7 @@ private struct ZeppLoginWebView: UIViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     var map: [String: String] = [:]
-                    for c in cookies where c.domain.lowercased().contains("zepp.com") || c.domain.lowercased().contains("huami.com") {
+                    for c in cookies where HelioZeppAuthParser.isTrustedZeppCookieDomain(c.domain) {
                         let val = c.value.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !val.isEmpty else { continue }
                         map[c.name] = val

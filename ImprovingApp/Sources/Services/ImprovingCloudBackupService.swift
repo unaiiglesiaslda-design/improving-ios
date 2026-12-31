@@ -38,6 +38,7 @@ enum ImprovingCloudBackupError: LocalizedError {
     case cloudUnavailable
     case remoteVaultNotFound
     case missingVaultKey
+    case keychainUnavailable(OSStatus)
 
     var errorDescription: String? {
         switch self {
@@ -51,6 +52,8 @@ enum ImprovingCloudBackupError: LocalizedError {
             return "Todavía no existe ninguna copia cifrada en tu carpeta de iCloud."
         case .missingVaultKey:
             return "No se encontró todavía tu clave de cifrado en el Llavero de iCloud. Comprueba que Llavero de iCloud esté activo y espera unos segundos, o restaura desde una copia .improvingbak."
+        case .keychainUnavailable(let status):
+            return "El Llavero de iOS no está disponible temporalmente (código \(status)). Desbloquea el iPhone y reintenta para proteger tu copia cifrada."
         }
     }
 }
@@ -79,20 +82,31 @@ enum ImprovingCloudBackupService {
         return SymmetricKey(data: raw)
     }
 
-    static func loadOrCreateVaultKey() -> SymmetricKey {
-        if let existing = loadExistingVaultKey() {
-            return existing
+    static func loadOrCreateVaultKey() throws -> SymmetricKey {
+        switch KeychainSecretStore.lookupSynchronizableData(account: vaultKeyAccount) {
+        case .found(let raw):
+            guard raw.count == 32 else {
+                throw ImprovingCloudBackupError.missingVaultKey
+            }
+            return SymmetricKey(data: raw)
+        case .error(let status):
+            // NEVER generate a throwaway key on transient Keychain lock/error (would overwrite the real iCloud vault!)
+            throw ImprovingCloudBackupError.keychainUnavailable(status)
+        case .notFound:
+            let fresh = SymmetricKey(size: .bits256)
+            let raw = fresh.withUnsafeBytes { Data($0) }
+            guard KeychainSecretStore.saveSynchronizableData(raw, account: vaultKeyAccount) else {
+                throw ImprovingCloudBackupError.keychainUnavailable(errSecIO)
+            }
+            return fresh
         }
-        let fresh = SymmetricKey(size: .bits256)
-        let raw = fresh.withUnsafeBytes { Data($0) }
-        _ = KeychainSecretStore.saveSynchronizableData(raw, account: vaultKeyAccount)
-        return fresh
     }
 
     static func encryptSnapshot(_ snapshot: ImprovingStore.PersistedSnapshot, using key: SymmetricKey) throws -> Data {
         var sanitized = snapshot
-        // Never leak user's Gemini API key into cloud vault files (stored separately in Keychain)
+        // Never leak user's Gemini API key or private calendar bearer URL into cloud vault files (stored in Keychain)
         sanitized.geminiApiKey = ""
+        sanitized.googleCalendarIcsUrl = nil
         let jsonData = try JSONEncoder().encode(sanitized)
         let compressed = try (jsonData as NSData).compressed(using: .lzfse) as Data
         // Bind v5 magic header as AES-GCM Additional Authenticated Data (AEAD) so header tampering fails verification!
@@ -211,7 +225,7 @@ enum ImprovingCloudBackupService {
         defer { resolved.stopScope() }
 
         do {
-            let key = loadOrCreateVaultKey()
+            let key = try loadOrCreateVaultKey()
             let encrypted = try encryptSnapshot(snapshot, using: key)
             let coordinator = NSFileCoordinator(filePresenter: nil)
             var coordError: NSError?

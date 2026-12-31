@@ -417,6 +417,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 #if os(iOS)
                 try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: targetURL.path)
                 #endif
+                AppSecurityGuard.excludeFromBackup(targetURL)
                 return true
             } catch {
                 try? fm.removeItem(at: tmpURL)
@@ -450,9 +451,21 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         rowFingerprints.removeAll()
 
         if fm.fileExists(atPath: dbURL.path) {
-            let quarantine = dbURL.deletingLastPathComponent()
-                .appendingPathComponent("improving_sqlite_corrupt_\(Int(Date().timeIntervalSince1970)).sqlite")
+            let dir = dbURL.deletingLastPathComponent()
+            let quarantine = dir.appendingPathComponent("improving_sqlite_corrupt_\(Int(Date().timeIntervalSince1970)).sqlite")
             try? fm.copyItem(at: dbURL, to: quarantine)
+            #if os(iOS)
+            try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: quarantine.path)
+            #endif
+            AppSecurityGuard.excludeFromBackup(quarantine)
+            // Prune stale quarantine copies older than 7 days
+            if let existing = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+                let cutoff = Date().addingTimeInterval(-7 * 86_400)
+                for f in existing where f.lastPathComponent.hasPrefix("improving_sqlite_corrupt_") {
+                    let mdate = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    if mdate < cutoff { try? fm.removeItem(at: f) }
+                }
+            }
             for suffix in ["", "-wal", "-shm"] {
                 try? fm.removeItem(atPath: dbURL.path + suffix)
             }
@@ -563,9 +576,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         applyFileProtectionLocked()
     }
 
-    private func applyFileProtectionLocked() {
+    private func applyFileProtectionLocked(force: Bool = false) {
         #if os(iOS)
-        guard !fileProtectionApplied else { return }
+        guard force || !fileProtectionApplied else { return }
         let fm = FileManager.default
         let attrs: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         var allPresentAndProtected = true
@@ -574,6 +587,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             if fm.fileExists(atPath: path) {
                 if (try? fm.setAttributes(attrs, ofItemAtPath: path)) == nil {
                     allPresentAndProtected = false
+                }
+                if !suffix.isEmpty {
+                    AppSecurityGuard.excludeFromBackup(URL(fileURLWithPath: path))
                 }
             } else {
                 // `-wal` / `-shm` are created lazily on first write; keep retrying until they exist too.
@@ -1323,7 +1339,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         let vacuumOk = execLocked("VACUUM;")
         _ = execLocked("PRAGMA optimize;")
         _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-        applyFileProtectionLocked()
+        applyFileProtectionLocked(force: true)
         lock.unlock()
         if vacuumOk {
             _ = writeHotBackup()

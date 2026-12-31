@@ -30,11 +30,11 @@ extension ImprovingStore {
         var row: [String: Any] = [
             "id": w.id,
             "fecha": dateIso,
-            "titulo": w.title,
+            "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(w.title, maxLength: 80),
             "horario": w.timeRange,
             "duracion_min": w.durationMin,
             "kcal": w.kcal,
-            "categoria": w.categoryLabel,
+            "categoria": AppSecurityGuard.sanitizeUntrustedTextForAI(w.categoryLabel, maxLength: 40),
             "strain_21": w.strainScore,
             "strain_pct": w.strainPct
         ]
@@ -52,13 +52,15 @@ extension ImprovingStore {
         if let dec = w.aerobicDecouplingPct { row["desacoplamiento_aerobico_pct"] = dec }
         if let samples = w.hrSamples, !samples.isEmpty { row["muestras_fc"] = samples.count }
         if let rpe = w.rpe { row["rpe"] = rpe }
-        if let note = w.reflectionNote, !note.isEmpty { row["nota"] = note }
+        if !redactPIIFromAI, let note = w.reflectionNote, !note.isEmpty {
+            row["nota"] = AppSecurityGuard.sanitizeUntrustedTextForAI(note, maxLength: 220)
+        }
         if let dist = w.distanceKm, dist > 0 { row["distancia_km"] = dist }
         if let elev = w.elevationM, elev > 0 { row["elevacion_m"] = elev }
         if let muscles = w.targetMuscles, !muscles.isEmpty { row["musculos_objetivo"] = muscles }
         if let sets = w.totalSets, sets > 0 { row["total_series"] = sets }
         if let vol = w.totalVolumeKg, vol > 0 { row["volumen_kg"] = vol }
-        if let src = w.sourceName, !src.isEmpty { row["fuente"] = src }
+        if let src = w.sourceName, !src.isEmpty { row["fuente"] = AppSecurityGuard.sanitizeUntrustedTextForAI(src, maxLength: 48) }
 
         if includeExercises, let exs = w.loggedExercises, !exs.isEmpty {
             row["ejercicios"] = exs.prefix(12).map { ex -> [String: Any] in
@@ -78,7 +80,7 @@ extension ImprovingStore {
                 }
                 return [
                     "id": ex.id,
-                    "nombre": ex.name,
+                    "nombre": AppSecurityGuard.sanitizeUntrustedTextForAI(ex.name, maxLength: 80),
                     "modo": ex.trackingMode.rawValue,
                     "musculos": muscleRows,
                     "series": setRows
@@ -499,8 +501,10 @@ extension ImprovingStore {
         var result: [WorkoutExerciseSetEntry] = []
 
         if let sArr = item["sets"] as? [[String: Any]], !sArr.isEmpty {
-            for sObj in sArr {
-                let w = max(0, ((parseCoachNumber(sObj["weight_kg"] ?? sObj["peso_kg"]) ?? 0) * 2.0).rounded() / 2.0)
+            for sObj in sArr.prefix(20) {
+                let rawW = parseCoachNumber(sObj["weight_kg"] ?? sObj["peso_kg"]) ?? 0
+                let safeW = rawW.isFinite ? min(max(rawW, 0), 1000.0) : 0
+                let w = ((safeW * 2.0).rounded()) / 2.0
                 let durSec = parseCoachInt(sObj["duration_sec"] ?? sObj["duracion_seg"])
                 let reps = parseCoachInt(sObj["reps"])
                 let kind = parseSetKind((sObj["set_kind"] as? String) ?? (sObj["tipo"] as? String))
@@ -520,7 +524,9 @@ extension ImprovingStore {
         let count = parseCoachInt(item["sets_count"] ?? (item["sets"] is [[String: Any]] ? nil : item["sets"])) ?? 0
         if count > 0 {
             let clampedCount = min(max(count, 1), 20)
-            let w = max(0, ((parseCoachNumber(item["weight_kg"] ?? item["peso_kg"]) ?? 0) * 2.0).rounded() / 2.0)
+            let rawW = parseCoachNumber(item["weight_kg"] ?? item["peso_kg"]) ?? 0
+            let safeW = rawW.isFinite ? min(max(rawW, 0), 1000.0) : 0
+            let w = ((safeW * 2.0).rounded()) / 2.0
             let durSec = parseCoachInt(item["duration_sec"] ?? item["duracion_seg"])
             let reps = parseCoachInt(item["reps"])
             let kind = parseSetKind((item["set_kind"] as? String) ?? (item["tipo"] as? String))
@@ -592,14 +598,15 @@ extension ImprovingStore {
         func str(_ k: String) -> String? {
             (args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let title = str("title"), !title.isEmpty else {
+        guard let rawTitle = str("title"), !rawTitle.isEmpty else {
             return (encodeToolResponse(["ok": false, "error": "Falta el nombre del entrenamiento."]), nil)
         }
+        let title = String(rawTitle.prefix(100))
         guard let iso = parseStrictCoachDateIso(str("date_iso")) else {
             return (encodeToolResponse(["ok": false, "error": "Fecha inválida. Usa yyyy-MM-dd, 'hoy' o 'ayer'."]), nil)
         }
 
-        let rawExercises = (args["exercises"] as? [[String: Any]]) ?? []
+        let rawExercises = Array(((args["exercises"] as? [[String: Any]]) ?? []).prefix(25))
         let parsedExercises = rawExercises.compactMap { parseWorkoutExerciseEntry(from: $0) }
 
         let nowFmt = AppFormatters.hhmm
@@ -646,28 +653,28 @@ extension ImprovingStore {
             hrAttach = await resolveRealHeartRateForWindow(dateIso: iso, startEpochSec: sEp, durationMin: derivedDur)
         }
 
-        let manualAvgHr = parseCoachInt(args["avg_hr_bpm"])
-        let finalAvgHr = max(0, manualAvgHr ?? hrAttach?.avgHrBpm ?? 0)
+        let manualAvgHr = parseCoachInt(args["avg_hr_bpm"]).flatMap { (30...240).contains($0) ? $0 : nil }
+        let finalAvgHr = max(0, min(manualAvgHr ?? hrAttach?.avgHrBpm ?? 0, 240))
         let finalMinHr = hrAttach?.minHrBpm
         let finalMaxHr = hrAttach?.maxHrBpm
         let estKcal: Int = {
-            if let explicitK = parseCoachInt(args["kcal"]), explicitK >= 0 { return explicitK }
-            if let realK = hrAttach?.activeKcal, realK > 0 { return realK }
+            if let explicitK = parseCoachInt(args["kcal"]), explicitK >= 0 { return min(explicitK, 10_000) }
+            if let realK = hrAttach?.activeKcal, realK > 0 { return min(realK, 10_000) }
             return max(Int((Double(derivedDur) * (cat == "Fuerza" ? 5.8 : 7.8)).rounded()), 35)
         }()
 
         let explicitTargetMuscles: [String]? = {
             guard let rawM = args["target_muscles"] as? [String], !rawM.isEmpty else { return nil }
-            let resolved = rawM.compactMap { GeminiCoachService.resolveMuscleKind($0)?.rawValue }
+            let resolved = rawM.prefix(12).compactMap { GeminiCoachService.resolveMuscleKind($0)?.rawValue }
             var dedup: [String] = []
             for m in resolved where !dedup.contains(m) { dedup.append(m) }
             return dedup.isEmpty ? nil : dedup
         }()
 
         let rpeVal = parseCoachInt(args["rpe"]).map { min(max($0, 1), 10) }
-        let noteVal = str("notes").flatMap { $0.isEmpty ? nil : $0 }
-        let distKm = parseCoachNumber(args["distance_km"]).flatMap { $0 > 0 ? $0 : nil }
-        let elevM = parseCoachNumber(args["elevation_m"]).flatMap { $0 > 0 ? $0 : nil }
+        let noteVal = str("notes").flatMap { $0.isEmpty ? nil : String($0.prefix(500)) }
+        let distKm = parseCoachNumber(args["distance_km"]).flatMap { ($0.isFinite && $0 > 0) ? min($0, 500.0) : nil }
+        let elevM = parseCoachNumber(args["elevation_m"]).flatMap { ($0.isFinite && $0 > 0) ? min($0, 15_000.0) : nil }
         let sourceLabel = hrAttach.map { "Coach IA + \($0.sourceLabel)" } ?? "Coach IA"
 
         let wkId = "ai_wk_\(UUID().uuidString.prefix(8))"
@@ -885,13 +892,13 @@ extension ImprovingStore {
         }
 
         var timeWindowChanged = false
-        if let nt = str("new_title"), !nt.isEmpty { edited.title = nt }
-        if let ncat = str("new_category"), !ncat.isEmpty { edited.categoryLabel = ncat }
-        if let nk = parseCoachInt(args["new_kcal"]), nk >= 0 { edited.kcal = nk }
-        if let dist = parseCoachNumber(args["new_distance_km"]), dist >= 0 { edited.distanceKm = dist > 0 ? dist : nil }
-        if let elev = parseCoachNumber(args["new_elevation_m"]), elev >= 0 { edited.elevationM = elev > 0 ? elev : nil }
+        if let nt = str("new_title"), !nt.isEmpty { edited.title = String(nt.prefix(100)) }
+        if let ncat = str("new_category"), !ncat.isEmpty { edited.categoryLabel = String(ncat.prefix(40)) }
+        if let nk = parseCoachInt(args["new_kcal"]), nk >= 0 { edited.kcal = min(nk, 10_000) }
+        if let dist = parseCoachNumber(args["new_distance_km"]), dist.isFinite, dist >= 0 { edited.distanceKm = dist > 0 ? min(dist, 500.0) : nil }
+        if let elev = parseCoachNumber(args["new_elevation_m"]), elev.isFinite, elev >= 0 { edited.elevationM = elev > 0 ? min(elev, 15_000.0) : nil }
         if let rpe = parseCoachInt(args["rpe"]) { edited.rpe = min(max(rpe, 1), 10) }
-        if let notes = str("notes") { edited.reflectionNote = notes.isEmpty ? nil : notes }
+        if let notes = str("notes") { edited.reflectionNote = notes.isEmpty ? nil : String(notes.prefix(500)) }
 
         let explicitStart = normalizeCoachHHmm(str("new_start_time_hhmm"))
         let explicitEnd = normalizeCoachHHmm(str("new_end_time_hhmm"))
@@ -925,7 +932,7 @@ extension ImprovingStore {
         }
 
         // Attach or refresh REAL wearable HR if requested OR if time window changed (and no explicit manual HR override)
-        let manualHr = parseCoachInt(args["new_avg_hr_bpm"])
+        let manualHr = parseCoachInt(args["new_avg_hr_bpm"]).flatMap { (0...240).contains($0) ? $0 : nil }
         let requestedHrAttach = parseCoachBool(args["attach_recorded_hr"])
         var attachedHr: WorkoutWindowHeartRateAttachment? = nil
         if let mHr = manualHr, mHr >= 0 {
@@ -1626,6 +1633,7 @@ extension ImprovingStore {
         if coachStyleChanged {
             setCoachPersonality(tone: nextTone, detail: nextDetail)
         }
+        var securityBlockedNotes: [String] = []
         if let engRaw = str("coach_ai_engine"), !engRaw.isEmpty {
             let ef = foldCoachText(engRaw)
             let matched: CoachAIEngine? = {
@@ -1635,8 +1643,12 @@ extension ImprovingStore {
                 return nil
             }()
             if let eng = matched {
-                setCoachAIEngine(eng)
-                changes.append("Motor IA: \(eng.shortTitle)")
+                if AppSecurityGuard.isCoachAllowedToChangeAIEngine(current: coachAIEngine, requested: eng) {
+                    setCoachAIEngine(eng)
+                    changes.append("Motor IA: \(eng.shortTitle)")
+                } else {
+                    securityBlockedNotes.append("Por seguridad, cambiar de IA local a la nube solo puede hacerse manualmente desde Ajustes → Inteligencia Artificial.")
+                }
             }
         }
         if let memRaw = str("coach_auto_memory_mode"), !memRaw.isEmpty {
@@ -1648,15 +1660,18 @@ extension ImprovingStore {
                 return nil
             }()
             if let mode = matched {
-                setCoachAutoMemoryMode(mode)
-                changes.append("Memoria IA: \(mode.displayName)")
+                if AppSecurityGuard.isCoachAllowedToChangeAutoMemoryMode(current: coachAutoMemoryMode, requested: mode) {
+                    setCoachAutoMemoryMode(mode)
+                    changes.append("Memoria IA: \(mode.displayName)")
+                } else {
+                    securityBlockedNotes.append("Por seguridad, activar la captura automática de memoria solo puede hacerse manualmente desde Ajustes → Inteligencia Artificial.")
+                }
             }
         }
         if let voice = parseCoachBool(args["voice_readout_auto"]) {
             voiceReadoutAutoEnabled = voice
             changes.append(voice ? "Lectura en voz alta ON" : "Lectura en voz alta OFF")
         }
-        var securityBlockedNotes: [String] = []
         if let redact = parseCoachBool(args["redact_pii_from_ai"]) {
             if AppSecurityGuard.isCoachAllowedToChangeRedaction(currentRedactPII: redactPIIFromAI, requestedRedactPII: redact) {
                 updateAIPrivacySettings(cloudAIEnabled: cloudAIEnabled, allowKeylessFallback: allowKeylessAIFallback, redactPII: redact)
@@ -1916,12 +1931,16 @@ extension ImprovingStore {
             changes.append("Ciudad clima: \(city)")
         }
         if let calSync = parseCoachBool(args["calendar_sync_enabled"]) {
-            if calSync {
-                Task { @MainActor in await self.connectAppleAndGoogleCalendar() }
-                changes.append("Calendario sincronizado ON")
+            if AppSecurityGuard.isCoachAllowedToChangeCalendarSync(currentEnabled: calendarSyncEnabled, requestedEnabled: calSync) {
+                if calSync {
+                    Task { @MainActor in await self.connectAppleAndGoogleCalendar() }
+                    changes.append("Calendario sincronizado ON")
+                } else {
+                    disconnectCalendarSync()
+                    changes.append("Calendario desconectado")
+                }
             } else {
-                disconnectCalendarSync()
-                changes.append("Calendario desconectado")
+                securityBlockedNotes.append("Por seguridad, activar la sincronización de Calendario solo puede hacerse manualmente desde Ajustes.")
             }
         }
         if let calPrivRaw = str("calendar_privacy_mode"), !calPrivRaw.isEmpty {

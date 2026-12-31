@@ -205,9 +205,14 @@ enum AppleHealthExportImporter {
 
         let scanner = StreamingAppleHealthScanner()
         let chunkSize = 256 * 1024
+        var totalBytesRead: UInt64 = 0
         while true {
             let chunk: Data = autoreleasepool { handle.readData(ofLength: chunkSize) }
             if chunk.isEmpty { break }
+            totalBytesRead += UInt64(chunk.count)
+            if totalBytesRead > ZipArchiveReader.maxUncompressedBytes {
+                return .error("El archivo XML de Apple Health supera el límite seguro de tamaño.")
+            }
             autoreleasepool { scanner.feed(chunk) }
         }
         scanner.finish()
@@ -1828,8 +1833,13 @@ enum AppleHealthExportImporter {
                         j += 1
                     }
                     if gtIdx < 0 {
-                        // Incomplete tag spans into next chunk
-                        scanPos = ltIdx
+                        // Any tag longer than 4096 bytes is discarded anyway; drop oversized unclosed fragments
+                        // to prevent unbounded carry growth and O(N^2) rescanning on hostile XML inputs.
+                        if count - ltIdx > 4098 {
+                            scanPos = count
+                        } else {
+                            scanPos = ltIdx
+                        }
                         break
                     }
 

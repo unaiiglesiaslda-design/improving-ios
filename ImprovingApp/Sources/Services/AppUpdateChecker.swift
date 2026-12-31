@@ -83,11 +83,13 @@ enum AppUpdateChecker {
         defer { session.finishTasksAndInvalidate() }
 
         do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  !data.isEmpty,
-                  data.count <= maxResponseBytes else {
+            let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                request: req,
+                session: session,
+                maxBytes: maxResponseBytes
+            )
+            guard http.statusCode == 200,
+                  !data.isEmpty else {
                 return nil
             }
             let decoded = try JSONDecoder().decode(AppUpdateManifest.self, from: data)

@@ -38,7 +38,7 @@ enum SecurityValidationError: LocalizedError, Equatable {
 final class SecureRedirectValidatingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let maxRedirects: Int
     private let lock = NSLock()
-    private var redirectCounts: [Int: Int] = [:]
+    private var redirectCounts: [ObjectIdentifier: Int] = [:]
 
     init(maxRedirects: Int = 5) {
         self.maxRedirects = maxRedirects
@@ -51,9 +51,10 @@ final class SecureRedirectValidatingDelegate: NSObject, URLSessionTaskDelegate, 
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
+        let taskKey = ObjectIdentifier(task)
         lock.lock()
-        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
-        redirectCounts[task.taskIdentifier] = count
+        let count = (redirectCounts[taskKey] ?? 0) + 1
+        redirectCounts[taskKey] = count
         lock.unlock()
 
         guard count <= maxRedirects, let targetURL = request.url else {
@@ -70,14 +71,17 @@ final class SecureRedirectValidatingDelegate: NSObject, URLSessionTaskDelegate, 
         if originalHost != newHost {
             safeReq.setValue(nil, forHTTPHeaderField: "Authorization")
             safeReq.setValue(nil, forHTTPHeaderField: "x-goog-api-key")
+            safeReq.setValue(nil, forHTTPHeaderField: "apikey")
+            safeReq.setValue(nil, forHTTPHeaderField: "apptoken")
             safeReq.setValue(nil, forHTTPHeaderField: "Cookie")
         }
         completionHandler(safeReq)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let taskKey = ObjectIdentifier(task)
         lock.lock()
-        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: taskKey)
         lock.unlock()
     }
 }
@@ -342,7 +346,42 @@ enum AppSecurityGuard {
         return output
     }
 
-    // MARK: - 3. Safe File Size, Filename & Image Magic-Byte Validation (CWE-22 / CWE-434)
+    // MARK: - 3. Safe File Size, Backup Exclusion, Filename & Image Magic-Byte Validation (CWE-22 / CWE-434)
+
+    /// Marks sensitive caches, WAL/SHM journals, hot backups, and temporary sync files as excluded
+    /// from unencrypted iCloud/iTunes device backups (OWASP MASVS-STORAGE-2).
+    static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    /// Removes stale temporary export/unzip artifacts older than `maxAgeSeconds` from `tmp/`.
+    static func sweepStaleTemporaryExports(maxAgeSeconds: TimeInterval = 3600) {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory
+        guard let items = try? fm.contentsOfDirectory(
+            at: tmpDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+        let trackedPrefixes = [
+            "Improving_Backup_",
+            "Improving_MPA_",
+            "Improving_Informe_Clinico_",
+            "improving_unzip_"
+        ]
+        for url in items {
+            let name = url.lastPathComponent
+            guard trackedPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+            let mdate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mdate < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
 
     static func fileSizeBytes(at url: URL) -> Int64? {
         if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]), let sz = vals.fileSize {
@@ -423,7 +462,10 @@ enum AppSecurityGuard {
             (#"([?&](?:api_?)?key=)[^&\s\"']+"#, "$1[OCULTA]"),
             // Bearer tokens
             (#"(?i)(Bearer\s+)[A-Za-z0-9\-\._~\+\/]+=*"#, "$1[TOKEN_OCULTO]"),
-            // Generic sk-... keys
+            // JWTs (header.payload.sig)
+            (#"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#, "[JWT_OCULTO]"),
+            // Supabase secret keys & generic sk-... keys
+            (#"sb_secret_[A-Za-z0-9_\-]{12,}"#, "[SECRET_OCULTO]"),
             (#"sk-[A-Za-z0-9_\-]{16,}"#, "[API_KEY_OCULTA]")
         ]
         for (pattern, replacement) in patterns {
@@ -472,8 +514,16 @@ enum AppSecurityGuard {
         }
 
         var cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
-        // Neutralize fake UI directive tags & model role delimiters
-        let forbiddenTokens = ["[[SUGERENCIAS:", "<|system|>", "<|assistant|>", "<|user|>", "<|im_start|>", "<|im_end|>"]
+        // Neutralize fake UI directive tags, model role delimiters & XML data-boundary breakout tags
+        let forbiddenTokens = [
+            "[[SUGERENCIAS:",
+            "<|system|>", "<|assistant|>", "<|user|>", "<|im_start|>", "<|im_end|>",
+            "<user_data_json>", "</user_data_json>",
+            "<user_data>", "</user_data>",
+            "<user_memory>", "</user_memory>",
+            "<untrusted_ocr>", "</untrusted_ocr>",
+            "<untrusted_data>", "</untrusted_data>"
+        ]
         for tok in forbiddenTokens {
             cleaned = cleaned.replacingOccurrences(of: tok, with: " ", options: .caseInsensitive)
         }
@@ -533,5 +583,41 @@ enum AppSecurityGuard {
             }
         }
         return strictness(requested) >= strictness(current)
+    }
+
+    /// Prevents an AI tool call from escalating an on-device engine (Apple Intelligence) to a cloud engine.
+    static func isCoachAllowedToChangeAIEngine(current: CoachAIEngine, requested: CoachAIEngine) -> Bool {
+        // Locality strictness: appleIntelligence (2) > hybrid (1) > gemini (0)
+        func localityRank(_ engine: CoachAIEngine) -> Int {
+            switch engine {
+            case .appleIntelligence: return 2
+            case .hybrid: return 1
+            case .gemini: return 0
+            }
+        }
+        return localityRank(requested) >= localityRank(current)
+    }
+
+    /// Prevents an AI tool call from escalating automatic memory capture (off -> askBeforeSaving -> automatic).
+    static func isCoachAllowedToChangeAutoMemoryMode(current: CoachAutoMemoryMode, requested: CoachAutoMemoryMode) -> Bool {
+        func strictness(_ mode: CoachAutoMemoryMode) -> Int {
+            switch mode {
+            case .off: return 2
+            case .askBeforeSaving: return 1
+            case .automatic: return 0
+            }
+        }
+        return strictness(requested) >= strictness(current)
+    }
+
+    /// Prevents an AI tool call from silently re-enabling EventKit calendar ingestion.
+    static func isCoachAllowedToChangeCalendarSync(currentEnabled: Bool, requestedEnabled: Bool) -> Bool {
+        if !currentEnabled && requestedEnabled { return false }
+        return true
+    }
+
+    /// Validates a canonical UUID string before interpolating into any REST filter query.
+    static func isValidUUID(_ raw: String) -> Bool {
+        UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
     }
 }

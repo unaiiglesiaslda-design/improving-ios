@@ -434,7 +434,7 @@ enum SpanishNutritionDatabase {
         _ rawItems: [MealIngredientItem],
         savedFoods: [SavedFoodLibraryItem] = [],
         allowNetwork: Bool = true,
-        session: URLSession = .shared
+        session: URLSession = AppSecurityGuard.secureEphemeralSession
     ) async -> (items: [MealIngredientItem], groundedCount: Int) {
         var result = rawItems
         var groundedCount = 0
@@ -540,15 +540,22 @@ enum SpanishNutritionDatabase {
     }
 
     /// Queries USDA FoodData Central public Foundation/SR Legacy endpoint (tight 2.6s timeout, cached).
-    static func fetchUsdaFoodReference(query: String, session: URLSession = .shared) async -> SpanishFoodReference? {
+    static func fetchUsdaFoodReference(query: String, session: URLSession = AppSecurityGuard.secureEphemeralSession) async -> SpanishFoodReference? {
         let key = normalize(query)
         guard key.count >= 3 else { return nil }
         if let hit = cacheLock.withLock({ usdaCache[key] }) { return hit }
 
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=\(encoded)&pageSize=3&dataType=Foundation,SR%20Legacy") else {
-            return nil
-        }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.nal.usda.gov"
+        comps.path = "/fdc/v1/foods/search"
+        comps.queryItems = [
+            URLQueryItem(name: "api_key", value: "DEMO_KEY"),
+            URLQueryItem(name: "query", value: String(query.prefix(100))),
+            URLQueryItem(name: "pageSize", value: "3"),
+            URLQueryItem(name: "dataType", value: "Foundation,SR Legacy")
+        ]
+        guard let url = comps.url else { return nil }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
@@ -556,8 +563,12 @@ enum SpanishNutritionDatabase {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+            let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                request: req,
+                session: session,
+                maxBytes: 512 * 1024
+            )
+            guard (200...299).contains(http.statusCode),
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let foods = json["foods"] as? [[String: Any]],
                   let first = foods.first,

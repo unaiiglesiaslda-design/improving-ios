@@ -195,6 +195,9 @@ extension ImprovingStore {
             switch AppSecurityGuard.validateExternalHTTPSURL(cleaned, allowWebcalUpgrade: true) {
             case .success(let validatedUrl):
                 googleCalendarIcsUrl = validatedUrl.absoluteString
+                if customPersistenceURL == nil {
+                    KeychainSecretStore.saveString(googleCalendarIcsUrl, account: Self.calendarIcsKeychainAccount)
+                }
                 calendarSyncEnabled = true
             case .failure(let secErr):
                 calendarStatusMessage = secErr.localizedDescription
@@ -202,6 +205,9 @@ extension ImprovingStore {
             }
         } else {
             googleCalendarIcsUrl = ""
+            if customPersistenceURL == nil {
+                KeychainSecretStore.delete(account: Self.calendarIcsKeychainAccount)
+            }
         }
         persistState()
         await refreshCalendarContext(force: true)

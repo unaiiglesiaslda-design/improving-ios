@@ -80,11 +80,21 @@ enum ShortcutsHealthSyncImporter {
         return dir
     }
 
-    static var latestShortcutsEnvelopeURL: URL {
-        autoSyncInboxURL.appendingPathComponent("shortcuts_latest.json")
+    static var privateAutoSyncInboxURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("AutoSync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        AppSecurityGuard.excludeFromBackup(dir)
+        return dir
     }
 
-    /// Writes an envelope produced by `SyncAppleHealthShortcutIntent` atomically and optionally notifies the running app.
+    static var latestShortcutsEnvelopeURL: URL {
+        privateAutoSyncInboxURL.appendingPathComponent("shortcuts_latest.json")
+    }
+
+    /// Writes an envelope produced by `SyncAppleHealthShortcutIntent` atomically inside private
+    /// `Application Support/AutoSync/` (excluded from Files app sharing & device backups).
     @discardableResult
     static func saveEnvelopeToInbox(_ envelope: ShortcutsSyncEnvelope, postNotification: Bool = true) -> URL? {
         let url = latestShortcutsEnvelopeURL
@@ -93,6 +103,12 @@ enum ShortcutsHealthSyncImporter {
         guard let data = try? enc.encode(envelope) else { return nil }
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            AppSecurityGuard.excludeFromBackup(url)
+            // Clean up any legacy plaintext file left in file-shared Documents/AutoSync
+            let legacyURL = autoSyncInboxURL.appendingPathComponent("shortcuts_latest.json")
+            if legacyURL.standardizedFileURL != url.standardizedFileURL {
+                try? FileManager.default.removeItem(at: legacyURL)
+            }
             if postNotification {
                 NotificationCenter.default.post(name: .improvingShortcutsSyncDidArrive, object: url)
             }
@@ -149,6 +165,7 @@ enum ShortcutsHealthSyncImporter {
             }
         }
 
+        scanDir(privateAutoSyncInboxURL, depth: 1)
         scanDir(publicDocumentsURL, depth: 0)
         scanDir(autoSyncInboxURL, depth: 1)
 

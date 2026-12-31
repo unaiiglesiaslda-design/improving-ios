@@ -116,7 +116,7 @@ enum MealPhotoStorage {
         }()
         let url = folderURL.appendingPathComponent(name)
         do {
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             if let img = UIImage(data: data) {
                 imageCache.setObject(img, forKey: name as NSString, cost: data.count)
             } else {

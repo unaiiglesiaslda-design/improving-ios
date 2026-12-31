@@ -125,12 +125,12 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         let confirmAction = UNNotificationAction(
             identifier: napConfirmActionId,
             title: "Confirmar siesta",
-            options: [.foreground]
+            options: [.foreground, .authenticationRequired]
         )
         let dismissAction = UNNotificationAction(
             identifier: napDismissActionId,
             title: "No era siesta",
-            options: [.destructive]
+            options: [.destructive, .authenticationRequired]
         )
         let napCategory = UNNotificationCategory(
             identifier: napCategoryId,
@@ -379,9 +379,15 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         targetStore: ImprovingStore? = nil
     ) {
         let store = targetStore ?? ImprovingStore.activeSharedStore ?? ImprovingStore.shared
+        let isBiometricLocked = (targetStore == nil) && AppBiometricLockManager.shared.isLocked
 
         if actionId == napConfirmActionId || actionId == napDismissActionId,
            let napId, let dateIso {
+            // Never mutate persisted biometric/nap records while the biometric lock wall is active
+            guard !isBiometricLocked else {
+                pendingLaunchRoute = (route: "sueno", dateIso: dateIso)
+                return
+            }
             if actionId == napConfirmActionId {
                 store.confirmNapSession(id: napId, for: dateIso)
                 store.persistState(immediate: true)
@@ -409,7 +415,9 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
 
         pendingLaunchRoute = (route: resolvedRoute, dateIso: dateIso)
-        store.handleDeepLinkRoute(resolvedRoute, dateIso: dateIso)
+        if !isBiometricLocked {
+            store.handleDeepLinkRoute(resolvedRoute, dateIso: dateIso)
+        }
     }
 
     nonisolated func userNotificationCenter(

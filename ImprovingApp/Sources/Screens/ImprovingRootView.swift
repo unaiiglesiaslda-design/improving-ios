@@ -241,6 +241,7 @@ struct ImprovingRootView: View {
             await store.prewarmTabDataCachesStaggered()
         }
         .onAppear {
+            guard !AppBiometricLockManager.shared.isLocked else { return }
             if let req = store.pendingDeepLinkRoute {
                 handlePendingDeepLink(req)
             } else if let buffered = LocalNotificationManager.shared.consumePendingLaunchRoute() {
@@ -251,8 +252,13 @@ struct ImprovingRootView: View {
             }
         }
         .onChange(of: store.pendingDeepLinkRoute, initial: true) { _, req in
-            guard let req else { return }
+            guard !AppBiometricLockManager.shared.isLocked, let req else { return }
             handlePendingDeepLink(req)
+        }
+        .onChange(of: AppBiometricLockManager.shared.isLocked) { wasLocked, isNowLocked in
+            if wasLocked && !isNowLocked, let req = store.pendingDeepLinkRoute {
+                handlePendingDeepLink(req)
+            }
         }
         .onChange(of: store.coachAIEngine) { _, newEngine in
             if newEngine == .disabled {

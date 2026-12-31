@@ -2,10 +2,57 @@ import Foundation
 import LocalAuthentication
 import Observation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+#if os(iOS)
+/// Hosts `AppPrivacyAndLockOverlayView` in a dedicated top-level `UIWindow` (`windowLevel = .alert + 1`)
+/// so presented SwiftUI `.sheet`, `.fullScreenCover`, and `UIAlertController` modals NEVER render above
+/// the App Switcher privacy blur or Face ID lock wall (OWASP MASVS-AUTH-2 / MASVS-STORAGE-2).
+@MainActor
+final class PrivacyShieldWindowPresenter {
+    static let shared = PrivacyShieldWindowPresenter()
+    private var shieldWindow: UIWindow?
+    private var hostingController: UIHostingController<AppPrivacyAndLockOverlayView>?
+
+    func update(visible: Bool, lockManager: AppBiometricLockManager) {
+        if visible {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
+                    ?? scenes.first else {
+                return
+            }
+            if shieldWindow == nil || shieldWindow?.windowScene !== scene {
+                let win = UIWindow(windowScene: scene)
+                win.windowLevel = .alert + 1
+                win.backgroundColor = .clear
+                win.accessibilityViewIsModal = true
+                let host = UIHostingController(rootView: AppPrivacyAndLockOverlayView(lockManager: lockManager))
+                host.view.backgroundColor = .clear
+                win.rootViewController = host
+                self.shieldWindow = win
+                self.hostingController = host
+            } else {
+                hostingController?.rootView = AppPrivacyAndLockOverlayView(lockManager: lockManager)
+            }
+            shieldWindow?.isHidden = false
+            shieldWindow?.makeKeyAndVisible()
+        } else {
+            let scene = shieldWindow?.windowScene
+            shieldWindow?.isHidden = true
+            shieldWindow?.resignKey()
+            if let mainWindow = scene?.windows.first(where: { $0 !== shieldWindow && !$0.isHidden }) {
+                mainWindow.makeKey()
+            }
+        }
+    }
+}
+#endif
 
 /// Biometric / Device-Passcode App Lock & App Switcher Privacy Shield manager (OWASP MASVS-AUTH-2 / MASVS-STORAGE-2).
-/// - Persists lightweight boot flags in `UserDefaults` (alongside `ImprovingStore` SQLite) so the lock screen
-///   engages synchronously BEFORE any medical/biometric view renders on cold launch!
+/// - Persists lightweight boot flags in `UserDefaults` + Keychain sentinel so the lock screen
+///   engages synchronously BEFORE any medical/biometric view renders on cold launch and resists plist tampering.
 /// - Uses Apple's `LAContext` with `.deviceOwnerAuthentication` (Face ID / Touch ID with automatic iOS passcode fallback).
 @MainActor
 @Observable
@@ -13,12 +60,16 @@ final class AppBiometricLockManager {
     static let shared = AppBiometricLockManager()
 
     private static let biometricLockKey = "improving_security_biometric_lock_v1"
+    private static let biometricLockKeychainAccount = "biometric_lock_enabled_sentinel_v1"
     private static let privacyBlurKey = "improving_security_privacy_blur_v1"
 
     var isBiometricLockEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(isBiometricLockEnabled, forKey: Self.biometricLockKey)
-            if !isBiometricLockEnabled {
+            if isBiometricLockEnabled {
+                KeychainSecretStore.saveString("1", account: Self.biometricLockKeychainAccount)
+            } else {
+                KeychainSecretStore.delete(account: Self.biometricLockKeychainAccount)
                 isLocked = false
                 lastAuthError = nil
             }
@@ -32,8 +83,12 @@ final class AppBiometricLockManager {
         }
     }
 
-    var isLocked: Bool = false
-    var isAppObscuredForSwitcher: Bool = false
+    var isLocked: Bool = false {
+        didSet { syncShieldWindow() }
+    }
+    var isAppObscuredForSwitcher: Bool = false {
+        didSet { syncShieldWindow() }
+    }
     var isAuthenticating: Bool = false
     var lastAuthError: String? = nil
 
@@ -43,7 +98,9 @@ final class AppBiometricLockManager {
     private let postUnlockGraceSeconds: TimeInterval = 2.0
 
     init() {
-        let lockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockKey)
+        let defaultsLock = UserDefaults.standard.bool(forKey: Self.biometricLockKey)
+        let keychainLock = KeychainSecretStore.loadString(account: Self.biometricLockKeychainAccount) == "1"
+        let lockEnabled = defaultsLock || keychainLock
         let blurEnabled: Bool = {
             if UserDefaults.standard.object(forKey: Self.privacyBlurKey) == nil {
                 return true
@@ -53,6 +110,18 @@ final class AppBiometricLockManager {
         self.isBiometricLockEnabled = lockEnabled
         self.isPrivacyBlurEnabled = blurEnabled
         self.isLocked = lockEnabled
+        if lockEnabled && !defaultsLock {
+            UserDefaults.standard.set(true, forKey: Self.biometricLockKey)
+        }
+    }
+
+    func syncShieldWindow() {
+        #if os(iOS)
+        PrivacyShieldWindowPresenter.shared.update(
+            visible: isLocked || isAppObscuredForSwitcher,
+            lockManager: self
+        )
+        #endif
     }
 
     var biometryDisplayName: String {

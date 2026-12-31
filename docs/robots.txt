@@ -1,5 +1,4 @@
 User-agent: *
 Allow: /
-Disallow: /APP_STORE_SUBMISSION_KIT.md
 
 Sitemap: https://unaiiglesiaslda-design.github.io/improving-ios/sitemap.xml

@@ -203,11 +203,11 @@ enum OpenFoodFactsService {
         var lastErr: String = "Sin respuesta del servidor."
         for attempt in 0..<2 {
             do {
-                let (data, resp) = try await session.data(for: req)
-                guard let http = resp as? HTTPURLResponse else {
-                    lastErr = "Sin respuesta del servidor."
-                    continue
-                }
+                let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                    request: req,
+                    session: session,
+                    maxBytes: AppSecurityGuard.maxOpenFoodFactsResponseBytes
+                )
                 if http.statusCode == 404 {
                     return (nil, "Producto \(code) no encontrado en OpenFoodFacts. Puedes fotografiarlo o describirlo con Gemini IA.")
                 }
@@ -221,9 +221,6 @@ enum OpenFoodFactsService {
                 }
                 guard (200...299).contains(http.statusCode) else {
                     return (nil, "Error de consulta (HTTP \(http.statusCode)).")
-                }
-                guard data.count <= AppSecurityGuard.maxOpenFoodFactsResponseBytes else {
-                    return (nil, "La respuesta del servidor superó el límite seguro de tamaño.")
                 }
                 guard let parsed = parseOpenFoodFactsResponse(data, fallbackBarcode: code) else {
                     return (nil, "No encontramos datos nutricionales para el código \(code). Usa la cámara IA para analizar la etiqueta.")

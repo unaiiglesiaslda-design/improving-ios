@@ -331,13 +331,17 @@ enum WidgetSnapshotStore {
         for groupId in candidates {
             if let url = snapshotFileURL(forGroup: groupId) {
                 do {
-                    try data.write(to: url, options: .atomic)
+                    try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    var mutableUrl = url
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? mutableUrl.setResourceValues(values)
                     wroteToSharedContainer = true
                 } catch {}
             }
         }
 
-        // 2. Also write into UserDefaults(suiteName:) for each valid/resolved group + standard fallback
+        // 2. Write into App Group UserDefaults; only mirror to UserDefaults.standard when no App Group container exists
         let primarySuite = resolveSuiteName()
         let suitesToWrite = wroteToSharedContainer
             ? candidates.filter { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil }
@@ -348,7 +352,11 @@ enum WidgetSnapshotStore {
                 defaults.set(data, forKey: storageKey)
             }
         }
-        UserDefaults.standard.set(data, forKey: storageKey)
+        if wroteToSharedContainer {
+            UserDefaults.standard.removeObject(forKey: storageKey)
+        } else {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
 
         guard triggerReload else { return }
         #if canImport(WidgetKit)

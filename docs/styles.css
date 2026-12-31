@@ -228,6 +228,10 @@ h1 {
   box-shadow: var(--shadow);
 }
 
+.error-card {
+  margin-top: 48px;
+}
+
 .card h2 {
   margin: 0 0 10px;
   font-size: 1.2rem;

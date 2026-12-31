@@ -52,7 +52,9 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Validate required secrets
         env:
@@ -95,14 +97,17 @@ jobs:
           ASC_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/bundle.pem" "$RUNNER_TEMP/key_only.pem" "$RUNNER_TEMP/cert_only.pem" "$RUNNER_TEMP/dist_compat.p12"' EXIT
           KEYCHAIN_PATH="$RUNNER_TEMP/improving-appstore-signing.keychain-db"
           KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::$KEYCHAIN_PASS"
           echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
 
           echo "$CERT_B64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/dist.p12"
 
-          openssl pkcs12 -in "$RUNNER_TEMP/dist.p12" -passin "pass:$CERT_PASS" -clcerts -nokeys -out "$RUNNER_TEMP/dist.pem" 2>/dev/null || \
-            openssl pkcs12 -legacy -in "$RUNNER_TEMP/dist.p12" -passin "pass:$CERT_PASS" -clcerts -nokeys -out "$RUNNER_TEMP/dist.pem"
+          openssl pkcs12 -in "$RUNNER_TEMP/dist.p12" -passin env:CERT_PASS -clcerts -nokeys -out "$RUNNER_TEMP/dist.pem" 2>/dev/null || \
+            openssl pkcs12 -legacy -in "$RUNNER_TEMP/dist.p12" -passin env:CERT_PASS -clcerts -nokeys -out "$RUNNER_TEMP/dist.pem"
           CERT_SERIAL=$(openssl x509 -in "$RUNNER_TEMP/dist.pem" -serial -noout | sed 's/serial=//')
           echo "DIST_CERT_SERIAL=$CERT_SERIAL" >> "$GITHUB_ENV"
           echo "Certificado importado (serial=$CERT_SERIAL)"
@@ -113,17 +118,19 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           security default-keychain -d user -s "$KEYCHAIN_PATH"
 
-          curl -sSL "https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer" -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          curl --proto '=https' --tlsv1.2 -fsSL "https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer" -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          echo "dcf21878c77f4198e4b4614f03d696d89c66c66008d4244e1b99161aac91601f  $RUNNER_TEMP/AppleWWDRCAG3.cer" | shasum -a 256 -c -
           security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH" -A || true
           if ! security import "$RUNNER_TEMP/dist.p12" -f pkcs12 -k "$KEYCHAIN_PATH" -P "$CERT_PASS" -T /usr/bin/codesign -T /usr/bin/security -A; then
-            openssl pkcs12 -in "$RUNNER_TEMP/dist.p12" -passin "pass:$CERT_PASS" -nodes -out "$RUNNER_TEMP/bundle.pem" 2>/dev/null || \
-              openssl pkcs12 -legacy -in "$RUNNER_TEMP/dist.p12" -passin "pass:$CERT_PASS" -nodes -out "$RUNNER_TEMP/bundle.pem"
-            TMP_P12_PASS="$(openssl rand -hex 12)"
+            openssl pkcs12 -in "$RUNNER_TEMP/dist.p12" -passin env:CERT_PASS -nodes -out "$RUNNER_TEMP/bundle.pem" 2>/dev/null || \
+              openssl pkcs12 -legacy -in "$RUNNER_TEMP/dist.p12" -passin env:CERT_PASS -nodes -out "$RUNNER_TEMP/bundle.pem"
+            export TMP_P12_PASS="$(openssl rand -hex 12)"
+            echo "::add-mask::$TMP_P12_PASS"
 
-            if openssl pkcs12 -export -in "$RUNNER_TEMP/bundle.pem" -out "$RUNNER_TEMP/dist_compat.p12" -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -passout "pass:$TMP_P12_PASS" 2>/dev/null && \
+            if openssl pkcs12 -export -in "$RUNNER_TEMP/bundle.pem" -out "$RUNNER_TEMP/dist_compat.p12" -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -passout env:TMP_P12_PASS 2>/dev/null && \
                security import "$RUNNER_TEMP/dist_compat.p12" -f pkcs12 -k "$KEYCHAIN_PATH" -P "$TMP_P12_PASS" -T /usr/bin/codesign -T /usr/bin/security -A; then
               echo "Imported via classic PBE-SHA1-3DES PKCS#12"
-            elif openssl pkcs12 -export -in "$RUNNER_TEMP/bundle.pem" -out "$RUNNER_TEMP/dist_compat.p12" -passout "pass:$TMP_P12_PASS" 2>/dev/null && \
+            elif openssl pkcs12 -export -in "$RUNNER_TEMP/bundle.pem" -out "$RUNNER_TEMP/dist_compat.p12" -passout env:TMP_P12_PASS 2>/dev/null && \
                  security import "$RUNNER_TEMP/dist_compat.p12" -f pkcs12 -k "$KEYCHAIN_PATH" -P "$TMP_P12_PASS" -T /usr/bin/codesign -T /usr/bin/security -A; then
               echo "Imported via default OpenSSL PKCS#12"
             else
@@ -349,3 +356,16 @@ jobs:
             --apiKey "$ASC_KEY_ID" \
             --apiIssuer "$ASC_ISSUER_ID" \
             --show-progress
+
+      - name: Cleanup Keychain & Temporary Secrets
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/dist.pem" "$RUNNER_TEMP/bundle.pem" \
+                "$RUNNER_TEMP/dist_compat.p12" "$RUNNER_TEMP/cert_only.pem" "$RUNNER_TEMP/key_only.pem" \
+                "$RUNNER_TEMP/AppleWWDRCAG3.cer" \
+                "$HOME/.appstoreconnect/private_keys/"*.p8 \
+                "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision \
+                "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision 2>/dev/null || true

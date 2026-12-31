@@ -107,7 +107,7 @@ extension ImprovingStore {
                     calParts.append("mejor hueco libre \(ws)–\(we)")
                 }
                 if let early = upcomingEarlyWakeWarning() {
-                    calParts.append("mañana compromiso temprano (\(early.label))")
+                    calParts.append("mañana compromiso temprano (\(AppSecurityGuard.sanitizeUntrustedTextForAI(early.label, maxLength: 80)))")
                 }
                 if !calParts.isEmpty { facts.append("Agenda real: " + calParts.joined(separator: ", ")) }
             }
@@ -121,7 +121,7 @@ extension ImprovingStore {
             if let hr = liveHrBpm { facts.append("FC diurna media: \(hr) ppm") }
             if !workoutsToday.isEmpty {
                 let wDesc = workoutsToday.map { w in
-                    var s = "\(w.title) de \(w.durationMin) min (\(w.strainPct)% esfuerzo"
+                    var s = "\(AppSecurityGuard.sanitizeUntrustedTextForAI(w.title, maxLength: 60)) de \(w.durationMin) min (\(w.strainPct)% esfuerzo"
                     if w.kcal > 0 { s += ", \(w.kcal) kcal" }
                     if w.avgHrBpm > 0 { s += ", FC media \(w.avgHrBpm) ppm" }
                     s += ")"
@@ -134,7 +134,8 @@ extension ImprovingStore {
                 facts.append("Minutos por zonas de FC Z1-Z5: \(z.enumerated().map { "Z\($0.offset + 1) \($0.element)m" }.joined(separator: ", "))")
             }
             if dayOffset == 0, let w = weatherSnapshot {
-                facts.append("Clima local (\(w.cityName)): \(w.effortImpactSummary)")
+                let cityLabel = redactPIIFromAI ? "tu zona" : AppSecurityGuard.sanitizeUntrustedTextForAI(w.cityName, maxLength: 60)
+                facts.append("Clima local (\(cityLabel)): \(w.effortImpactSummary)")
             }
             if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let win = calendarContextSnapshot?.todayBrief.bestWorkoutWindow {
                 let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
@@ -169,7 +170,8 @@ extension ImprovingStore {
                 facts.append("Desviación térmica de la muñeca \(ImprovingStore.formatTempDelta(td)) respecto a tu línea base nocturna")
             }
             if dayOffset == 0, let w = weatherSnapshot {
-                facts.append("Clima y recuperación (\(w.cityName)): \(w.recoveryImpactSummary)")
+                let cityLabel = redactPIIFromAI ? "tu zona" : AppSecurityGuard.sanitizeUntrustedTextForAI(w.cityName, maxLength: 60)
+                facts.append("Clima y recuperación (\(cityLabel)): \(w.recoveryImpactSummary)")
             }
             let hrvStabRec = hrvStabilityAndPeak(for: selectedDateIso)
             if hrvStabRec.hasEnoughDataForCv, let cv = hrvStabRec.lnHrvCvPct7d, let band = hrvStabRec.stabilityBand {
@@ -199,7 +201,7 @@ extension ImprovingStore {
                 facts.append("Sueño verdaderamente restaurador: \(noc.restorativeFormatted) (\(noc.restorativePct)% del tiempo dormido) con \(noc.silentArousalsCount) micro-despertares autonómicos ocultos")
             }
             if dayOffset == 0, let early = upcomingEarlyWakeWarning() {
-                facts.append("Mañana tienes compromiso temprano en agenda: \(early.label)")
+                facts.append("Mañana tienes compromiso temprano en agenda: \(AppSecurityGuard.sanitizeUntrustedTextForAI(early.label, maxLength: 80))")
             }
             return (facts, av.hasSleepData)
 
@@ -221,14 +223,15 @@ extension ImprovingStore {
             }
             if dayOffset == 0, let corr = calendarStressPeakCorrelationToday(day: d) {
                 let hhmm = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: corr.peakEpoch))
-                let label = corr.event.promptTitle(privacyMode: effectiveCalendarPrivacyMode)
+                let label = AppSecurityGuard.sanitizeUntrustedTextForAI(corr.event.promptTitle(privacyMode: effectiveCalendarPrivacyMode), maxLength: 80)
                 facts.append("Tu pico máximo (\(corr.peakStress)/100 a las \(hhmm)) coincidió con «\(label)» en tu calendario")
             }
             let mpSt = mentalPhysicalStress(for: selectedDateIso)
             if mpSt.hasData {
                 facts.append("Separación real mental vs físico: \(mpSt.mentalStressMinutes) min de estrés mental en reposo (\(mpSt.mentalSharePct)%, score \(mpSt.mentalStressScore)/100) y \(mpSt.physicalLoadMinutes) min de carga física (\(mpSt.physicalSharePct)%)")
                 if let topPeak = mpSt.peaks.max(by: { $0.peakIntensity < $1.peakIntensity }) {
-                    facts.append("Mayor pico mental en reposo: \(topPeak.timeRangeLabel) (+\(Int(topPeak.excessHrBpm.rounded())) ppm sentado, \(topPeak.stepsInWindow) pasos\(topPeak.contextHint.map { ", \($0)" } ?? ""))")
+                    let safeHint = topPeak.contextHint.map { ", \(AppSecurityGuard.sanitizeUntrustedTextForAI($0, maxLength: 80))" } ?? ""
+                    facts.append("Mayor pico mental en reposo: \(topPeak.timeRangeLabel) (+\(Int(topPeak.excessHrBpm.rounded())) ppm sentado, \(topPeak.stepsInWindow) pasos\(safeHint))")
                 }
             }
             return (facts, av.hasStressData)
@@ -270,7 +273,7 @@ extension ImprovingStore {
             if let hrr = latestHrRecoveryBpm { facts.append("Recuperación de FC 1 min: \(Int(hrr.rounded())) ppm") }
             if av.hasRecoveryData { facts.append("Recuperación actual para entrenar: \(recoveryPercent)%") }
             if !workoutsToday.isEmpty {
-                facts.append("Entrenamientos hoy: \(workoutsToday.map { "\($0.title) \($0.durationMin)m" }.joined(separator: ", "))")
+                facts.append("Entrenamientos hoy: \(workoutsToday.map { "\(AppSecurityGuard.sanitizeUntrustedTextForAI($0.title, maxLength: 60)) \($0.durationMin)m" }.joined(separator: ", "))")
             }
             return (facts, !facts.isEmpty)
 
@@ -282,7 +285,7 @@ extension ImprovingStore {
             }
             let note = journalNote(for: selectedDateIso)
             if !note.isEmpty && !redactPIIFromAI {
-                facts.append("Nota personal del Diario: «\(note)»")
+                facts.append("Nota personal del Diario: «\(AppSecurityGuard.sanitizeUntrustedTextForAI(note, maxLength: 200))»")
             }
             let timing = caffeineAndMealTimingToday
             if timing.totalCaffeineTodayMg > 0 {
@@ -313,7 +316,8 @@ extension ImprovingStore {
                 facts.append("Hallazgo causal cruzado: \(topCausal.title) (\(topCausal.impactBadge))")
             }
             if dayOffset == 0, let w = weatherSnapshot {
-                facts.append("Clima hoy (\(w.cityName)): \(w.effortImpactSummary)")
+                let cityLabel = redactPIIFromAI ? "tu zona" : AppSecurityGuard.sanitizeUntrustedTextForAI(w.cityName, maxLength: 60)
+                facts.append("Clima hoy (\(cityLabel)): \(w.effortImpactSummary)")
             }
             if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let calSnap = calendarContextSnapshot, calSnap.todayBrief.eventCount > 0 {
                 facts.append("Carga de agenda hoy: \(calSnap.todayBrief.eventCount) eventos (\(calSnap.todayBrief.cognitiveLoadIndex)/100)")

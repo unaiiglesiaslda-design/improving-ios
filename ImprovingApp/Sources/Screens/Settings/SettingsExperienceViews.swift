@@ -264,8 +264,15 @@ struct SettingsAIScreen: View {
                                     aiTestResult = nil
                                     let k = apiKeyDraft
                                     let m = selectedModelDraft
+                                    let allowCloud = store.cloudAIEnabled
+                                    let allowKeyless = store.allowKeylessAIFallback
                                     Task {
-                                        let res = await GeminiCoachService.shared.testGeminiConnection(apiKey: k, selectedModel: m)
+                                        let res = await GeminiCoachService.shared.testGeminiConnection(
+                                            apiKey: k,
+                                            selectedModel: m,
+                                            allowCloudAI: allowCloud,
+                                            allowKeylessFallback: allowKeyless
+                                        )
                                         await MainActor.run {
                                             testingAi = false
                                             if res.ok, let resolved = res.resolvedModel, !resolved.isEmpty {

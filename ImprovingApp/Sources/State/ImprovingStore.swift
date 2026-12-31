@@ -154,6 +154,7 @@ final class ImprovingStore {
 
     nonisolated static let currentSchemaVersion = 4
     static let geminiKeychainAccount = "gemini_api_key_v1"
+    static let calendarIcsKeychainAccount = "google_calendar_ics_url_v1"
 
     struct PersistedSnapshot: Codable {
         var schemaVersion: Int?
@@ -1049,6 +1050,7 @@ final class ImprovingStore {
     @ObservationIgnored var processedAutoSyncSignaturesOrder: [String] = []
     @ObservationIgnored var lastShortcutTriggerAt: Date? = nil
     @ObservationIgnored var awaitingShortcutCallback: Bool = false
+    @ObservationIgnored var pendingShortcutNonce: String? = nil
     @ObservationIgnored var lastIngestedPayloadHash: Int? = nil
     @ObservationIgnored var lastIngestedPayloadAt: Date? = nil
     @ObservationIgnored var syncBannerDismissTask: Task<Void, Never>? = nil
@@ -3337,7 +3339,7 @@ final class ImprovingStore {
         if let hb = helioBatteryPct { helioDiag["bateria_pct"] = hb }
         if let hm = helioTelemetry.modelNumber { helioDiag["modelo"] = hm }
         if let hf = helioTelemetry.firmwareRevision { helioDiag["firmware"] = hf }
-        if let sn = helioTelemetry.serialNumber { helioDiag["numero_serie"] = sn }
+        // Omit raw hardware serial number from exported diagnostic JSON (MASVS-PRIVACY data minimization)
         if !helioTelemetry.nativeAlarms.isEmpty {
             helioDiag["alarmas_nativas_firmware"] = helioTelemetry.nativeAlarms.count
         }

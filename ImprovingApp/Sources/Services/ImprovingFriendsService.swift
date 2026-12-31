@@ -502,6 +502,10 @@ final class ImprovingFriendsService {
     private static let sessionKeychainAccount = "supabase_friends_session_v1"
     private static let pendingEmailDefaultsKey = "improving_friends_pending_email_v1"
     private static let pendingNameDefaultsKey = "improving_friends_pending_name_v1"
+    private static let pendingAuthStateDefaultsKey = "improving_friends_pending_auth_state_v1"
+    private static let pendingRecoveryEmailDefaultsKey = "improving_friends_pending_recovery_email_v1"
+    private static let pendingRecoveryExpiresDefaultsKey = "improving_friends_pending_recovery_exp_v1"
+    private static let allowedCallbackVerifyTypes: Set<String> = ["signup", "recovery", "email"]
 
     static let allowedReactionEmojis: [String] = ["🔥", "💪", "👑", "⚡", "🫶", "😴", "👏"]
     static let avatarEmojiOptions: [String] = ["🏃", "🏋️", "⚽️", "🚴", "🏊", "🥊", "🧘", "⚡️", "🦁", "🐺", "🦅", "🔥"]
@@ -542,6 +546,7 @@ final class ImprovingFriendsService {
     var showLinkPasswordResetFlow: Bool = false
     @ObservationIgnored private var pendingLinkRecoveryToken: String? = nil
     @ObservationIgnored private var pendingLinkRecoveryRefreshToken: String? = nil
+    @ObservationIgnored private var pendingAuthCallbackState: String? = nil
 
     // 2FA / MFA (TOTP) & assurance level state
     var mfaFactors: [SocialMfaFactor] = []
@@ -556,16 +561,24 @@ final class ImprovingFriendsService {
 
     init(useKeychain: Bool = true) {
         self.useKeychain = useKeychain
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 25
-        cfg.waitsForConnectivity = false
-        self.urlSession = URLSession(configuration: cfg)
+        self.urlSession = AppSecurityGuard.makeSecureEphemeralSession(
+            timeout: 15,
+            resourceTimeout: 25,
+            validateRedirects: true
+        )
 
         if useKeychain {
             self.session = Self.loadSessionFromKeychain()
             self.pendingConfirmationEmail = UserDefaults.standard.string(forKey: Self.pendingEmailDefaultsKey)
             self.pendingDisplayName = UserDefaults.standard.string(forKey: Self.pendingNameDefaultsKey)
+            self.pendingAuthCallbackState = UserDefaults.standard.string(forKey: Self.pendingAuthStateDefaultsKey)
+            let recExp = UserDefaults.standard.double(forKey: Self.pendingRecoveryExpiresDefaultsKey)
+            if recExp > Date().timeIntervalSince1970 {
+                self.pendingRecoveryEmail = UserDefaults.standard.string(forKey: Self.pendingRecoveryEmailDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.pendingRecoveryEmailDefaultsKey)
+                UserDefaults.standard.removeObject(forKey: Self.pendingRecoveryExpiresDefaultsKey)
+            }
         }
     }
 
@@ -677,10 +690,23 @@ final class ImprovingFriendsService {
         } else {
             UserDefaults.standard.removeObject(forKey: Self.pendingEmailDefaultsKey)
         }
-        if let displayName {
-            UserDefaults.standard.set(displayName, forKey: Self.pendingNameDefaultsKey)
+            if let displayName {
+                UserDefaults.standard.set(displayName, forKey: Self.pendingNameDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.pendingNameDefaultsKey)
+            }
+        }
+
+    private func setPendingRecoveryEmail(_ email: String?) {
+        pendingRecoveryEmail = email
+        guard useKeychain else { return }
+        if let email, !email.isEmpty {
+            UserDefaults.standard.set(email, forKey: Self.pendingRecoveryEmailDefaultsKey)
+            // 30-minute TTL so legitimate password recovery survives iOS background kill without leaving stale state
+            UserDefaults.standard.set(Date().timeIntervalSince1970 + 1800, forKey: Self.pendingRecoveryExpiresDefaultsKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.pendingNameDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: Self.pendingRecoveryEmailDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: Self.pendingRecoveryExpiresDefaultsKey)
         }
     }
 
@@ -1125,6 +1151,7 @@ final class ImprovingFriendsService {
         defer { isAuthBusy = false }
 
         do {
+            // Keep exact registered redirect_to (`improving://auth-callback`) so Supabase GoTrue allowlist always matches
             let encRedirect = Self.authRedirectURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.authRedirectURL
             let body: [String: Any] = ["email": cleanEmail, "password": password]
             let data = try await rawRequest(path: "/auth/v1/signup?redirect_to=\(encRedirect)", method: "POST", jsonBody: body, bearerToken: nil)
@@ -1138,6 +1165,7 @@ final class ImprovingFriendsService {
                     expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
                 )
                 persistSession(sess)
+                clearPendingAuthCallbackState()
                 setPendingConfirmation(email: nil, displayName: nil)
                 try await completePostAuthFlow(fallbackDisplayName: cleanName, store: store)
             } else {
@@ -1301,6 +1329,7 @@ final class ImprovingFriendsService {
         statusBanner = nil
         defer { isAuthBusy = false }
         do {
+            // Keep exact registered redirect_to (`improving://auth-callback`) so Supabase GoTrue allowlist always matches
             let encRedirect = Self.authRedirectURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.authRedirectURL
             _ = try await rawRequest(
                 path: "/auth/v1/recover?redirect_to=\(encRedirect)",
@@ -1308,7 +1337,7 @@ final class ImprovingFriendsService {
                 jsonBody: ["email": cleanEmail],
                 bearerToken: nil
             )
-            pendingRecoveryEmail = cleanEmail
+            setPendingRecoveryEmail(cleanEmail)
             statusBanner = "Te hemos enviado un correo a \(cleanEmail). Pulsa «Reset password» en el email y se abrirá Improving automáticamente."
             return true
         } catch {
@@ -1359,7 +1388,7 @@ final class ImprovingFriendsService {
                 expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
             )
             persistSession(sess)
-            pendingRecoveryEmail = nil
+            setPendingRecoveryEmail(nil)
             statusBanner = "Contraseña actualizada correctamente."
             let fallback = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
             try await completePostAuthFlow(fallbackDisplayName: fallback.isEmpty ? "Atleta" : fallback, store: store)
@@ -1370,22 +1399,106 @@ final class ImprovingFriendsService {
         }
     }
 
+    private func mintPendingAuthCallbackState() -> String {
+        let state = Self.generateRandomNonce(length: 24)
+        pendingAuthCallbackState = state
+        if useKeychain {
+            UserDefaults.standard.set(state, forKey: Self.pendingAuthStateDefaultsKey)
+        }
+        return state
+    }
+
+    private func clearPendingAuthCallbackState() {
+        pendingAuthCallbackState = nil
+        if useKeychain {
+            UserDefaults.standard.removeObject(forKey: Self.pendingAuthStateDefaultsKey)
+        }
+    }
+
+    /// Pure, unit-testable CSRF/session-fixation validator for `improving://auth-callback` links (CWE-384 / CWE-352).
+    nonisolated static func validateAuthCallbackContext(
+        callbackType: String,
+        hasActiveSession: Bool,
+        pendingConfirmationEmail: String?,
+        pendingRecoveryEmail: String?,
+        expectedState: String?,
+        receivedState: String?
+    ) -> Result<String, NSError> {
+        let normType = callbackType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isRecovery = (normType == "recovery")
+        if !normType.isEmpty && !allowedCallbackVerifyTypes.contains(normType) {
+            return .failure(NSError(domain: "ImprovingFriends", code: 403, userInfo: [NSLocalizedDescriptionKey: "Tipo de enlace de autenticación no permitido."]))
+        }
+        if let expected = expectedState, !expected.isEmpty,
+           let received = receivedState, !received.isEmpty,
+           received != expected {
+            return .failure(NSError(domain: "ImprovingFriends", code: 403, userInfo: [NSLocalizedDescriptionKey: "Enlace de acceso rechazado (estado de seguridad no coincide)."]))
+        }
+        if isRecovery {
+            guard let email = pendingRecoveryEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !email.isEmpty else {
+                return .failure(NSError(domain: "ImprovingFriends", code: 403, userInfo: [NSLocalizedDescriptionKey: "Enlace de recuperación rechazado: solicítalo primero desde Improving."]))
+            }
+            return .success(email)
+        }
+        if hasActiveSession {
+            return .failure(NSError(domain: "ImprovingFriends", code: 403, userInfo: [NSLocalizedDescriptionKey: "Ya tienes una sesión iniciada. Cierra sesión primero antes de usar un enlace de acceso."]))
+        }
+        guard let email = pendingConfirmationEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !email.isEmpty else {
+            return .failure(NSError(domain: "ImprovingFriends", code: 403, userInfo: [NSLocalizedDescriptionKey: "Enlace de confirmación rechazado: inicia el registro desde Improving o usa el código de 6 dígitos."]))
+        }
+        return .success(email)
+    }
+
+    private func fetchVerifiedEmail(forAccessToken accessToken: String) async -> String? {
+        guard let userData = try? await rawRequest(path: "/auth/v1/user", method: "GET", jsonBody: nil, bearerToken: accessToken),
+              let user = try? JSONDecoder().decode(AuthUserResponse.self, from: userData) else {
+            return nil
+        }
+        return user.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     func handleAuthCallbackURL(_ url: URL, store: ImprovingStore) async {
         let params = Self.parseAuthCallbackParameters(from: url)
         if let errDesc = params["error_description"] ?? params["error"], !errDesc.isEmpty {
-            errorMessage = errDesc.replacingOccurrences(of: "+", with: " ")
+            errorMessage = AppSecurityGuard.sanitizeUntrustedTextForAI(
+                errDesc.replacingOccurrences(of: "+", with: " "),
+                maxLength: 160
+            )
             return
         }
 
         let callbackType = (params["type"] ?? "").lowercased()
+        let expectedEmail: String
+        switch Self.validateAuthCallbackContext(
+            callbackType: callbackType,
+            hasActiveSession: session != nil,
+            pendingConfirmationEmail: pendingConfirmationEmail,
+            pendingRecoveryEmail: pendingRecoveryEmail,
+            expectedState: pendingAuthCallbackState,
+            receivedState: params["state"]
+        ) {
+        case .success(let email):
+            expectedEmail = email
+        case .failure(let err):
+            errorMessage = err.localizedDescription
+            return
+        }
 
         // Implicit/fragment redirect from default Supabase emails (#access_token=...&refresh_token=...&type=recovery|signup)
         if let accessToken = params["access_token"], !accessToken.isEmpty {
             let refreshToken = params["refresh_token"] ?? ""
             if callbackType == "recovery" {
+                guard let verifiedEmail = await fetchVerifiedEmail(forAccessToken: accessToken),
+                      verifiedEmail == expectedEmail else {
+                    errorMessage = "El enlace de recuperación no corresponde al correo solicitado."
+                    return
+                }
                 pendingLinkRecoveryToken = accessToken
                 pendingLinkRecoveryRefreshToken = refreshToken
                 showLinkPasswordResetFlow = true
+                clearPendingAuthCallbackState()
                 errorMessage = nil
                 statusBanner = "Enlace verificado. Elige ahora tu nueva contraseña."
                 return
@@ -1394,6 +1507,8 @@ final class ImprovingFriendsService {
                 accessToken: accessToken,
                 refreshToken: refreshToken,
                 expiresIn: Double(params["expires_in"] ?? "") ?? 3600,
+                expectedEmail: expectedEmail,
+                allowAutoBioUpload: false,
                 store: store
             )
             return
@@ -1401,11 +1516,12 @@ final class ImprovingFriendsService {
 
         // Token-hash style link (?token_hash=...&type=recovery|signup)
         if let tokenHash = params["token_hash"], !tokenHash.isEmpty {
+            let verifyType = callbackType.isEmpty ? "signup" : callbackType
+            guard Self.allowedCallbackVerifyTypes.contains(verifyType) else { return }
             isAuthBusy = true
             errorMessage = nil
             defer { isAuthBusy = false }
             do {
-                let verifyType = callbackType.isEmpty ? "signup" : callbackType
                 let data = try await rawRequest(
                     path: "/auth/v1/verify",
                     method: "POST",
@@ -1415,15 +1531,23 @@ final class ImprovingFriendsService {
                 let res = try JSONDecoder().decode(AuthResponse.self, from: data)
                 if let at = res.accessToken, let rt = res.refreshToken {
                     if verifyType == "recovery" {
+                        guard let verifiedEmail = await fetchVerifiedEmail(forAccessToken: at),
+                              verifiedEmail == expectedEmail else {
+                            errorMessage = "El enlace de recuperación no corresponde al correo solicitado."
+                            return
+                        }
                         pendingLinkRecoveryToken = at
                         pendingLinkRecoveryRefreshToken = rt
                         showLinkPasswordResetFlow = true
+                        clearPendingAuthCallbackState()
                         statusBanner = "Enlace verificado. Elige ahora tu nueva contraseña."
                     } else {
                         await finalizeSessionFromLinkTokens(
                             accessToken: at,
                             refreshToken: rt,
                             expiresIn: res.expiresIn ?? 3600,
+                            expectedEmail: expectedEmail,
+                            allowAutoBioUpload: false,
                             store: store
                         )
                     }
@@ -1438,6 +1562,8 @@ final class ImprovingFriendsService {
         accessToken: String,
         refreshToken: String,
         expiresIn: Double,
+        expectedEmail: String?,
+        allowAutoBioUpload: Bool,
         store: ImprovingStore
     ) async {
         isAuthBusy = true
@@ -1446,6 +1572,14 @@ final class ImprovingFriendsService {
         do {
             let userData = try await rawRequest(path: "/auth/v1/user", method: "GET", jsonBody: nil, bearerToken: accessToken)
             let user = try JSONDecoder().decode(AuthUserResponse.self, from: userData)
+            if let expected = expectedEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !expected.isEmpty {
+                let actual = (user.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard actual == expected else {
+                    errorMessage = "El enlace de acceso no coincide con el correo solicitado en este dispositivo."
+                    return
+                }
+            }
             let sess = SocialAuthSession(
                 accessToken: accessToken,
                 refreshToken: refreshToken,
@@ -1454,10 +1588,12 @@ final class ImprovingFriendsService {
                 expiresAtEpoch: Date().timeIntervalSince1970 + expiresIn
             )
             persistSession(sess)
+            clearPendingAuthCallbackState()
             let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : store.userProfile.fullName)
             setPendingConfirmation(email: nil, displayName: nil)
             try await completePostAuthFlow(
                 fallbackDisplayName: chosenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Atleta" : chosenName,
+                forceBioUpload: allowAutoBioUpload,
                 store: store
             )
         } catch {
@@ -1479,6 +1615,7 @@ final class ImprovingFriendsService {
         errorMessage = nil
         defer { isAuthBusy = false }
         do {
+            let expectedEmail = pendingRecoveryEmail
             _ = try await rawRequest(
                 path: "/auth/v1/user",
                 method: "PUT",
@@ -1489,9 +1626,16 @@ final class ImprovingFriendsService {
             pendingLinkRecoveryToken = nil
             pendingLinkRecoveryRefreshToken = nil
             showLinkPasswordResetFlow = false
-            pendingRecoveryEmail = nil
+            setPendingRecoveryEmail(nil)
             statusBanner = "Contraseña actualizada correctamente."
-            await finalizeSessionFromLinkTokens(accessToken: at, refreshToken: rt, expiresIn: 3600, store: store)
+            await finalizeSessionFromLinkTokens(
+                accessToken: at,
+                refreshToken: rt,
+                expiresIn: 3600,
+                expectedEmail: expectedEmail,
+                allowAutoBioUpload: false,
+                store: store
+            )
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -1546,7 +1690,7 @@ final class ImprovingFriendsService {
         }
     }
 
-    private func completePostAuthFlow(fallbackDisplayName: String, store: ImprovingStore) async throws {
+    private func completePostAuthFlow(fallbackDisplayName: String, forceBioUpload: Bool = true, store: ImprovingStore) async throws {
         await fetchMfaFactors()
         if let verifiedFactor = verifiedTotpFactors.first, currentAal != "aal2" {
             requiresMfaVerification = true
@@ -1558,7 +1702,7 @@ final class ImprovingFriendsService {
         mfaChallengeFactorId = nil
         pendingMfaDisplayName = nil
         try await ensureProfileExists(displayName: fallbackDisplayName, wearableBadge: activeWearableBadge(from: store))
-        await refreshAll(store: store, forceBioUpload: true)
+        await refreshAll(store: store, forceBioUpload: forceBioUpload)
     }
 
     func startTotpEnrollment() async {
@@ -1698,7 +1842,7 @@ final class ImprovingFriendsService {
     }
 
     func disableTotpFactor(factorId: String) async {
-        guard isFullyAuthenticated else { return }
+        guard isFullyAuthenticated, AppSecurityGuard.isValidUUID(factorId) else { return }
         isMfaBusy = true
         errorMessage = nil
         defer { isMfaBusy = false }
@@ -1715,8 +1859,15 @@ final class ImprovingFriendsService {
     }
 
     func signOut() async {
-        if let token = session?.accessToken {
-            _ = try? await rawRequest(path: "/auth/v1/logout", method: "POST", jsonBody: nil, bearerToken: token)
+        // Refresh an expired access token first so global server-side refresh_token revocation succeeds!
+        let token = (try? await validAccessToken()) ?? session?.accessToken
+        if let token {
+            _ = try? await rawRequest(
+                path: "/auth/v1/logout?scope=global",
+                method: "POST",
+                jsonBody: nil,
+                bearerToken: token
+            )
         }
         clearLocalSocialState()
     }
@@ -1747,8 +1898,12 @@ final class ImprovingFriendsService {
 
     private func clearLocalSocialState() {
         persistSession(nil)
+        clearPendingAuthCallbackState()
         setPendingConfirmation(email: nil, displayName: nil)
-        pendingRecoveryEmail = nil
+        setPendingRecoveryEmail(nil)
+        pendingLinkRecoveryToken = nil
+        pendingLinkRecoveryRefreshToken = nil
+        showLinkPasswordResetFlow = false
         myProfile = nil
         profilesById = [:]
         friendships = []
@@ -1766,6 +1921,8 @@ final class ImprovingFriendsService {
         pendingMfaDisplayName = nil
         lastSyncedAt = nil
         lastAutoBioUploadAt = nil
+        errorMessage = nil
+        statusBanner = nil
     }
 
     // MARK: - Profile & Privacy Management
@@ -2092,6 +2249,7 @@ final class ImprovingFriendsService {
     }
 
     func respondToFriendRequest(friendshipId: String, accept: Bool, store: ImprovingStore) async {
+        guard AppSecurityGuard.isValidUUID(friendshipId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2110,6 +2268,7 @@ final class ImprovingFriendsService {
     }
 
     func removeFriendship(friendshipId: String, store: ImprovingStore) async {
+        guard AppSecurityGuard.isValidUUID(friendshipId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2384,6 +2543,7 @@ final class ImprovingFriendsService {
     }
 
     func deleteCircleGoal(goalId: String, store: ImprovingStore) async {
+        guard AppSecurityGuard.isValidUUID(goalId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2396,6 +2556,7 @@ final class ImprovingFriendsService {
     }
 
     func respondToChallenge(challengeId: String, accept: Bool, store: ImprovingStore) async {
+        guard AppSecurityGuard.isValidUUID(challengeId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2413,6 +2574,7 @@ final class ImprovingFriendsService {
     }
 
     func deleteChallenge(challengeId: String, store: ImprovingStore) async {
+        guard AppSecurityGuard.isValidUUID(challengeId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2428,7 +2590,7 @@ final class ImprovingFriendsService {
 
     /// Immediately blocks a user, hides all their content locally and persists the block in Supabase `social_blocks`.
     func blockUser(targetUserId: String, store: ImprovingStore) async -> Bool {
-        guard let me = currentUserId, me != targetUserId else { return false }
+        guard let me = currentUserId, me != targetUserId, AppSecurityGuard.isValidUUID(targetUserId) else { return false }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2453,7 +2615,7 @@ final class ImprovingFriendsService {
     }
 
     func unblockUser(targetUserId: String, store: ImprovingStore) async -> Bool {
-        guard let me = currentUserId else { return false }
+        guard let me = currentUserId, AppSecurityGuard.isValidUUID(targetUserId) else { return false }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2479,7 +2641,7 @@ final class ImprovingFriendsService {
         reason: SocialReportReason,
         details: String
     ) async -> Bool {
-        guard let me = currentUserId, me != targetUserId else { return false }
+        guard let me = currentUserId, me != targetUserId, AppSecurityGuard.isValidUUID(targetUserId) else { return false }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -2586,7 +2748,9 @@ final class ImprovingFriendsService {
         bearerToken: String?,
         extraHeaders: [String: String] = [:]
     ) async throws -> Data {
-        guard let url = URL(string: path, relativeTo: Self.supabaseBaseURL) else {
+        guard let url = URL(string: path, relativeTo: Self.supabaseBaseURL),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == Self.supabaseBaseURL.host?.lowercased() else {
             throw NSError(domain: "ImprovingFriends", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL inválida."])
         }
         var req = URLRequest(url: url)
@@ -2603,10 +2767,11 @@ final class ImprovingFriendsService {
         for (k, v) in extraHeaders {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        let (data, response) = try await urlSession.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw NSError(domain: "ImprovingFriends", code: -1, userInfo: [NSLocalizedDescriptionKey: "Respuesta inválida del servidor."])
-        }
+        let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+            request: req,
+            session: urlSession,
+            maxBytes: 4 * 1024 * 1024
+        )
         if (200...299).contains(http.statusCode) {
             return data
         }

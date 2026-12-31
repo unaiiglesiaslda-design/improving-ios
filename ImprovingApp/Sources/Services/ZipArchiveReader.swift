@@ -14,8 +14,21 @@ enum ZipArchiveReader {
         let localHeaderOffset: UInt64
     }
 
-    /// Safety cap against ZIP bombs while permitting multi-year Apple Health XML exports (up to 1.5 GB uncompressed).
+    /// Safety caps against ZIP bombs while permitting multi-year Apple Health XML exports (up to 1.5 GB uncompressed).
     static let maxUncompressedBytes: UInt64 = 1_500_000_000
+    static let maxEntryCount: Int = 20_000
+    static let maxCentralDirectoryBytes: UInt64 = 64_000_000
+    static let maxInMemoryEntryBytes: UInt64 = 50_000_000
+    static let maxCumulativeCsvBytes: UInt64 = 150_000_000
+    static let maxCsvEntriesPerArchive: Int = 512
+
+    /// Rejects ZIP-slip traversal (`..`), absolute paths, backslashes, or NUL bytes inside ZIP entry names.
+    static func isSafeArchiveEntryName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.count <= 512 else { return false }
+        if name.contains("\0") || name.contains("\\") || name.hasPrefix("/") { return false }
+        let components = name.split(separator: "/", omittingEmptySubsequences: false)
+        return !components.contains("..")
+    }
 
     enum ZipError: LocalizedError {
         case invalidArchive
@@ -73,14 +86,17 @@ enum ZipArchiveReader {
                bytes[locIdx] == 0x50, bytes[locIdx + 1] == 0x4B,
                bytes[locIdx + 2] == 0x06, bytes[locIdx + 3] == 0x07 {
                 let zip64EocdOffset = readUInt64LE(bytes, locIdx + 8)
-                if zip64EocdOffset + 56 <= fileSize {
+                let (z64End, z64Overflow) = zip64EocdOffset.addingReportingOverflow(56)
+                if !z64Overflow, z64End <= fileSize {
                     try handle.seek(toOffset: zip64EocdOffset)
                     let z64Data = handle.readData(ofLength: 56)
                     let z64 = [UInt8](z64Data)
                     if z64.count == 56, z64[0] == 0x50, z64[1] == 0x4B, z64[2] == 0x06, z64[3] == 0x06 {
                         let z64Count = readUInt64LE(z64, 32)
-                        if z64Count <= 500_000 {
+                        if z64Count <= UInt64(Self.maxEntryCount) {
                             entryCount = Int(z64Count)
+                        } else {
+                            entryCount = Self.maxEntryCount
                         }
                         cdSize = readUInt64LE(z64, 40)
                         cdOffset = readUInt64LE(z64, 48)
@@ -88,7 +104,11 @@ enum ZipArchiveReader {
                 }
             }
         }
-        guard cdOffset + cdSize <= fileSize, cdSize <= 128_000_000 else { throw ZipError.invalidArchive }
+        let (cdEnd, cdOverflow) = cdOffset.addingReportingOverflow(cdSize)
+        guard !cdOverflow, cdEnd <= fileSize, cdSize <= Self.maxCentralDirectoryBytes else {
+            throw ZipError.invalidArchive
+        }
+        entryCount = min(entryCount, Self.maxEntryCount)
 
         try handle.seek(toOffset: cdOffset)
         let cdData = handle.readData(ofLength: Int(cdSize))
@@ -96,7 +116,8 @@ enum ZipArchiveReader {
 
         var cursor = 0
         var entries: [EntryInfo] = []
-        entries.reserveCapacity(entryCount)
+        let maxPossibleEntries = Int(cdSize / 46)
+        entries.reserveCapacity(min(entryCount, maxPossibleEntries))
 
         for _ in 0..<entryCount {
             guard cursor + 46 <= cdBytes.count else { break }
@@ -144,23 +165,35 @@ enum ZipArchiveReader {
                 }
             }
 
-            entries.append(
-                EntryInfo(
-                    name: name,
-                    compressionMethod: method,
-                    compressedSize: compSize,
-                    uncompressedSize: uncompSize,
-                    localHeaderOffset: localOffset
+            if isSafeArchiveEntryName(name) {
+                entries.append(
+                    EntryInfo(
+                        name: name,
+                        compressionMethod: method,
+                        compressedSize: compSize,
+                        uncompressedSize: uncompSize,
+                        localHeaderOffset: localOffset
+                    )
                 )
-            )
+            }
             cursor += 46 + nameLen + extraLen + commentLen
         }
         return entries
     }
 
-    static func extractEntryToTempFile(_ entry: EntryInfo, from zipURL: URL) throws -> URL {
+    static func extractEntryToTempFile(
+        _ entry: EntryInfo,
+        from zipURL: URL,
+        maxBytes: UInt64 = maxUncompressedBytes
+    ) throws -> URL {
+        guard isSafeArchiveEntryName(entry.name) else { throw ZipError.invalidArchive }
+        let effectiveMaxBytes = min(maxBytes, maxUncompressedBytes)
         let handle = try FileHandle(forReadingFrom: zipURL)
         defer { try? handle.close() }
+
+        let fileSize = try handle.seekToEnd()
+        let (hdrEnd, hdrOverflow) = entry.localHeaderOffset.addingReportingOverflow(30)
+        guard !hdrOverflow, hdrEnd <= fileSize else { throw ZipError.invalidArchive }
 
         try handle.seek(toOffset: entry.localHeaderOffset)
         let localHdrData = handle.readData(ofLength: 30)
@@ -170,16 +203,26 @@ enum ZipArchiveReader {
         }
         let fnameLen = Int(readUInt16LE(hdr, 26))
         let fextraLen = Int(readUInt16LE(hdr, 28))
-        let payloadOffset = entry.localHeaderOffset + UInt64(30 + fnameLen + fextraLen)
+        let (payloadOffset, payloadOverflow) = entry.localHeaderOffset.addingReportingOverflow(UInt64(30 + fnameLen + fextraLen))
+        guard !payloadOverflow, payloadOffset <= fileSize else { throw ZipError.invalidArchive }
         try handle.seek(toOffset: payloadOffset)
 
-        if entry.uncompressedSize > maxUncompressedBytes {
+        if entry.uncompressedSize > effectiveMaxBytes {
             throw ZipError.archiveTooLarge
         }
 
+        // Never interpolate untrusted archive filenames into temp paths; enforce Class A file protection
         let outURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("improving_unzip_\(UUID().uuidString)_\((entry.name as NSString).lastPathComponent)")
+            .appendingPathComponent("improving_unzip_\(UUID().uuidString).tmp")
+        #if os(iOS)
+        FileManager.default.createFile(
+            atPath: outURL.path,
+            contents: nil,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        #else
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        #endif
         var extractionSucceeded = false
         defer {
             if !extractionSucceeded {
@@ -199,7 +242,7 @@ enum ZipArchiveReader {
                 let chunk = handle.readData(ofLength: toRead)
                 if chunk.isEmpty { break }
                 totalWritten += UInt64(chunk.count)
-                if totalWritten > maxUncompressedBytes {
+                if totalWritten > effectiveMaxBytes {
                     throw ZipError.archiveTooLarge
                 }
                 outHandle.write(chunk)
@@ -242,6 +285,10 @@ enum ZipArchiveReader {
         while !done {
             let toRead = Int(min(remaining, UInt64(inCap)))
             let chunk = toRead > 0 ? handle.readData(ofLength: toRead) : Data()
+            if toRead > 0 && chunk.isEmpty {
+                // Truncated compressed stream — abort instead of spinning infinitely
+                throw ZipError.invalidArchive
+            }
             remaining -= UInt64(chunk.count)
             let isEOF = remaining == 0
 
@@ -258,8 +305,8 @@ enum ZipArchiveReader {
                     let produced = outCap - dummyStream.dst_size
                     if produced > 0 {
                         totalWritten += UInt64(produced)
-                        let suspiciousRatio = totalWritten > 200_000_000 && entry.compressedSize > 0 && (totalWritten / max(entry.compressedSize, 1)) > 250
-                        if totalWritten > maxUncompressedBytes || suspiciousRatio {
+                        let suspiciousRatio = totalWritten > 32_000_000 && entry.compressedSize > 0 && (totalWritten / max(entry.compressedSize, 1)) > 200
+                        if totalWritten > effectiveMaxBytes || suspiciousRatio {
                             exceededLimit = true
                             return COMPRESSION_STATUS_ERROR
                         }
@@ -291,8 +338,12 @@ enum ZipArchiveReader {
         return outURL
     }
 
-    static func readEntryData(_ entry: EntryInfo, from zipURL: URL) throws -> Data {
-        let tmp = try extractEntryToTempFile(entry, from: zipURL)
+    static func readEntryData(
+        _ entry: EntryInfo,
+        from zipURL: URL,
+        maxBytes: UInt64 = maxInMemoryEntryBytes
+    ) throws -> Data {
+        let tmp = try extractEntryToTempFile(entry, from: zipURL, maxBytes: maxBytes)
         defer { try? FileManager.default.removeItem(at: tmp) }
         return try Data(contentsOf: tmp)
     }

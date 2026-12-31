@@ -129,6 +129,7 @@ enum ZeppExportImporter {
         var namedCsvs: [(String, Data)] = []
         var sawEncryptedZip = false
 
+        var totalCsvBytes: UInt64 = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -136,8 +137,17 @@ enum ZeppExportImporter {
             if name.lowercased().hasSuffix(".zip") {
                 if let entries = try? ZipArchiveReader.listEntries(in: url) {
                     var failedCsvReads = 0
+                    var seenOffsets = Set<UInt64>()
                     for entry in entries where entry.name.lowercased().hasSuffix(".csv") {
-                        if let data = try? ZipArchiveReader.readEntryData(entry, from: url) {
+                        guard namedCsvs.count < ZipArchiveReader.maxCsvEntriesPerArchive else { break }
+                        guard seenOffsets.insert(entry.localHeaderOffset).inserted else { continue }
+                        let remainingBudget = totalCsvBytes < ZipArchiveReader.maxCumulativeCsvBytes
+                            ? (ZipArchiveReader.maxCumulativeCsvBytes - totalCsvBytes)
+                            : 0
+                        guard remainingBudget > 0 else { break }
+                        let perFileMax = min(ZipArchiveReader.maxInMemoryEntryBytes, remainingBudget)
+                        if let data = try? ZipArchiveReader.readEntryData(entry, from: url, maxBytes: perFileMax) {
+                            totalCsvBytes += UInt64(data.count)
                             namedCsvs.append((entry.name, data))
                         } else {
                             failedCsvReads += 1
@@ -147,8 +157,16 @@ enum ZeppExportImporter {
                         sawEncryptedZip = true
                     }
                 }
-            } else if let data = try? Data(contentsOf: url) {
-                namedCsvs.append((name, data))
+            } else {
+                guard namedCsvs.count < ZipArchiveReader.maxCsvEntriesPerArchive else { break }
+                if let sz = AppSecurityGuard.fileSizeBytes(at: url),
+                   sz > 0,
+                   UInt64(sz) <= ZipArchiveReader.maxInMemoryEntryBytes,
+                   totalCsvBytes + UInt64(sz) <= ZipArchiveReader.maxCumulativeCsvBytes,
+                   let data = try? Data(contentsOf: url) {
+                    totalCsvBytes += UInt64(data.count)
+                    namedCsvs.append((name, data))
+                }
             }
         }
 

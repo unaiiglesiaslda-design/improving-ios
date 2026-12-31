@@ -652,7 +652,14 @@ struct WhoopDualSensorHubCard: View {
                     .lineLimit(1)
                 Spacer()
                 Button {
-                    UIPasteboard.general.string = store.exportDualSensorDiagnosticsJson()
+                    let diagJson = store.exportDualSensorDiagnosticsJson()
+                    UIPasteboard.general.setItems(
+                        [[UTType.plainText.identifier: diagJson]],
+                        options: [
+                            .localOnly: true,
+                            .expirationDate: Date().addingTimeInterval(120)
+                        ]
+                    )
                     AppHaptics.lightImpact()
                     diagnosticCopied = true
                 } label: {
@@ -3299,7 +3306,14 @@ struct HelioStrapHubCard: View {
                             .lineLimit(1)
                         Spacer()
                         Button {
-                            UIPasteboard.general.string = store.exportDualSensorDiagnosticsJson()
+                            let diagJson = store.exportDualSensorDiagnosticsJson()
+                            UIPasteboard.general.setItems(
+                                [[UTType.plainText.identifier: diagJson]],
+                                options: [
+                                    .localOnly: true,
+                                    .expirationDate: Date().addingTimeInterval(120)
+                                ]
+                            )
                             AppHaptics.lightImpact()
                             diagnosticCopied = true
                         } label: {
