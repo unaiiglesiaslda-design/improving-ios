@@ -1115,6 +1115,15 @@ struct BiologiaScreen: View {
         leanSeries: [Double],
         vo2Series: [Double]
     ) -> some View {
+        let hasAnyOtherRow = store.latestBodyWeightKg != nil
+            || store.dataAvailability.hasHrvData || meanHrv != nil
+            || store.dataAvailability.hasRestingHrData || meanRhr != nil
+            || store.latestBodyFatPct != nil
+            || store.latestLeanMassKg != nil
+            || vo2Val != nil
+            || store.latestBloodPressure != nil
+
+        if hasAnyOtherRow || !hasBioBase {
         AiSurfaceCard(cornerRadius: 24) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Otros biomarcadores")
@@ -1215,6 +1224,7 @@ struct BiologiaScreen: View {
                 }
             }
             .padding(16)
+        }
         }
     }
 

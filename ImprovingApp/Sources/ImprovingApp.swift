@@ -47,7 +47,7 @@ struct ImprovingApp: App {
 
     @UIApplicationDelegateAdaptor(ImprovingAppDelegate.self) private var appDelegate
     private let store: ImprovingStore
-    private let lockManager = AppBiometricLockManager.shared
+    private let lockManager: AppBiometricLockManager
     @Environment(\.scenePhase) private var scenePhase
 
     private static var bgRefreshId: String {
@@ -57,6 +57,7 @@ struct ImprovingApp: App {
     init() {
         _ = Self.earlySecurityBootstrap
         self.store = ImprovingStore.shared
+        self.lockManager = AppBiometricLockManager.shared
         LocalNotificationManager.shared.registerDelegate()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.bgRefreshId, using: nil) { task in
             guard let refreshTask = task as? BGAppRefreshTask else {

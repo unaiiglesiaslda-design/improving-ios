@@ -1082,6 +1082,7 @@ final class ImprovingStore {
             cachedStrapFitReports.removeAll(keepingCapacity: true)
             cachedHealthMonitorSeries.removeAll(keepingCapacity: true)
             cachedIntradayHrSummaries.removeAll(keepingCapacity: true)
+            cachedResolvedWristTempDeltas.removeAll(keepingCapacity: true)
         }
 
         let globFp = "\(bioFp)#\(stamp.fitGen)#\(stamp.nutGen)#\(stamp.jourGen)#\(stamp.biologyGen)#\(stamp.weatherGen)#\(stamp.dataRev)"
