@@ -75,6 +75,7 @@ struct LiveWorkoutSessionScreen: View {
                         .padding(.top, 8)
                         .padding(.bottom, 22)
                     }
+                    .scrollDismissesKeyboard(.interactively)
 
                     bottomControlDock
                 }
@@ -86,6 +87,7 @@ struct LiveWorkoutSessionScreen: View {
                 }
             }
         }
+        .keyboardDoneToolbar()
         .sheet(isPresented: $showExerciseLoggerSheet) {
             LiveExerciseLoggerSheet(
                 store: store,
@@ -509,9 +511,15 @@ struct LiveWorkoutSessionScreen: View {
                         accent: DetailSemanticColors.hrCoral
                     )
                 }
-                RestTimerCardView(timer: store.restTimer) {
-                    store.toggleRestTimer()
-                }
+                RestTimerCardView(
+                    timer: store.restTimer,
+                    onToggle: { store.toggleRestTimer() },
+                    onSetDuration: { store.setRestTimerDuration($0) },
+                    onAdjustRemaining: { store.adjustActiveRestTimer(deltaSeconds: $0) },
+                    onReset: { store.resetRestTimer() },
+                    showAutoStartToggle: true,
+                    onToggleAutoStart: { store.setRestTimerAutoStart($0) }
+                )
             }
 
         case .cardioIntervals:

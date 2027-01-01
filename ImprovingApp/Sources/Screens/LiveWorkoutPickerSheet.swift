@@ -5,7 +5,7 @@ import SwiftUI
 struct LiveWorkoutPickerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
-    let onStartActivity: (AppleWorkoutActivityDefinition, Bool, Double) -> Void
+    let onStartActivity: (AppleWorkoutActivityDefinition, Bool, Double, Bool) -> Void
     let onOpenExerciseLoggerStandalone: () -> Void
     let onClose: () -> Void
 
@@ -13,6 +13,7 @@ struct LiveWorkoutPickerSheet: View {
     @State private var selectedActivity: AppleWorkoutActivityDefinition = AppleWorkoutActivityCatalog.defaultStrength
     @State private var gpsEnabled: Bool = false
     @State private var poolLengthMeters: Double = 25.0
+    @State private var launchOnAppleWatch: Bool = true
     @State private var expandedCategories: Set<WorkoutActivityCategory> = []
 
     private var live: LiveWorkoutCoordinator { store.liveWorkout }
@@ -47,6 +48,10 @@ struct LiveWorkoutPickerSheet: View {
         .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .onAppear {
             poolLengthMeters = live.poolLengthMeters
+            let watchReady = WatchConnectivityBridge.shared.canDeliverToWatch
+            let strapReady = AppDistributionChannel.supportsProprietaryWearableProtocols && (store.whoopConnected || store.helioConnected)
+            let watchRecentlyWorn = store.lastWatchWornSignalEpoch.map { Date().timeIntervalSince1970 - $0 < 20 * 60 } ?? false
+            launchOnAppleWatch = watchReady && !(strapReady && store.activeLiveBandHrBpm != nil && !watchRecentlyWorn)
             if let firstRecent = live.recentActivityIds.first,
                let def = AppleWorkoutActivityCatalog.definition(forId: firstRecent) {
                 selectActivity(def)
@@ -394,16 +399,26 @@ struct LiveWorkoutPickerSheet: View {
 
     private func bottomLaunchDock(dark: Bool) -> some View {
         let watchReady = WatchConnectivityBridge.shared.canDeliverToWatch
+        let strapLabel: String? = {
+            if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                if store.whoopConnected { return "WHOOP BLE" }
+                if store.helioConnected { return "Helio Strap" }
+                return nil
+            }
+            return store.helioConnected ? "Sensor BLE" : nil
+        }()
         let targetRange = LiveWorkoutCoordinator.optimalStrainTarget(
             forRecoveryPct: store.validRecoveryPct(for: store.currentDaySummary) ?? 65
         )
         let sensorText: String = {
-            if watchReady {
-                return "Apple Watch · Se abrirá al iniciar"
+            if watchReady && launchOnAppleWatch {
+                return "Apple Watch · Se abrirá en tu reloj"
             }
-            if AppDistributionChannel.supportsProprietaryWearableProtocols {
-                if store.whoopConnected { return "WHOOP BLE · FC en directo" }
-                if store.helioConnected { return "Helio Strap · FC en directo" }
+            if let strap = strapLabel {
+                if let bpm = store.activeLiveBandHrBpm {
+                    return "\(strap) · \(bpm) ppm en directo"
+                }
+                return "\(strap) · FC en directo (sin Watch)"
             }
             return gpsEnabled ? "iPhone · GPS en directo" : "iPhone · Cronómetro y esfuerzo"
         }()
@@ -430,7 +445,7 @@ struct LiveWorkoutPickerSheet: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(watchReady ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent)
+                    .fill((watchReady && launchOnAppleWatch) || strapLabel != nil ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent)
                     .frame(width: 7, height: 7)
                 Text(sensorText)
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
@@ -440,6 +455,18 @@ struct LiveWorkoutPickerSheet: View {
                     Text("Ejercicios aparte")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .foregroundColor(AiRedesignPalette.textMuted)
+                }
+            }
+
+            // When BOTH Apple Watch AND a BLE strap (Helio/WHOOP in TestFlight) are available, let user pick in 1 tap
+            if watchReady, let strap = strapLabel {
+                HStack(spacing: 6) {
+                    sourceChoiceChip(title: "Apple Watch", icon: "applewatch", selected: launchOnAppleWatch) {
+                        launchOnAppleWatch = true
+                    }
+                    sourceChoiceChip(title: strap, icon: "bolt.heart.fill", selected: !launchOnAppleWatch) {
+                        launchOnAppleWatch = false
+                    }
                 }
             }
 
@@ -485,7 +512,7 @@ struct LiveWorkoutPickerSheet: View {
 
             Button {
                 AppHaptics.mediumImpact()
-                onStartActivity(selectedActivity, gpsEnabled, poolLengthMeters)
+                onStartActivity(selectedActivity, gpsEnabled, poolLengthMeters, watchReady && launchOnAppleWatch)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "play.fill")
@@ -516,6 +543,25 @@ struct LiveWorkoutPickerSheet: View {
     }
 
     // MARK: - Helpers
+
+    private func sourceChoiceChip(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+            }
+            .foregroundColor(selected ? .white : AiRedesignPalette.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7.5)
+            .background(Capsule().fill(selected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedTile))
+        }
+        .buttonStyle(.plain)
+    }
 
     private func selectActivity(_ act: AppleWorkoutActivityDefinition) {
         selectedActivity = act

@@ -40,8 +40,34 @@ struct DerivedObservationDomains: OptionSet {
 @MainActor
 @Observable
 final class RestTimerState {
+    private static let defaultDurationKey = "improving.rest_timer.default_seconds.v1"
+    private static let autoStartKey = "improving.rest_timer.auto_start.v1"
+
     var isRunning: Bool = false
+    var defaultDurationSeconds: Int = 90
     var secondsRemaining: Int = 90
+    var autoStartAfterSet: Bool = false
+
+    init() {
+        let saved = UserDefaults.standard.integer(forKey: Self.defaultDurationKey)
+        let clamped = saved >= 10 && saved <= 600 ? saved : 90
+        self.defaultDurationSeconds = clamped
+        self.secondsRemaining = clamped
+        self.autoStartAfterSet = UserDefaults.standard.bool(forKey: Self.autoStartKey)
+    }
+
+    func persistDefaults() {
+        UserDefaults.standard.set(defaultDurationSeconds, forKey: Self.defaultDurationKey)
+        UserDefaults.standard.set(autoStartAfterSet, forKey: Self.autoStartKey)
+    }
+
+    var formattedDefaultLabel: String {
+        let s = defaultDurationSeconds
+        if s < 60 { return "\(s) s" }
+        let m = s / 60
+        let rem = s % 60
+        return rem == 0 ? "\(m) min" : String(format: "%d:%02d", m, rem)
+    }
 }
 
 /// High-frequency live BLE heart-rate, packet counter, connection detail & logs isolated from `ImprovingStore`
@@ -1855,7 +1881,7 @@ final class ImprovingStore {
         }
         guard !counts.isEmpty else { return (0, false, nil) }
         let avg = Double(counts.reduce(0, +)) / Double(counts.count)
-        let isHelioRecent = recent.contains {
+        let isHelioRecent = AppDistributionChannel.supportsProprietaryWearableProtocols && recent.contains {
             ($0.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
             || ($0.hrvMethodLabel?.uppercased().contains("HELIO") == true)
             || ($0.sleepSourceLabel?.uppercased().contains("HELIO") == true)

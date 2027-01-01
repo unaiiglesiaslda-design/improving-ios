@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Dedicated, separate Exercise Logger screen with two clean modes:
 /// - **Modo Normal** (default): free-text exercise name interpreted automatically by AI (on-device Apple Intelligence
@@ -23,17 +24,54 @@ struct LiveExerciseLoggerSheet: View {
     @State private var isInterpreting: Bool = false
     @State private var interpretTask: Task<Void, Never>? = nil
 
-    @State private var weightKg: Double = 20.0
-    @State private var repsCount: Int = 10
-    @State private var durationSeconds: Int = 45
+    @State private var weightText: String = "20"
+    @State private var repsText: String = "10"
+    @State private var durationText: String = "45"
 
     // Standalone session state (when opened from Fitness without an active live workout)
     @State private var standaloneTitle: String = "Sesión de fuerza"
-    @State private var standaloneDurationMin: Int = 45
+    @State private var standaloneDurationText: String = "45"
     @State private var standaloneRpe: Int = 7
     @State private var standaloneExercises: [WorkoutExerciseEntry] = []
 
-    @FocusState private var isNameFocused: Bool
+    private enum InputFieldFocus: Hashable {
+        case exerciseName
+        case weight
+        case repsOrDuration
+        case standaloneDuration
+    }
+    @FocusState private var focusedField: InputFieldFocus?
+
+    private var parsedWeightKg: Double {
+        let norm = weightText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(norm), v >= 0 else { return 0.0 }
+        return min((v * 2.0).rounded() / 2.0, 500.0)
+    }
+
+    private var parsedRepsCount: Int {
+        let digits = repsText.filter(\.isNumber)
+        return min(max(Int(digits) ?? 0, 0), 500)
+    }
+
+    private var parsedDurationSeconds: Int {
+        let digits = durationText.filter(\.isNumber)
+        return min(max(Int(digits) ?? 0, 0), 3600)
+    }
+
+    private var parsedStandaloneDurationMin: Int {
+        let digits = standaloneDurationText.filter(\.isNumber)
+        return min(max(Int(digits) ?? 45, 5), 240)
+    }
+
+    private static func formatWeightForField(_ kg: Double) -> String {
+        if kg <= 0 { return "" }
+        if kg.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(kg))"
+        }
+        return String(format: "%.1f", locale: AppFormatters.esLocale, kg)
+    }
 
     private var live: LiveWorkoutCoordinator { store.liveWorkout }
 
@@ -67,9 +105,9 @@ struct LiveExerciseLoggerSheet: View {
                 trackingMode = last.trackingMode
                 detectedMuscles = last.muscleBreakdown
                 if let lastSet = last.sets.last {
-                    weightKg = lastSet.weightKg
-                    repsCount = lastSet.reps ?? 10
-                    durationSeconds = lastSet.durationSeconds ?? 45
+                    weightText = Self.formatWeightForField(lastSet.weightKg)
+                    repsText = "\(lastSet.reps ?? 10)"
+                    durationText = "\(lastSet.durationSeconds ?? 45)"
                 }
             }
         }
@@ -192,13 +230,13 @@ struct LiveExerciseLoggerSheet: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Modo Normal (AI Interpreter + Unilateral/Bilateral Guidance + Clean Set Builder)
+    // MARK: - Modo Normal (AI Interpreter + Unilateral/Bilateral Guidance + Clean Keyboard Set Builder)
 
     private func normalModeBody(dark: Bool) -> some View {
         let resolvedName = canonicalName.isEmpty ? exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines) : canonicalName
         let perfSnap = resolvedName.isEmpty ? nil : store.exercisePerformanceSnapshot(for: resolvedName)
         let recentSuggestions = recentExerciseSuggestions()
-        let seriesVolumeKg = trackingMode == .reps ? Int((weightKg * Double(repsCount)).rounded()) : 0
+        let seriesVolumeKg = trackingMode == .reps ? Int((parsedWeightKg * Double(parsedRepsCount)).rounded()) : 0
 
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
@@ -210,9 +248,15 @@ struct LiveExerciseLoggerSheet: View {
 
                 lateralityAndSetBuilderCard(dark: dark, seriesVolumeKg: seriesVolumeKg)
 
-                RestTimerCardView(timer: store.restTimer) {
-                    store.toggleRestTimer()
-                }
+                RestTimerCardView(
+                    timer: store.restTimer,
+                    onToggle: { store.toggleRestTimer() },
+                    onSetDuration: { store.setRestTimerDuration($0) },
+                    onAdjustRemaining: { store.adjustActiveRestTimer(deltaSeconds: $0) },
+                    onReset: { store.resetRestTimer() },
+                    showAutoStartToggle: true,
+                    onToggleAutoStart: { store.setRestTimerAutoStart($0) }
+                )
 
                 if !currentExercises.isEmpty {
                     loggedExercisesSection
@@ -225,6 +269,28 @@ struct LiveExerciseLoggerSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 30)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if focusedField == .weight {
+                    Button(trackingMode == .reps ? "Ir a reps →" : "Ir a tiempo →") {
+                        focusedField = .repsOrDuration
+                    }
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                } else if focusedField == .repsOrDuration {
+                    Button("← Peso") {
+                        focusedField = .weight
+                    }
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                }
+                Spacer()
+                Button("Listo") {
+                    focusedField = nil
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+            }
         }
     }
 
@@ -258,9 +324,10 @@ struct LiveExerciseLoggerSheet: View {
                     TextField("Ej. Press banca, Remo unilateral, Búlgaras…", text: $exerciseInput)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundColor(AiRedesignPalette.textPrimary)
-                        .focused($isNameFocused)
+                        .focused($focusedField, equals: .exerciseName)
                         .submitLabel(.done)
                         .onSubmit {
+                            focusedField = nil
                             triggerExerciseInterpretation()
                         }
                         .padding(.horizontal, 13)
@@ -269,7 +336,7 @@ struct LiveExerciseLoggerSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                     Button {
-                        isNameFocused = false
+                        focusedField = nil
                         triggerExerciseInterpretation()
                     } label: {
                         Image(systemName: "sparkles")
@@ -289,7 +356,7 @@ struct LiveExerciseLoggerSheet: View {
                                 Button(sug) {
                                     AppHaptics.selection()
                                     exerciseInput = sug
-                                    isNameFocused = false
+                                    focusedField = nil
                                     triggerExerciseInterpretation()
                                 }
                                 .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -405,75 +472,80 @@ struct LiveExerciseLoggerSheet: View {
                 .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(latTint.opacity(0.11)))
                 .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(latTint.opacity(0.28), lineWidth: 0.7))
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(isUnilateral ? "Peso total (kg)" : "Peso (kg)")
-                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                            .foregroundColor(AiRedesignPalette.textPrimary)
-                        Spacer()
-                        Text(weightKg == 0 ? "Peso corporal" : "\(String(format: "%.1f", locale: AppFormatters.esLocale, weightKg)) kg")
-                            .font(.system(size: 18, weight: .heavy, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(AiRedesignPalette.textPrimary)
-                    }
+                // Direct Native Keyboard Inputs: Weight (kg) & Reps / Time side-by-side
+                HStack(spacing: 10) {
+                    // Weight input box (.decimalPad)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(isUnilateral ? "PESO TOTAL (KG)" : "PESO (KG)")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
 
-                    HStack(spacing: 7) {
-                        quickDeltaChip("-5") { weightKg = max(0, weightKg - 5) }
-                        quickDeltaChip("-2,5") { weightKg = max(0, weightKg - 2.5) }
-                        quickDeltaChip("+2,5") { weightKg = min(500, weightKg + 2.5) }
-                        quickDeltaChip("+5") { weightKg = min(500, weightKg + 5) }
-                        quickDeltaChip("+10") { weightKg = min(500, weightKg + 10) }
-                    }
-                }
-
-                Divider().background(AiRedesignPalette.divider)
-
-                if trackingMode == .reps {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(isUnilateral ? "Reps totales (ambos lados)" : "Repeticiones")
-                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                            Spacer()
-                            Text("\(repsCount)")
-                                .font(.system(size: 20, weight: .heavy, design: .rounded))
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            TextField("0", text: $weightText)
+                                .keyboardType(.decimalPad)
+                                .focused($focusedField, equals: .weight)
+                                .font(.system(size: 24, weight: .heavy, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("kg")
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textMuted)
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(focusedField == .weight ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedBorder, lineWidth: focusedField == .weight ? 1.2 : 0.7)
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
 
-                        HStack(spacing: 7) {
-                            quickDeltaChip("-2") { repsCount = max(1, repsCount - 2) }
-                            quickDeltaChip("-1") { repsCount = max(1, repsCount - 1) }
-                            quickDeltaChip("+1") { repsCount = min(200, repsCount + 1) }
-                            quickDeltaChip("+2") { repsCount = min(200, repsCount + 2) }
-                            if isUnilateral {
-                                Button("×2 lados") {
+                    // Reps or Duration input box (.numberPad)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(trackingMode == .reps
+                             ? (isUnilateral ? "REPS TOTALES" : "REPETICIONES")
+                             : "TIEMPO (SEG)")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            TextField(trackingMode == .reps ? "10" : "45", text: trackingMode == .reps ? $repsText : $durationText)
+                                .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .repsOrDuration)
+                                .font(.system(size: 24, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+
+                            if trackingMode == .reps && isUnilateral {
+                                Button("×2") {
                                     AppHaptics.selection()
-                                    repsCount = min(200, repsCount * 2)
+                                    let doubled = min(max(parsedRepsCount, 1) * 2, 500)
+                                    repsText = "\(doubled)"
                                 }
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .font(.system(size: 11.5, weight: .heavy, design: .rounded))
                                 .foregroundColor(DetailSemanticColors.strainWarm)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 4)
                                 .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.16)))
                                 .buttonStyle(.plain)
+                            } else {
+                                Text(trackingMode == .reps ? "reps" : "seg")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(focusedField == .repsOrDuration ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedBorder, lineWidth: focusedField == .repsOrDuration ? 1.2 : 0.7)
+                        )
                     }
-                } else {
-                    HStack {
-                        Text("Tiempo de la serie")
-                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                            .foregroundColor(AiRedesignPalette.textPrimary)
-                        Spacer()
-                        quickDeltaChip("-15s") { durationSeconds = max(5, durationSeconds - 15) }
-                        Text("\(durationSeconds) s")
-                            .font(.system(size: 17, weight: .heavy, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(AiRedesignPalette.textPrimary)
-                            .frame(minWidth: 52)
-                        quickDeltaChip("+15s") { durationSeconds = min(600, durationSeconds + 15) }
-                    }
+                    .frame(maxWidth: .infinity)
                 }
 
                 HStack {
@@ -482,9 +554,14 @@ struct LiveExerciseLoggerSheet: View {
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(AiRedesignPalette.textSecondary)
+                    } else if parsedWeightKg == 0 && trackingMode == .reps {
+                        Text("Sin carga externa (peso corporal)")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                     Spacer()
                     Button {
+                        focusedField = nil
                         addCurrentSet()
                     } label: {
                         HStack(spacing: 6) {
@@ -501,7 +578,11 @@ struct LiveExerciseLoggerSheet: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(
+                        exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || (trackingMode == .reps && parsedRepsCount <= 0)
+                        || (trackingMode == .time && parsedDurationSeconds <= 0)
+                    )
                 }
             }
             .padding(16)
@@ -521,13 +602,24 @@ struct LiveExerciseLoggerSheet: View {
                     .padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
                 HStack {
-                    Text("Duración: \(standaloneDurationMin) min")
+                    Text("Duración (min)")
                         .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
                         .foregroundColor(AiRedesignPalette.textPrimary)
                     Spacer()
-                    quickDeltaChip("-5m") { standaloneDurationMin = max(5, standaloneDurationMin - 5) }
-                    quickDeltaChip("+5m") { standaloneDurationMin = min(240, standaloneDurationMin + 5) }
+                    TextField("45", text: $standaloneDurationText)
+                        .keyboardType(.numberPad)
+                        .focused($focusedField, equals: .standaloneDuration)
+                        .multilineTextAlignment(.trailing)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .frame(width: 68)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    Text("min")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                 }
             }
             .padding(14)
@@ -651,23 +743,6 @@ struct LiveExerciseLoggerSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func quickDeltaChip(_ label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            Text(label)
-                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(AiRedesignPalette.textPrimary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AiRedesignPalette.nestedTile))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.6))
-        }
-        .buttonStyle(.plain)
-    }
-
     private func triggerExerciseInterpretation() {
         let raw = exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
@@ -688,10 +763,10 @@ struct LiveExerciseLoggerSheet: View {
 
         let snap = store.exercisePerformanceSnapshot(for: localProfile.canonicalName)
         if snap.totalHistoricalSets > 0 {
-            weightKg = snap.suggestedWeightKg
-            repsCount = snap.suggestedReps
+            weightText = Self.formatWeightForField(snap.suggestedWeightKg)
+            repsText = "\(snap.suggestedReps)"
         } else if let extractedW = localProfile.extractedWeightKg, extractedW > 0 {
-            weightKg = extractedW
+            weightText = Self.formatWeightForField(extractedW)
         }
 
         // Async AI refinement (strictly App Store compliant: on-device Apple Intelligence in -DAPP_STORE,
@@ -734,6 +809,9 @@ struct LiveExerciseLoggerSheet: View {
         let nameToUse = (canonicalName.isEmpty ? exerciseInput : canonicalName)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !nameToUse.isEmpty else { return }
+        let finalWeight = parsedWeightKg
+        let finalReps = max(parsedRepsCount, 1)
+        let finalDur = max(parsedDurationSeconds, 5)
         let muscles = detectedMuscles.isEmpty
             ? GeminiCoachService.inferBiomechanicalMuscles(for: nameToUse)
             : detectedMuscles
@@ -742,9 +820,9 @@ struct LiveExerciseLoggerSheet: View {
             live.addNormalExerciseSet(
                 exerciseName: nameToUse,
                 trackingMode: trackingMode,
-                weightKg: weightKg,
-                reps: trackingMode == .reps ? repsCount : nil,
-                durationSeconds: trackingMode == .time ? durationSeconds : nil,
+                weightKg: finalWeight,
+                reps: trackingMode == .reps ? finalReps : nil,
+                durationSeconds: trackingMode == .time ? finalDur : nil,
                 isUnilateral: isUnilateral,
                 muscleBreakdown: muscles,
                 aiExplanation: aiCue,
@@ -752,9 +830,9 @@ struct LiveExerciseLoggerSheet: View {
             )
         } else {
             let newSet = WorkoutExerciseSetEntry(
-                weightKg: max((weightKg * 2.0).rounded() / 2.0, 0),
-                reps: trackingMode == .reps ? max(repsCount, 1) : nil,
-                durationSeconds: trackingMode == .time ? max(durationSeconds, 5) : nil,
+                weightKg: finalWeight,
+                reps: trackingMode == .reps ? finalReps : nil,
+                durationSeconds: trackingMode == .time ? finalDur : nil,
                 setKind: .effective,
                 completed: true
             )
@@ -774,6 +852,9 @@ struct LiveExerciseLoggerSheet: View {
                     isUnilateral: isUnilateral
                 ))
             }
+        }
+        if store.restTimer.autoStartAfterSet {
+            store.startRestTimer()
         }
         AppHaptics.success()
     }
@@ -811,10 +892,11 @@ struct LiveExerciseLoggerSheet: View {
             }
         }
         let wid = "manual_ex_\(Int64(Date().timeIntervalSince1970))"
+        let durMin = parsedStandaloneDurationMin
         store.logCompletedStrengthSession(
             title: title,
-            durationMin: standaloneDurationMin,
-            kcal: standaloneDurationMin * 5,
+            durationMin: durMin,
+            kcal: durMin * 5,
             sets: flatSets,
             rpe: standaloneRpe,
             customWorkoutId: wid

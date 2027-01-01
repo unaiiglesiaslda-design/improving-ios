@@ -1569,37 +1569,77 @@ extension ImprovingStore {
         strengthSets.append((UUID().uuidString, exercise, reps, weightKg, false))
     }
 
-    func toggleRestTimer() {
-        restTimerRunning.toggle()
-        timerTask?.cancel()
-        if restTimerRunning {
-            let startSec = restTimerSeconds > 0 ? restTimerSeconds : 90
-            restTimerSeconds = startSec
-            let endDate = Date().addingTimeInterval(TimeInterval(startSec))
-            restTimerEndDate = endDate
-            timerTask = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    guard let self, self.restTimerRunning, let end = self.restTimerEndDate else { break }
-                    let rem = max(Int(ceil(end.timeIntervalSinceNow)), 0)
-                    if self.restTimerSeconds != rem {
-                        self.restTimerSeconds = rem
-                    }
-                    if rem == 0 {
-                        self.restTimerRunning = false
-                        self.restTimerEndDate = nil
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        self.triggerWhoopWorkoutHapticIfEnabled(.restReady)
-                        if !self.whoopConnected && self.helioConnected && self.whoopWorkoutHapticsEnabled {
-                            self.helioBleReader.triggerImmediateAlertHaptic(high: false)
-                        }
-                        break
-                    }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-            }
+    func setRestTimerDuration(_ seconds: Int) {
+        let clamped = min(max(seconds, 10), 600)
+        restTimer.defaultDurationSeconds = clamped
+        restTimer.persistDefaults()
+        if !restTimerRunning {
+            restTimerSeconds = clamped
         } else {
+            startRestTimer(seconds: clamped)
+        }
+    }
+
+    func setRestTimerAutoStart(_ enabled: Bool) {
+        restTimer.autoStartAfterSet = enabled
+        restTimer.persistDefaults()
+    }
+
+    func adjustActiveRestTimer(deltaSeconds: Int) {
+        if restTimerRunning, let end = restTimerEndDate {
+            let nextRem = min(max(Int(ceil(end.timeIntervalSinceNow)) + deltaSeconds, 5), 600)
+            restTimerEndDate = Date().addingTimeInterval(TimeInterval(nextRem))
+            restTimerSeconds = nextRem
+        } else {
+            setRestTimerDuration(restTimer.defaultDurationSeconds + deltaSeconds)
+        }
+    }
+
+    func resetRestTimer() {
+        timerTask?.cancel()
+        restTimerRunning = false
+        restTimerEndDate = nil
+        restTimerSeconds = restTimer.defaultDurationSeconds
+    }
+
+    func startRestTimer(seconds: Int? = nil) {
+        timerTask?.cancel()
+        let startSec = seconds.map { min(max($0, 1), 600) } ?? min(max(restTimer.defaultDurationSeconds, 10), 600)
+        restTimerRunning = true
+        restTimerSeconds = startSec
+        let endDate = Date().addingTimeInterval(TimeInterval(startSec))
+        restTimerEndDate = endDate
+        timerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.restTimerRunning, let end = self.restTimerEndDate else { break }
+                let rem = max(Int(ceil(end.timeIntervalSinceNow)), 0)
+                if self.restTimerSeconds != rem {
+                    self.restTimerSeconds = rem
+                }
+                if rem == 0 {
+                    self.restTimerRunning = false
+                    self.restTimerEndDate = nil
+                    self.restTimerSeconds = self.restTimer.defaultDurationSeconds
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    self.triggerWhoopWorkoutHapticIfEnabled(.restReady)
+                    if !self.whoopConnected && self.helioConnected && self.whoopWorkoutHapticsEnabled {
+                        self.helioBleReader.triggerImmediateAlertHaptic(high: false)
+                    }
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    func toggleRestTimer() {
+        if restTimerRunning {
+            timerTask?.cancel()
+            restTimerRunning = false
             restTimerEndDate = nil
-            restTimerSeconds = 90
+        } else {
+            let startSec = restTimerSeconds > 0 ? restTimerSeconds : restTimer.defaultDurationSeconds
+            startRestTimer(seconds: startSec)
         }
     }
 
@@ -1610,6 +1650,7 @@ extension ImprovingStore {
         if rem == 0 {
             restTimerRunning = false
             restTimerEndDate = nil
+            restTimerSeconds = restTimer.defaultDurationSeconds
             timerTask?.cancel()
         }
     }

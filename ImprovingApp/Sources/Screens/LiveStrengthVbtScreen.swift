@@ -307,9 +307,30 @@ struct LiveStrengthVbtScreen: View {
 
     @State private var exerciseInput: String = ""
     @State private var weightInput: Double = 60.0
+    @State private var weightText: String = "60"
     @State private var inspectedSet: InspectedFinishedSetContext? = nil
     @State private var showDiscardConfirm: Bool = false
     @FocusState private var isExerciseFieldFocused: Bool
+    @FocusState private var isWeightFieldFocused: Bool
+
+    private static func formatWeightForInput(_ kg: Double) -> String {
+        if kg <= 0 { return "0" }
+        if kg.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(kg))"
+        }
+        return String(format: "%.1f", locale: AppFormatters.esLocale, kg)
+    }
+
+    private func commitWeightFromText() {
+        let norm = weightText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = min(max(Double(norm) ?? 0.0, 0.0), 500.0)
+        let rounded = (parsed * 2.0).rounded() / 2.0
+        weightInput = rounded
+        weightText = Self.formatWeightForInput(rounded)
+        live.configureExercise(name: exerciseInput, weightKg: rounded, store: store)
+    }
 
     private var live: LiveStrengthSessionController { store.liveStrengthSession }
 
@@ -366,6 +387,8 @@ struct LiveStrengthVbtScreen: View {
             .padding(.bottom, 28)
         }
         .background(BevelColors.canvas.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar()
         .onAppear {
             if !live.isSessionActive {
                 live.startSession(title: "Fuerza funcional", fromWatch: false, store: store)
@@ -375,16 +398,21 @@ struct LiveStrengthVbtScreen: View {
             }
             exerciseInput = live.selectedExerciseName
             weightInput = live.selectedWeightKg
+            weightText = Self.formatWeightForInput(live.selectedWeightKg)
         }
         .onChange(of: live.selectedWeightKg) { _, newW in
             if abs(weightInput - newW) >= 0.1 {
                 weightInput = newW
+                if !isWeightFieldFocused {
+                    weightText = Self.formatWeightForInput(newW)
+                }
             }
         }
         .onChange(of: live.isInterpretingExerciseWithAI) { wasRunning, isRunning in
             if wasRunning && !isRunning {
                 exerciseInput = live.selectedExerciseName
                 weightInput = live.selectedWeightKg
+                weightText = Self.formatWeightForInput(live.selectedWeightKg)
             }
         }
         .onChange(of: live.selectedExerciseName) { _, newName in
@@ -602,6 +630,7 @@ struct LiveStrengthVbtScreen: View {
                             live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
                             exerciseInput = live.selectedExerciseName
                             weightInput = live.selectedWeightKg
+                            weightText = Self.formatWeightForInput(live.selectedWeightKg)
                         }
                         .onChange(of: isExerciseFieldFocused) { _, focused in
                             if !focused {
@@ -622,6 +651,7 @@ struct LiveStrengthVbtScreen: View {
                             live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
                             exerciseInput = live.selectedExerciseName
                             weightInput = live.selectedWeightKg
+                            weightText = Self.formatWeightForInput(live.selectedWeightKg)
                         } label: {
                             HStack(spacing: 4) {
                                 if live.isInterpretingExerciseWithAI {
@@ -725,36 +755,52 @@ struct LiveStrengthVbtScreen: View {
 
                 Divider().background(BevelColors.divider)
 
-                // Weight Stepper Row
-                HStack(spacing: 7) {
-                    VStack(alignment: .leading, spacing: 1) {
+                // Direct Native Keyboard Weight Input
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("PESO ACTUAL")
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(BevelColors.textMuted)
-                        Text(weightInput <= 0 ? "Peso corporal" : String(format: "%.1f kg", locale: AppFormatters.esLocale, weightInput))
-                            .font(ImprovingFont.sectionTitle(18))
-                            .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
+                        Text(weightInput <= 0 ? "0 = Peso corporal" : "Toca para escribir kg")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
                     }
                     Spacer()
-                    if weightInput >= 15 {
-                        weightStepPill("-5") {
-                            weightInput = max(0, weightInput - 5.0)
-                            live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
-                        }
+                    HStack(spacing: 6) {
+                        TextField("0", text: $weightText)
+                            .keyboardType(.decimalPad)
+                            .focused($isWeightFieldFocused)
+                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .multilineTextAlignment(.trailing)
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(width: 82)
+                            .onChange(of: weightText) { _, txt in
+                                let norm = txt
+                                    .replacingOccurrences(of: ",", with: ".")
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                if let val = Double(norm), val >= 0 {
+                                    weightInput = min(val, 500.0)
+                                } else if norm.isEmpty {
+                                    weightInput = 0
+                                }
+                            }
+                            .onChange(of: isWeightFieldFocused) { _, focused in
+                                if !focused {
+                                    commitWeightFromText()
+                                }
+                            }
+                        Text("kg")
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundColor(BevelColors.textSecondary)
                     }
-                    weightStepPill("-2,5") {
-                        weightInput = max(0, weightInput - 2.5)
-                        live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
-                    }
-                    weightStepPill("+2,5") {
-                        weightInput = min(400, weightInput + 2.5)
-                        live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
-                    }
-                    weightStepPill("+5") {
-                        weightInput = min(400, weightInput + 5.0)
-                        live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(isWeightFieldFocused ? BevelColors.emeraldEnd : BevelColors.divider, lineWidth: isWeightFieldFocused ? 1.2 : 0.7)
+                    )
                 }
             }
             .padding(14)
@@ -814,6 +860,10 @@ struct LiveStrengthVbtScreen: View {
                 } else if !live.isRepDetectionArmed {
                     VStack(spacing: 8) {
                         Button {
+                            if isWeightFieldFocused {
+                                isWeightFieldFocused = false
+                            }
+                            commitWeightFromText()
                             live.startSetWithCountdown(store: store)
                         } label: {
                             HStack(spacing: 8) {
@@ -1010,6 +1060,10 @@ struct LiveStrengthVbtScreen: View {
 
                 if !live.currentSetReps.isEmpty {
                     Button {
+                        if isWeightFieldFocused {
+                            isWeightFieldFocused = false
+                        }
+                        commitWeightFromText()
                         _ = live.closeCurrentSetIfNeeded(store: store)
                     } label: {
                         HStack(spacing: 6) {
@@ -1102,6 +1156,7 @@ struct LiveStrengthVbtScreen: View {
                             Button {
                                 live.applySuggestedLoad(store: store)
                                 weightInput = live.selectedWeightKg
+                                weightText = Self.formatWeightForInput(live.selectedWeightKg)
                             } label: {
                                 Text("Aplicar\n\(formatKgEs(est.suggestedLoadKg)) kg")
                                     .font(ImprovingFont.caption(11))
@@ -1198,8 +1253,14 @@ struct LiveStrengthVbtScreen: View {
             ? BevelColors.coralHigh
             : (absAsym >= 6.0 ? BevelColors.amberStart : BevelColors.emeraldEnd)
         let normalizedOffset = min(max(asym / 25.0, -1.0), 1.0)
-        let leftSensorTag = live.whoopWristSide == .left ? "IZQ · WHOOP 100 Hz" : "IZQ · WATCH \(max(live.watchSampleRateHz, 50)) Hz"
-        let rightSensorTag = live.whoopWristSide == .left ? "DER · WATCH \(max(live.watchSampleRateHz, 50)) Hz" : "DER · WHOOP 100 Hz"
+        let supportsProprietary = AppDistributionChannel.supportsProprietaryWearableProtocols
+        let watchHz = max(live.watchSampleRateHz, 50)
+        let leftSensorTag = supportsProprietary
+            ? (live.whoopWristSide == .left ? "IZQ · WHOOP 100 Hz" : "IZQ · WATCH \(watchHz) Hz")
+            : "IZQ · \(watchHz) Hz"
+        let rightSensorTag = supportsProprietary
+            ? (live.whoopWristSide == .left ? "DER · WATCH \(watchHz) Hz" : "DER · WHOOP 100 Hz")
+            : "DER · \(watchHz) Hz"
 
         return BevelCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 10) {
@@ -1207,25 +1268,27 @@ struct LiveStrengthVbtScreen: View {
                     Image(systemName: "arrow.left.and.right.circle.fill")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(live.dualWristFusionActive ? tone : BevelColors.textMuted)
-                    Text("LABORATORIO BILATERAL 200 Hz")
+                    Text(supportsProprietary ? "LABORATORIO BILATERAL 200 Hz" : "SENSOR DE MOVIMIENTO · APPLE WATCH")
                         .font(ImprovingFont.microLabel(10))
                         .foregroundColor(BevelColors.textMuted)
                     Spacer()
-                    Button {
-                        live.toggleWhoopWristSide(store: store)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(live.whoopWristSide.shortConfigLabel)
-                                .font(ImprovingFont.microLabel(9))
+                    if supportsProprietary {
+                        Button {
+                            live.toggleWhoopWristSide(store: store)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(live.whoopWristSide.shortConfigLabel)
+                                    .font(ImprovingFont.microLabel(9))
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(BevelColors.skySoftBg))
                         }
-                        .foregroundColor(BevelColors.skyBlue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.skySoftBg))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if live.dualWristFusionActive || live.liveAsymmetryPct != nil {
@@ -1502,6 +1565,10 @@ struct LiveStrengthVbtScreen: View {
 
     private var actionFooterButtons: some View {
         Button {
+            if isWeightFieldFocused {
+                isWeightFieldFocused = false
+            }
+            commitWeightFromText()
             AppHaptics.success()
             _ = live.finishAndSaveWorkout(into: store)
             onClose()
@@ -1563,22 +1630,6 @@ struct LiveStrengthVbtScreen: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Capsule().fill(active ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
-    }
-
-    private func weightStepPill(_ text: String, action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            Text(text)
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.bold)
-                .foregroundColor(BevelColors.textPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(BevelColors.cardSubtle))
-        }
-        .buttonStyle(.plain)
     }
 
     private func phasePill(_ phase: StrengthRepPhase) -> some View {
@@ -1791,8 +1842,27 @@ struct CompletedSetVbtDetailSheet: View {
 
     @State private var scrubbedIndex: Int? = nil
     @State private var isEditingValues: Bool = false
-    @State private var draftWeightKg: Double
-    @State private var draftReps: Int
+    @State private var draftWeightText: String
+    @State private var draftRepsText: String
+
+    private var parsedDraftWeightKg: Double {
+        let norm = draftWeightText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(norm), v >= 0 else { return 0.0 }
+        return min((v * 2.0).rounded() / 2.0, 500.0)
+    }
+
+    private var parsedDraftReps: Int {
+        let digits = draftRepsText.filter(\.isNumber)
+        return min(max(Int(digits) ?? 1, 1), 500)
+    }
+
+    private static func formatDraftWeight(_ kg: Double) -> String {
+        if kg <= 0 { return "0" }
+        if kg.truncatingRemainder(dividingBy: 1.0) == 0 { return "\(Int(kg))" }
+        return String(format: "%.1f", locale: AppFormatters.esLocale, kg)
+    }
 
     init(
         exerciseName: String,
@@ -1806,8 +1876,8 @@ struct CompletedSetVbtDetailSheet: View {
         self.setEntry = setEntry
         self.onUpdateSet = onUpdateSet
         self.onClose = onClose
-        _draftWeightKg = State(initialValue: setEntry.weightKg)
-        _draftReps = State(initialValue: max(setEntry.reps ?? 1, 1))
+        _draftWeightText = State(initialValue: Self.formatDraftWeight(setEntry.weightKg))
+        _draftRepsText = State(initialValue: "\(max(setEntry.reps ?? 1, 1))")
     }
 
     var body: some View {
@@ -1838,6 +1908,8 @@ struct CompletedSetVbtDetailSheet: View {
                 .padding(.bottom, 28)
             }
             .background(BevelColors.canvas.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneToolbar()
             .navigationTitle("Detalle · Serie \(setNumber)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1846,8 +1918,8 @@ struct CompletedSetVbtDetailSheet: View {
                 }
             }
             .onChange(of: setEntry.id) { _, _ in
-                draftWeightKg = setEntry.weightKg
-                draftReps = max(setEntry.reps ?? 1, 1)
+                draftWeightText = Self.formatDraftWeight(setEntry.weightKg)
+                draftRepsText = "\(max(setEntry.reps ?? 1, 1))"
                 isEditingValues = false
             }
         }
@@ -1861,8 +1933,9 @@ struct CompletedSetVbtDetailSheet: View {
                         Text(exerciseName)
                             .font(ImprovingFont.sectionTitle(18))
                             .foregroundColor(BevelColors.textPrimary)
-                        let wText = draftWeightKg > 0 ? String(format: "%.1f kg × ", locale: AppFormatters.esLocale, draftWeightKg) : "Peso corporal × "
-                        Text("Serie \(setNumber) · \(wText)\(draftReps) reps")
+                        let wVal = parsedDraftWeightKg
+                        let wText = wVal > 0 ? String(format: "%.1f kg × ", locale: AppFormatters.esLocale, wVal) : "Peso corporal × "
+                        Text("Serie \(setNumber) · \(wText)\(parsedDraftReps) reps")
                             .font(ImprovingFont.body(14))
                             .foregroundColor(BevelColors.textSecondary)
                     }
@@ -1880,7 +1953,7 @@ struct CompletedSetVbtDetailSheet: View {
                             Button {
                                 if isEditingValues {
                                     AppHaptics.success()
-                                    onUpdateSet(draftWeightKg, draftReps)
+                                    onUpdateSet(parsedDraftWeightKg, parsedDraftReps)
                                 } else {
                                     AppHaptics.selection()
                                 }
@@ -1904,79 +1977,53 @@ struct CompletedSetVbtDetailSheet: View {
                 if isEditingValues, let onUpdateSet {
                     Divider().background(BevelColors.divider)
                     VStack(spacing: 10) {
-                        HStack {
-                            Text("Peso")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textSecondary)
-                            Spacer()
-                            Button {
-                                AppHaptics.selection()
-                                draftWeightKg = max(0, draftWeightKg - 2.5)
-                            } label: {
-                                Text("-2,5")
-                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 5)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("PESO (KG)")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                HStack(spacing: 5) {
+                                    TextField("0", text: $draftWeightText)
+                                        .keyboardType(.decimalPad)
+                                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text("kg")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
                             }
-                            .buttonStyle(.plain)
-                            Text(draftWeightKg <= 0 ? "Corporal" : String(format: "%.1f kg", locale: AppFormatters.esLocale, draftWeightKg))
-                                .font(ImprovingFont.cardTitle(14))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(minWidth: 64)
-                            Button {
-                                AppHaptics.selection()
-                                draftWeightKg = min(400, draftWeightKg + 2.5)
-                            } label: {
-                                Text("+2,5")
-                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 5)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                            .frame(maxWidth: .infinity)
 
-                        HStack {
-                            Text("Repeticiones")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textSecondary)
-                            Spacer()
-                            Button {
-                                AppHaptics.selection()
-                                draftReps = max(1, draftReps - 1)
-                            } label: {
-                                Text("-1")
-                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 11).padding(.vertical, 5)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("REPETICIONES")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                HStack(spacing: 5) {
+                                    TextField("10", text: $draftRepsText)
+                                        .keyboardType(.numberPad)
+                                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text("reps")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
                             }
-                            .buttonStyle(.plain)
-                            Text("\(draftReps) reps")
-                                .font(ImprovingFont.cardTitle(14))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(minWidth: 64)
-                            Button {
-                                AppHaptics.selection()
-                                draftReps = min(100, draftReps + 1)
-                            } label: {
-                                Text("+1")
-                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 11).padding(.vertical, 5)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                            }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
                         }
 
                         Button {
                             AppHaptics.success()
-                            onUpdateSet(draftWeightKg, draftReps)
+                            onUpdateSet(parsedDraftWeightKg, parsedDraftReps)
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 isEditingValues = false
                             }

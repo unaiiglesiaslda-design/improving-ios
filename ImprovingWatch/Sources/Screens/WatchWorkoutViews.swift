@@ -183,7 +183,7 @@ struct WatchActiveWorkoutView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var wm: WatchWorkoutManager
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
-    @State private var selectedPage: Int = 0
+    @State private var selectedPage: Int = 1
     @State private var crownField: CrownEditField = .weight
     @FocusState private var isCrownFocused: Bool
     @State private var selectedRpe: Int = 7
@@ -195,12 +195,22 @@ struct WatchActiveWorkoutView: View {
     }
 
     var body: some View {
+        let showWristStrengthPage = !wm.startedFromPhone && wm.isStrengthMode && !wm.routineExercises.isEmpty
         TabView(selection: $selectedPage) {
-            // Page 0: Controls (Pause / Finish / Discard)
+            // Page 0: Controls (Pause / Finish / Discard / Water Lock / Lap)
             controlsPage.tag(0)
 
-            // Page 1: Live Telemetry (+ Strength Set Logger when in Strength Mode)
+            // Page 1: Simple, visual main workout display (Duration + Calories + glanceable HR/detail)
             metricsPage.tag(1)
+
+            // Page 2 (optional): Wrist set logger ONLY when starting a Watch-only strength routine
+            if showWristStrengthPage {
+                ScrollView {
+                    strengthBuilderCard
+                        .padding(.horizontal, 4)
+                }
+                .tag(2)
+            }
         }
         .tabViewStyle(.page)
         .onAppear { selectedPage = 1 }
@@ -232,141 +242,133 @@ struct WatchActiveWorkoutView: View {
     }
 
     private var metricsPage: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
-                // Header: Elapsed Time + HR Zone Pill (throttled in AOD / pause to protect battery)
+        let zoneCol = WatchPalette.hrZoneColor(wm.liveZoneIndex)
+        return ZStack {
+            // Clean subtle top aura matching live effort zone
+            RadialGradient(
+                colors: [zoneCol.opacity(isLuminanceReduced ? 0.08 : 0.24), Color.clear],
+                center: .top,
+                startRadius: 6,
+                endRadius: 135
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 6) {
+                // 1. Minimal sport header + sync / pause indicator
+                HStack(spacing: 5) {
+                    Image(systemName: wm.activeActivity.sfSymbol)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(zoneCol)
+                    Text(wm.activeActivity.shortWatchName)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if wm.isPaused {
+                        Text("PAUSA")
+                            .font(.system(size: 8.5, weight: .heavy, design: .rounded))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(WatchPalette.recoveryAmber))
+                    } else if store.isPhoneReachable {
+                        Circle()
+                            .fill(WatchPalette.recoveryGreen)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .padding(.horizontal, 4)
+
+                Spacer(minLength: 2)
+
+                // 2. Main Hero #1 — Workout Duration
                 TimelineView(.periodic(from: .now, by: (wm.isPaused || isLuminanceReduced) ? 15.0 : 1.0)) { _ in
-                    let secs = Int(wm.elapsedSeconds)
-                    HStack {
+                    let secs = max(Int(wm.elapsedSeconds), 0)
+                    VStack(spacing: 1) {
+                        Text("DURACIÓN")
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            .tracking(0.8)
+                            .foregroundColor(WatchPalette.textMuted)
                         Text(formatHMS(secs))
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                            .font(.system(size: 31, weight: .heavy, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(wm.isPaused ? WatchPalette.recoveryAmber : .white)
-                        Spacer()
-                        Text("Z\(wm.liveZoneIndex)")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(WatchPalette.hrZoneColor(wm.liveZoneIndex)))
+                            .minimumScaleFactor(0.75)
+                            .lineLimit(1)
                     }
                 }
 
-                // Live HR + Kcal (+ Distance for outdoor cardio)
-                HStack(spacing: 8) {
+                // 3. Main Hero #2 — Active Calories Burned
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(WatchPalette.strainAmber)
+                    Text("\(wm.activeKcal)")
+                        .font(.system(size: 29, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text("kcal")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchPalette.strainAmber)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(WatchPalette.strainAmber.opacity(0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(WatchPalette.strainAmber.opacity(0.28), lineWidth: 0.7)
+                )
+
+                Spacer(minLength: 2)
+
+                // 4. Clean single-line secondary detail (Live HR + Zone, plus distance/laps/rest when active)
+                HStack(spacing: 6) {
                     HStack(spacing: 3) {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 10.5))
                             .foregroundColor(WatchPalette.recoveryRed)
                         Text(wm.liveHrBpm > 0 ? "\(wm.liveHrBpm)" : "--")
-                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .foregroundColor(.white)
                     }
-                    Spacer()
-                    Text("\(wm.activeKcal) kcal")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(WatchPalette.strainAmber)
-                    if !wm.isStrengthMode && wm.distanceKm > 0.01 {
+
+                    Text("Z\(wm.liveZoneIndex)")
+                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(zoneCol))
+
+                    Spacer(minLength: 2)
+
+                    if wm.restRunning {
+                        Text(String(format: "⏱ %02d:%02d", wm.restSecondsRemaining / 60, wm.restSecondsRemaining % 60))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.recoveryGreen)
+                    } else if wm.activeActivity.isPoolSwim {
+                        Text("\(wm.swimLapsCount) largos")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.hydrationBlue)
+                    } else if wm.distanceKm >= 0.02 {
                         Text(String(format: "%.2f km", wm.distanceKm))
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(WatchPalette.hydrationBlue)
                     }
                 }
-
-                // Live iPhone sync indicator (all sports!)
-                if store.isPhoneReachable {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(WatchPalette.recoveryGreen)
-                            .frame(width: 6, height: 6)
-                        Text(wm.proImuStreamingEnabled ? "iPhone en directo · Pro 100 Hz" : "Sincronizado con iPhone")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(WatchPalette.recoveryGreen)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(WatchPalette.recoveryGreen.opacity(0.14)))
-                }
-
-                // Sport-adaptive extra telemetry (Pool swim / Open water / Manual laps)
-                if wm.activeActivity.isPoolSwim {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(wm.swimLapsCount) largos")
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                            Text("\(Int((wm.distanceKm * 1000).rounded())) m · Piscina \(Int(wm.poolLengthMeters))m")
-                                .font(.system(size: 10, design: .rounded))
-                                .foregroundColor(WatchPalette.textSecondary)
-                        }
-                        Spacer()
-                        Button {
-                            wm.enableWaterLockIfSupported()
-                        } label: {
-                            Image(systemName: "drop.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(WatchPalette.hydrationBlue)
-                                .padding(6)
-                                .background(Circle().fill(WatchPalette.hydrationBlue.opacity(0.18)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(7)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(WatchPalette.cardSurface))
-                } else if !wm.isStrengthMode && wm.activeActivity.supportsManualLaps {
-                    Button {
-                        wm.markManualLap()
-                    } label: {
-                        HStack {
-                            Image(systemName: "flag.fill")
-                                .font(.system(size: 10.5))
-                            Text(wm.manualLapCount > 0 ? "\(wm.activeActivity.lapActionLabel) (\(wm.manualLapCount))" : wm.activeActivity.lapActionLabel)
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if wm.restRunning {
-                    HStack {
-                        Label(
-                            String(format: "%02d:%02d", wm.restSecondsRemaining / 60, wm.restSecondsRemaining % 60),
-                            systemImage: "timer"
-                        )
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(WatchPalette.recoveryGreen)
-                        Spacer()
-                        Button("+15s") { wm.adjustRestTimer(deltaSeconds: 15) }
-                            .font(.system(size: 10, weight: .bold))
-                            .buttonStyle(.bordered)
-                        Button {
-                            wm.stopRestTimer()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(7)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(WatchPalette.recoveryGreen.opacity(0.16)))
-                }
-
-                // Strength Trainer Set Builder (Digital Crown adjustable!)
-                if wm.isStrengthMode {
-                    strengthBuilderCard
-                } else {
-                    Text(wm.workoutTitle)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundColor(WatchPalette.textSecondary)
-                        .padding(.top, 4)
-                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(WatchPalette.cardSurface))
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
     }
 
@@ -552,6 +554,30 @@ struct WatchActiveWorkoutView: View {
                 .buttonStyle(.borderedProminent)
             }
             .disabled(wm.isFinishing)
+
+            if wm.activeActivity.isPoolSwim || wm.activeActivity.isOpenWaterSwim {
+                Button {
+                    wm.enableWaterLockIfSupported()
+                } label: {
+                    Label("Bloqueo agua", systemImage: "drop.fill")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .frame(maxWidth: .infinity)
+                }
+                .tint(WatchPalette.hydrationBlue)
+                .buttonStyle(.bordered)
+            } else if wm.activeActivity.supportsManualLaps {
+                Button {
+                    wm.markManualLap()
+                } label: {
+                    Label(
+                        wm.manualLapCount > 0 ? "\(wm.activeActivity.lapActionLabel) (\(wm.manualLapCount))" : wm.activeActivity.lapActionLabel,
+                        systemImage: "flag.fill"
+                    )
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
 
             Button("Descartar", role: .destructive) {
                 WKInterfaceDevice.current().play(.click)

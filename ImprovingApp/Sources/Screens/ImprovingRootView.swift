@@ -332,11 +332,12 @@ struct ImprovingRootView: View {
         )) {
             LiveWorkoutPickerSheet(
                 store: store,
-                onStartActivity: { activity, gpsOn, poolLen in
+                onStartActivity: { activity, gpsOn, poolLen, useWatch in
                     store.liveWorkout.startFromPhone(
                         activity: activity,
                         gpsEnabled: gpsOn,
                         poolLengthMeters: poolLen,
+                        useAppleWatch: useWatch,
                         store: store
                     )
                     store.showLiveWorkoutPickerModal = false

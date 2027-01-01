@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Interactive Strength & Routine Logger Sheet (Constructor de Fuerza — Light & OLED Dark)
 
@@ -13,14 +14,41 @@ struct StrengthSessionLoggerSheet: View {
     @State private var kcalEstimate: Int = 0
     @State private var setsDraft: [StrengthLoggedSet] = []
     @State private var newExerciseName: String = "Press banca con barra"
-    @State private var newReps: Int = 8
-    @State private var newWeight: Double = 60
+    @State private var newWeightText: String = "60"
+    @State private var newRepsText: String = "8"
     @State private var newMuscle: MuscleGroupKind = .pectorales
     @State private var newSecondaryMuscles: [MuscleGroupKind] = [.triceps, .hombros]
     @State private var newSetKind: StrengthSetKind = .effective
     @State private var newSetRir: Int = 2
     @State private var rpeDraft: Int = 7
     @State private var showCatalogPicker: Bool = false
+
+    private enum BuilderFieldFocus: Hashable {
+        case weight
+        case reps
+    }
+    @FocusState private var builderFocus: BuilderFieldFocus?
+
+    private var parsedWeightKg: Double {
+        let norm = newWeightText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(norm), v >= 0 else { return 0.0 }
+        return min((v * 2.0).rounded() / 2.0, 500.0)
+    }
+
+    private var parsedRepsCount: Int {
+        let digits = newRepsText.filter(\.isNumber)
+        return min(max(Int(digits) ?? 0, 1), 200)
+    }
+
+    private static func formatWeightText(_ kg: Double) -> String {
+        if kg <= 0 { return "0" }
+        if kg.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(kg))"
+        }
+        return String(format: "%.1f", locale: AppFormatters.esLocale, kg)
+    }
 
     var body: some View {
         let _ = colorScheme
@@ -151,10 +179,16 @@ struct StrengthSessionLoggerSheet: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 3. Rest timer card
-                    RestTimerCardView(timer: store.restTimer) {
-                        store.toggleRestTimer()
-                    }
+                    // 3. Editable Rest timer card
+                    RestTimerCardView(
+                        timer: store.restTimer,
+                        onToggle: { store.toggleRestTimer() },
+                        onSetDuration: { store.setRestTimerDuration($0) },
+                        onAdjustRemaining: { store.adjustActiveRestTimer(deltaSeconds: $0) },
+                        onReset: { store.resetRestTimer() },
+                        showAutoStartToggle: true,
+                        onToggleAutoStart: { store.setRestTimerAutoStart($0) }
+                    )
 
                     // 4. Add exercise set builder with Searchable Catalog, PR/1RM & Progressive Overload
                     AiSurfaceCard(cornerRadius: 22) {
@@ -233,40 +267,81 @@ struct StrengthSessionLoggerSheet: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
                             }
 
+                            // Direct Native Keyboard Inputs for Weight & Reps
                             HStack(spacing: 10) {
-                                compactCapsuleStepper(
-                                    onMinus: { newReps = max(1, newReps - 1) },
-                                    onPlus: { newReps = min(50, newReps + 1) }
-                                )
-                                Text("\(newReps) reps · \(String(format: "%.1f", locale: AppFormatters.esLocale, newWeight)) kg")
-                                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundColor(AiRedesignPalette.textPrimary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                Spacer(minLength: 4)
-                                let live1RM = newReps <= 1 ? newWeight : newWeight * (1.0 + Double(min(newReps, 20)) / 30.0)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("PESO (KG)")
+                                        .font(ImprovingFont.microLabel(10))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                    HStack(spacing: 6) {
+                                        TextField("0", text: $newWeightText)
+                                            .keyboardType(.decimalPad)
+                                            .focused($builderFocus, equals: .weight)
+                                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Text("kg")
+                                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                            .strokeBorder(builderFocus == .weight ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedBorder, lineWidth: builderFocus == .weight ? 1.2 : 0.7)
+                                    )
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("REPETICIONES")
+                                        .font(ImprovingFont.microLabel(10))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                    HStack(spacing: 6) {
+                                        TextField("8", text: $newRepsText)
+                                            .keyboardType(.numberPad)
+                                            .focused($builderFocus, equals: .reps)
+                                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Text("reps")
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                            .strokeBorder(builderFocus == .reps ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedBorder, lineWidth: builderFocus == .reps ? 1.2 : 0.7)
+                                    )
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+
+                            HStack(spacing: 8) {
+                                let effectiveReps = parsedRepsCount
+                                let effectiveWeight = parsedWeightKg
+                                let live1RM = effectiveReps <= 1 ? effectiveWeight : effectiveWeight * (1.0 + Double(min(effectiveReps, 20)) / 30.0)
                                 Text("1RM est. \(String(format: "%.1f", locale: AppFormatters.esLocale, live1RM)) kg")
-                                    .font(ImprovingFont.caption(11.5))
+                                    .font(ImprovingFont.caption(12))
                                     .monospacedDigit()
                                     .foregroundColor(live1RM > perfSnap.bestOneRepMaxKg && perfSnap.bestOneRepMaxKg > 0 ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
                                     .lineLimit(1)
-                            }
-
-                            HStack(spacing: 7) {
-                                weightQuickChip("-2,5 kg") { newWeight = max(0, newWeight - 2.5) }
-                                weightQuickChip("+2,5 kg") { newWeight = min(450, newWeight + 2.5) }
-                                weightQuickChip("+5 kg") { newWeight = min(450, newWeight + 5) }
                                 Spacer(minLength: 4)
                                 Button {
+                                    builderFocus = nil
                                     let trimmed = newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
                                     setsDraft.append(
                                         StrengthLoggedSet(
                                             id: UUID().uuidString,
                                             dateIso: store.selectedDateIso,
                                             exercise: trimmed.isEmpty ? "Ejercicio de fuerza" : trimmed,
-                                            reps: newReps,
-                                            weightKg: newWeight,
+                                            reps: parsedRepsCount,
+                                            weightKg: parsedWeightKg,
                                             primaryMuscles: [newMuscle],
                                             secondaryMuscles: newSecondaryMuscles,
                                             completed: true,
@@ -275,6 +350,9 @@ struct StrengthSessionLoggerSheet: View {
                                             rir: newSetRir
                                         )
                                     )
+                                    if store.restTimer.autoStartAfterSet {
+                                        store.startRestTimer()
+                                    }
                                     AppHaptics.selection()
                                 } label: {
                                     HStack(spacing: 5) {
@@ -284,8 +362,8 @@ struct StrengthSessionLoggerSheet: View {
                                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                                     }
                                     .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
-                                    .padding(.horizontal, 15)
-                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10.5)
                                     .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                                 }
                                 .buttonStyle(.plain)
@@ -326,8 +404,30 @@ struct StrengthSessionLoggerSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if builderFocus == .weight {
+                    Button("Ir a reps →") {
+                        builderFocus = .reps
+                    }
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                } else if builderFocus == .reps {
+                    Button("← Peso") {
+                        builderFocus = .weight
+                    }
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                }
+                Spacer()
+                Button("Listo") {
+                    builderFocus = nil
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+            }
+        }
         .sheet(isPresented: $showCatalogPicker) {
             StrengthCatalogPickerSheet(store: store) { chosen in
                 newExerciseName = chosen.name
@@ -336,8 +436,8 @@ struct StrengthSessionLoggerSheet: View {
                 }
                 newSecondaryMuscles = chosen.secondaryMuscles
                 let snap = store.exercisePerformanceSnapshot(for: chosen.name)
-                newWeight = snap.suggestedWeightKg
-                newReps = snap.suggestedReps
+                newWeightText = Self.formatWeightText(snap.suggestedWeightKg)
+                newRepsText = "\(snap.suggestedReps)"
                 showCatalogPicker = false
             }
         }
@@ -364,8 +464,8 @@ struct StrengthSessionLoggerSheet: View {
             } else {
                 let initialSnap = store.exercisePerformanceSnapshot(for: newExerciseName)
                 if initialSnap.totalHistoricalSets > 0 {
-                    newWeight = initialSnap.suggestedWeightKg
-                    newReps = initialSnap.suggestedReps
+                    newWeightText = Self.formatWeightText(initialSnap.suggestedWeightKg)
+                    newRepsText = "\(initialSnap.suggestedReps)"
                 }
             }
         }
@@ -403,23 +503,6 @@ struct StrengthSessionLoggerSheet: View {
         .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
     }
 
-    private func weightQuickChip(_ label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            Text(label)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(AiRedesignPalette.textPrimary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(Capsule().fill(AiRedesignPalette.nestedTile))
-                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-        }
-        .buttonStyle(.plain)
-    }
-
     private func progressiveOverloadBanner(_ snap: ExercisePerformanceSnapshot) -> some View {
         let dark = (colorScheme == .dark)
         return VStack(alignment: .leading, spacing: 8) {
@@ -455,8 +538,8 @@ struct StrengthSessionLoggerSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button {
-                    newWeight = snap.suggestedWeightKg
-                    newReps = snap.suggestedReps
+                    newWeightText = Self.formatWeightText(snap.suggestedWeightKg)
+                    newRepsText = "\(snap.suggestedReps)"
                     AppHaptics.selection()
                 } label: {
                     Text("Aplicar \(String(format: "%.1f", locale: AppFormatters.esLocale, snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
@@ -593,7 +676,9 @@ private struct LiveBleHrChipView: View {
 
     var body: some View {
         if let liveHr = telemetry.liveHrBpm ?? helioTelemetry.liveHrBpm, liveHr > 35 {
-            let label = telemetry.liveHrBpm != nil ? "WHOOP" : "Helio"
+            let label = AppDistributionChannel.supportsProprietaryWearableProtocols
+                ? (telemetry.liveHrBpm != nil ? "WHOOP" : "Helio")
+                : "BLE"
             HStack(spacing: 4) {
                 Image(systemName: "heart")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -612,34 +697,196 @@ private struct LiveBleHrChipView: View {
 struct RestTimerCardView: View {
     var timer: RestTimerState
     let onToggle: () -> Void
+    var onSetDuration: ((Int) -> Void)? = nil
+    var onAdjustRemaining: ((Int) -> Void)? = nil
+    var onReset: (() -> Void)? = nil
+    var showAutoStartToggle: Bool = false
+    var onToggleAutoStart: ((Bool) -> Void)? = nil
+
+    @State private var isEditingCustom: Bool = false
+    @State private var customSecondsText: String = ""
+    @FocusState private var isCustomFieldFocused: Bool
+
+    private static let presets: [(label: String, sec: Int)] = [
+        ("45 s", 45),
+        ("1:00", 60),
+        ("1:30", 90),
+        ("2:00", 120),
+        ("3:00", 180)
+    ]
 
     var body: some View {
         AiSurfaceCard(cornerRadius: 22) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Temporizador de descanso")
-                        .font(ImprovingFont.caption(12.5))
-                        .foregroundColor(AiRedesignPalette.textSecondary)
-                    Text(String(format: "%02d:%02d", timer.secondsRemaining / 60, timer.secondsRemaining % 60))
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(timer.isRunning ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textPrimary)
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("Descanso entre series")
+                                .font(ImprovingFont.caption(12.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            if onSetDuration != nil {
+                                Button {
+                                    AppHaptics.selection()
+                                    if !isEditingCustom {
+                                        customSecondsText = "\(timer.defaultDurationSeconds)"
+                                        isEditingCustom = true
+                                        isCustomFieldFocused = true
+                                    } else {
+                                        isEditingCustom = false
+                                        isCustomFieldFocused = false
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                        Text(isEditingCustom ? "Cerrar" : "Editar")
+                                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                    }
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Text(String(format: "%02d:%02d", timer.secondsRemaining / 60, timer.secondsRemaining % 60))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(timer.isRunning ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textPrimary)
+                    }
+                    Spacer()
+
+                    HStack(spacing: 7) {
+                        if !timer.isRunning && timer.secondsRemaining != timer.defaultDurationSeconds, let onReset {
+                            Button {
+                                AppHaptics.selection()
+                                onReset()
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Circle().fill(AiRedesignPalette.nestedTile))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        let isPausedMidCountdown = !timer.isRunning && timer.secondsRemaining > 0 && timer.secondsRemaining != timer.defaultDurationSeconds
+                        Button(timer.isRunning ? "Pausar" : (isPausedMidCountdown ? "Reanudar" : "Iniciar \(timer.formattedDefaultLabel)"), action: onToggle)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(timer.isRunning ? DetailSemanticColors.hrCoral : AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(
+                                Capsule().fill(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.15) : AiRedesignPalette.nestedTile)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.4) : AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                            )
+                    }
                 }
-                Spacer()
-                Button(timer.isRunning ? "Pausar" : "Iniciar 90 s", action: onToggle)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundColor(timer.isRunning ? DetailSemanticColors.hrCoral : AiRedesignPalette.textPrimary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .background(
-                        Capsule().fill(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.15) : AiRedesignPalette.nestedTile)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.4) : AiRedesignPalette.nestedBorder, lineWidth: 0.7)
-                    )
+
+                // Inline custom rest duration editor (direct numeric keyboard in seconds!)
+                if isEditingCustom, let onSetDuration {
+                    HStack(spacing: 8) {
+                        TextField("Segundos (ej. 75, 120)", text: $customSecondsText)
+                            .keyboardType(.numberPad)
+                            .focused($isCustomFieldFocused)
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8.5)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.primaryAccent.opacity(0.5), lineWidth: 0.9))
+
+                        Text("seg")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+
+                        Button("Guardar") {
+                            let parsed = Int(customSecondsText.filter(\.isNumber)) ?? timer.defaultDurationSeconds
+                            onSetDuration(min(max(parsed, 10), 600))
+                            AppHaptics.success()
+                            isCustomFieldFocused = false
+                            isEditingCustom = false
+                        }
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8.5)
+                        .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Quick presets when idle, OR live -15s/+15s/Reset controls when running
+                if timer.isRunning, let onAdjustRemaining {
+                    HStack(spacing: 8) {
+                        restActionChip("-15 s") { onAdjustRemaining(-15) }
+                        restActionChip("+15 s") { onAdjustRemaining(15) }
+                        if let onReset {
+                            restActionChip("Reiniciar") { onReset() }
+                        }
+                    }
+                } else if let onSetDuration {
+                    HStack(spacing: 6) {
+                        ForEach(Self.presets, id: \.sec) { preset in
+                            let selected = (timer.defaultDurationSeconds == preset.sec)
+                            Button(preset.label) {
+                                AppHaptics.selection()
+                                onSetDuration(preset.sec)
+                            }
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(selected ? .white : AiRedesignPalette.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                Capsule().fill(selected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedTile)
+                            )
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if showAutoStartToggle, let onToggleAutoStart {
+                    HStack {
+                        Text("Iniciar descanso automático al añadir serie")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { timer.autoStartAfterSet },
+                            set: { onToggleAutoStart($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(DetailSemanticColors.recoveryGreen)
+                        .scaleEffect(0.84)
+                    }
+                }
             }
             .padding(16)
         }
+    }
+
+    private func restActionChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1093,12 +1340,28 @@ private struct RoutineEditorSheet: View {
     @State private var exercisesDraft: [WorkoutRoutineExercise] = []
 
     @State private var exName: String = ""
-    @State private var exSets: Int = 3
-    @State private var exReps: Int = 10
-    @State private var exWeight: Double = 40
+    @State private var exSetsText: String = "3"
+    @State private var exRepsText: String = "10"
+    @State private var exWeightText: String = "40"
     @State private var exMuscle: MuscleGroupKind = .pectorales
     @State private var showDeleteRoutineConfirm: Bool = false
     @State private var pendingDeleteExercise: WorkoutRoutineExercise? = nil
+
+    private var parsedExSets: Int {
+        min(max(Int(exSetsText.filter(\.isNumber)) ?? 3, 1), 20)
+    }
+
+    private var parsedExReps: Int {
+        min(max(Int(exRepsText.filter(\.isNumber)) ?? 10, 1), 200)
+    }
+
+    private var parsedExWeight: Double {
+        let norm = exWeightText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(norm), v >= 0 else { return 0.0 }
+        return min((v * 2.0).rounded() / 2.0, 500.0)
+    }
 
     private let categories = ["Fuerza", "Cardio", "Movilidad", "HIIT"]
 
@@ -1148,39 +1411,78 @@ private struct RoutineEditorSheet: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                             HStack {
+                                Text("Músculo")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Spacer()
                                 Picker("Músculo", selection: $exMuscle) {
                                     ForEach(MuscleGroupKind.allCases) { m in Text(m.rawValue).tag(m) }
                                 }
                                 .pickerStyle(.menu)
                                 .tint(AiRedesignPalette.primaryAccent)
-                                Spacer()
-                                Stepper("\(exSets) ser · \(exReps) rep", value: $exSets, in: 1...10)
-                                    .labelsHidden()
-                                Text("\(exSets) × \(exReps) · \(Int(exWeight)) kg")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.semibold)
-                                    .monospacedDigit()
-                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             }
 
                             HStack(spacing: 8) {
-                                editorAdjustChip("-2 reps") { exReps = max(1, exReps - 2) }
-                                editorAdjustChip("+2 reps") { exReps = min(50, exReps + 2) }
-                                editorAdjustChip("-5 kg") { exWeight = max(0, exWeight - 5) }
-                                editorAdjustChip("+5 kg") { exWeight = min(350, exWeight + 5) }
-                                Spacer()
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("SERIES")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                    TextField("3", text: $exSetsText)
+                                        .keyboardType(.numberPad)
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8.5)
+                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("REPS")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                    TextField("10", text: $exRepsText)
+                                        .keyboardType(.numberPad)
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8.5)
+                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("PESO (KG)")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                    TextField("40", text: $exWeightText)
+                                        .keyboardType(.decimalPad)
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8.5)
+                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                                }
+                                .frame(maxWidth: .infinity)
                             }
 
                             Button {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                                 let clean = exName.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !clean.isEmpty else { return }
                                 exercisesDraft.append(
                                     WorkoutRoutineExercise(
                                         id: UUID().uuidString,
                                         name: clean,
-                                        targetSets: exSets,
-                                        targetReps: exReps,
-                                        defaultWeightKg: exWeight,
+                                        targetSets: parsedExSets,
+                                        targetReps: parsedExReps,
+                                        defaultWeightKg: parsedExWeight,
                                         primaryMuscles: [exMuscle],
                                         secondaryMuscles: []
                                     )
@@ -1306,6 +1608,8 @@ private struct RoutineEditorSheet: View {
                 .padding(16)
             }
             .background(AiRedesignPalette.canvas.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneToolbar()
             .navigationTitle(existingRoutine == nil ? "Nueva rutina" : "Editar rutina")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1349,23 +1653,6 @@ private struct RoutineEditorSheet: View {
                 }
             }
         }
-    }
-
-    private func editorAdjustChip(_ label: String, action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            Text(label)
-                .font(ImprovingFont.caption(11.5))
-                .fontWeight(.medium)
-                .foregroundColor(AiRedesignPalette.textPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(AiRedesignPalette.nestedTile))
-                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-        }
-        .buttonStyle(.plain)
     }
 }
 

@@ -249,6 +249,7 @@ final class LiveWorkoutCoordinator {
         gpsEnabled: Bool,
         poolLengthMeters: Double? = nil,
         customTitle: String? = nil,
+        useAppleWatch: Bool = true,
         store: ImprovingStore
     ) {
         let now = Date()
@@ -270,8 +271,9 @@ final class LiveWorkoutCoordinator {
             store: store
         )
 
-        // Bidirectional Launch: Wake up & start ImprovingWatch automatically whenever a paired Apple Watch exists!
-        if WatchConnectivityBridge.shared.canDeliverToWatch {
+        // Bidirectional Launch: Wake up & start ImprovingWatch when enabled & paired (skipped cleanly when training
+        // with Helio Strap / WHOOP BLE or without Apple Watch!).
+        if useAppleWatch && WatchConnectivityBridge.shared.canDeliverToWatch {
             watchLaunchNote = "Abriendo Apple Watch…"
             let cmd = WatchWorkoutRemoteCommand(
                 action: .start,
