@@ -1254,6 +1254,76 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(ImprovingStore.cleanClockTimestamp("18:15 · Apple Int."), "18:15")
         XCTAssertEqual(ImprovingStore.cleanClockTimestamp("09:04"), "09:04")
 
+        // Apple HealthKit full activity catalog, bidirectional Watch commands & unilateral detection
+        XCTAssertGreaterThanOrEqual(AppleWorkoutActivityCatalog.all.count, 85)
+        XCTAssertEqual(Set(AppleWorkoutActivityCatalog.all.map(\.id)).count, AppleWorkoutActivityCatalog.all.count)
+        for cat in WorkoutActivityCategory.allCases {
+            XCTAssertFalse(AppleWorkoutActivityCatalog.activities(in: cat).isEmpty)
+        }
+        let padelDef = AppleWorkoutActivityCatalog.definition(forId: "padel")
+        XCTAssertEqual(padelDef?.name, "Pádel")
+        XCTAssertEqual(padelDef?.hkActivityType, .tennis)
+        let poolSwim = AppleWorkoutActivityCatalog.definition(forId: "swimming_pool")
+        let openWater = AppleWorkoutActivityCatalog.definition(forId: "swimming_open_water")
+        XCTAssertEqual(poolSwim?.isPoolSwim, true)
+        XCTAssertEqual(poolSwim?.gpsMode, .none)
+        XCTAssertEqual(openWater?.isOpenWaterSwim, true)
+        XCTAssertEqual(openWater?.gpsMode, .requiredOutdoor)
+        if let poolCfg = poolSwim?.makeHKWorkoutConfiguration(poolLengthMeters: 50.0) {
+            XCTAssertEqual(poolCfg.activityType, .swimming)
+            XCTAssertEqual(poolCfg.swimmingLocationType, .pool)
+            XCTAssertEqual(poolCfg.lapLength?.doubleValue(for: .meter()), 50.0)
+        }
+        let soccerDef = AppleWorkoutActivityCatalog.definition(forId: "soccer")
+        XCTAssertEqual(soccerDef?.gpsMode, .optionalOutdoor)
+        XCTAssertEqual(AppleWorkoutActivityCatalog.definition(forId: "cycling_outdoor")?.speedMode, .speedKmh)
+        XCTAssertEqual(AppleWorkoutActivityCatalog.definition(forId: "running_outdoor")?.speedMode, .pacePerKm)
+        XCTAssertFalse(AppleWorkoutActivityCatalog.search("futbol").isEmpty)
+        XCTAssertFalse(AppleWorkoutActivityCatalog.search("piscina").isEmpty)
+
+        // WatchWorkoutRemoteCommand round-trip
+        let remoteCmd = WatchWorkoutRemoteCommand(
+            action: .start,
+            sessionId: "sess_test_1",
+            activityCatalogId: "swimming_pool",
+            workoutTitle: "Nadar en piscina",
+            poolLengthMeters: 25.0,
+            proImuEnabled: false
+        )
+        let encodedCmd = remoteCmd.encodedUserInfo()
+        XCTAssertNotNil(encodedCmd)
+        let decodedCmd = encodedCmd.flatMap { WatchWorkoutRemoteCommand.decode(from: $0) }
+        XCTAssertEqual(decodedCmd?.action, .start)
+        XCTAssertEqual(decodedCmd?.sessionId, "sess_test_1")
+        XCTAssertEqual(decodedCmd?.poolLengthMeters, 25.0)
+
+        // Unilateral vs Bilateral detection & WorkoutExerciseEntry persistence
+        XCTAssertTrue(GeminiCoachService.isLikelyUnilateralExercise("Remo unilateral con mancuerna"))
+        XCTAssertTrue(GeminiCoachService.isLikelyUnilateralExercise("Sentadilla búlgara"))
+        XCTAssertTrue(GeminiCoachService.isLikelyUnilateralExercise("Curl alterno con mancuernas"))
+        XCTAssertTrue(GeminiCoachService.isLikelyUnilateralExercise("Zancadas caminando"))
+        XCTAssertFalse(GeminiCoachService.isLikelyUnilateralExercise("Press banca con barra"))
+        XCTAssertFalse(GeminiCoachService.isLikelyUnilateralExercise("Dominadas pronas"))
+        let uniEntry = WorkoutExerciseEntry(
+            name: "Remo unilateral",
+            trackingMode: .reps,
+            sets: [WorkoutExerciseSetEntry(weightKg: 16, reps: 20)],
+            muscleBreakdown: [MuscleShareEntry(muscle: .dorsales, sharePct: 100, isPrimary: true)],
+            isUnilateral: true
+        )
+        if let uniData = try? JSONEncoder().encode(uniEntry),
+           let uniDecoded = try? JSONDecoder().decode(WorkoutExerciseEntry.self, from: uniData) {
+            XCTAssertEqual(uniDecoded.isUnilateral, true)
+            XCTAssertEqual(uniDecoded.totalVolumeKg, 320.0, accuracy: 0.01)
+        } else {
+            XCTFail("WorkoutExerciseEntry Codable round-trip failed")
+        }
+
+        // Optimal WHOOP-style strain target scales with recovery
+        let lowRecTarget = LiveWorkoutCoordinator.optimalStrainTarget(forRecoveryPct: 28)
+        let highRecTarget = LiveWorkoutCoordinator.optimalStrainTarget(forRecoveryPct: 88)
+        XCTAssertLessThan(lowRecTarget.high, highRecTarget.low)
+
         // 2. Rolling baseline honors 30d window for WHOOP vs 60d for Bevel / Apple Salud
         let old30 = Array(repeating: 48.0, count: 30)
         let recent30 = Array(repeating: 60.0, count: 30)

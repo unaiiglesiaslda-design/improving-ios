@@ -1218,9 +1218,11 @@ struct WorkoutExerciseEntry: Identifiable, Codable, Equatable, Hashable {
     var aiExplanation: String? = nil
     var detectedByAI: Bool = false
     var rawInputNote: String? = nil
+    /// Whether this exercise is performed unilaterally (one side at a time — total load & combined reps).
+    var isUnilateral: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, trackingMode, sets, muscleBreakdown, aiExplanation, detectedByAI, rawInputNote
+        case id, name, trackingMode, sets, muscleBreakdown, aiExplanation, detectedByAI, rawInputNote, isUnilateral
     }
 
     init(
@@ -1231,7 +1233,8 @@ struct WorkoutExerciseEntry: Identifiable, Codable, Equatable, Hashable {
         muscleBreakdown: [MuscleShareEntry],
         aiExplanation: String? = nil,
         detectedByAI: Bool = false,
-        rawInputNote: String? = nil
+        rawInputNote: String? = nil,
+        isUnilateral: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -1241,6 +1244,7 @@ struct WorkoutExerciseEntry: Identifiable, Codable, Equatable, Hashable {
         self.aiExplanation = aiExplanation
         self.detectedByAI = detectedByAI
         self.rawInputNote = rawInputNote
+        self.isUnilateral = isUnilateral
     }
 
     init(from decoder: Decoder) throws {
@@ -1253,6 +1257,7 @@ struct WorkoutExerciseEntry: Identifiable, Codable, Equatable, Hashable {
         aiExplanation = try c.decodeIfPresent(String.self, forKey: .aiExplanation)
         detectedByAI = try c.decodeIfPresent(Bool.self, forKey: .detectedByAI) ?? false
         rawInputNote = try c.decodeIfPresent(String.self, forKey: .rawInputNote)
+        isUnilateral = try c.decodeIfPresent(Bool.self, forKey: .isUnilateral)
     }
 
     var totalVolumeKg: Double {

@@ -317,9 +317,9 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Active live workout banner (VBT / Helio Cardio)
+                // Active live workout banner (Unified Apple Watch / GPS / VBT)
                 LiveWorkoutFloatingBanner(store: store) {
-                    store.openLiveWorkout()
+                    store.openActiveLiveWorkout()
                 }
 
                 // Helio Strap direct 0xFEE0 sync progress pill (isolated observer)

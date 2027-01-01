@@ -27,12 +27,19 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
         var isPaused: Bool
         var pausedElapsedSec: Int? = nil
         var activeTimerStartDate: Date? = nil
+        /// Multi-sport Live Activity fields (primitive types only so ImprovingWidgets compiles standalone).
+        var activitySymbol: String? = nil
+        var layoutFamilyRaw: String? = nil
+        var primaryMetricLabel: String? = nil
+        var secondaryMetricLabel: String? = nil
+        var liveStrain21: Double? = nil
 
         enum CodingKeys: String, CodingKey {
             case workoutTitle, exerciseName, weightKg, liveHrBpm, zoneIndex, activeKcal
             case completedSetsCount, currentRepCount, currentPhaseLabel, lastConcentricVelMs
             case estimatedRir, avgDepthPct, isResting, restTargetHrBpm, restIsReady
             case dualWristActive, asymmetryPct, isPaused, pausedElapsedSec, activeTimerStartDate
+            case activitySymbol, layoutFamilyRaw, primaryMetricLabel, secondaryMetricLabel, liveStrain21
         }
 
         init(
@@ -55,7 +62,12 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             asymmetryPct: Double?,
             isPaused: Bool,
             pausedElapsedSec: Int? = nil,
-            activeTimerStartDate: Date? = nil
+            activeTimerStartDate: Date? = nil,
+            activitySymbol: String? = nil,
+            layoutFamilyRaw: String? = nil,
+            primaryMetricLabel: String? = nil,
+            secondaryMetricLabel: String? = nil,
+            liveStrain21: Double? = nil
         ) {
             self.workoutTitle = workoutTitle
             self.exerciseName = exerciseName
@@ -77,6 +89,11 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             self.isPaused = isPaused
             self.pausedElapsedSec = pausedElapsedSec
             self.activeTimerStartDate = activeTimerStartDate
+            self.activitySymbol = activitySymbol
+            self.layoutFamilyRaw = layoutFamilyRaw
+            self.primaryMetricLabel = primaryMetricLabel
+            self.secondaryMetricLabel = secondaryMetricLabel
+            self.liveStrain21 = liveStrain21
         }
 
         init(from decoder: Decoder) throws {
@@ -101,6 +118,11 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             isPaused = try c.decode(Bool.self, forKey: .isPaused)
             pausedElapsedSec = try c.decodeIfPresent(Int.self, forKey: .pausedElapsedSec)
             activeTimerStartDate = try c.decodeIfPresent(Date.self, forKey: .activeTimerStartDate)
+            activitySymbol = try c.decodeIfPresent(String.self, forKey: .activitySymbol)
+            layoutFamilyRaw = try c.decodeIfPresent(String.self, forKey: .layoutFamilyRaw)
+            primaryMetricLabel = try c.decodeIfPresent(String.self, forKey: .primaryMetricLabel)
+            secondaryMetricLabel = try c.decodeIfPresent(String.self, forKey: .secondaryMetricLabel)
+            liveStrain21 = try c.decodeIfPresent(Double.self, forKey: .liveStrain21)
         }
     }
 

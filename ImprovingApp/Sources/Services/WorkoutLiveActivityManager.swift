@@ -37,6 +37,11 @@ final class WorkoutLiveActivityManager {
         isPaused: Bool,
         pausedElapsedSec: Int? = nil,
         activeTimerStartDate: Date? = nil,
+        activitySymbol: String? = nil,
+        layoutFamilyRaw: String? = nil,
+        primaryMetricLabel: String? = nil,
+        secondaryMetricLabel: String? = nil,
+        liveStrain21: Double? = nil,
         force: Bool = false
     ) {
         #if os(iOS) && canImport(ActivityKit)
@@ -63,7 +68,12 @@ final class WorkoutLiveActivityManager {
             asymmetryPct: asymmetryPct,
             isPaused: isPaused,
             pausedElapsedSec: pausedElapsedSec,
-            activeTimerStartDate: activeTimerStartDate
+            activeTimerStartDate: activeTimerStartDate,
+            activitySymbol: activitySymbol,
+            layoutFamilyRaw: layoutFamilyRaw,
+            primaryMetricLabel: primaryMetricLabel,
+            secondaryMetricLabel: secondaryMetricLabel,
+            liveStrain21: liveStrain21
         )
 
         if let existing = currentActivity,

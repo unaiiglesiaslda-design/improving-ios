@@ -114,12 +114,12 @@ struct StrengthSessionLoggerSheet: View {
                         .padding(16)
                     }
 
-                    // 2. Live VBT Strength Mode Card
+                    // 2. Separate Live Workout / Exercise Logger Launcher Card
                     Button {
                         AppHaptics.selection()
                         onClose()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            store.openLiveWorkout()
+                            store.openStandaloneExerciseLogger()
                         }
                     } label: {
                         AiSurfaceCard(cornerRadius: 22) {
@@ -128,15 +128,15 @@ struct StrengthSessionLoggerSheet: View {
                                     Circle()
                                         .fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
                                         .frame(width: 42, height: 42)
-                                    Image(systemName: "heart.text.square")
+                                    Image(systemName: "sparkles")
                                         .font(.system(size: 17, weight: .semibold))
                                         .foregroundColor(dark ? Color(hex: 0x06130A) : .white)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("Ejercicio en directo (VBT)")
+                                    Text("Registrador inteligente (Normal / Pro)")
                                         .font(.system(size: 15, weight: .bold, design: .rounded))
                                         .foregroundColor(AiRedesignPalette.textPrimary)
-                                    Text("Gráfico concéntrica/excéntrica, repeticiones, profundidad, RIR y descanso por FC.")
+                                    Text("Modo Normal con IA (unilateral/bilateral) o Modo Pro con tracking de movimiento.")
                                         .font(ImprovingFont.caption(12))
                                         .foregroundColor(AiRedesignPalette.textSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -609,7 +609,7 @@ private struct LiveBleHrChipView: View {
     }
 }
 
-private struct RestTimerCardView: View {
+struct RestTimerCardView: View {
     var timer: RestTimerState
     let onToggle: () -> Void
 

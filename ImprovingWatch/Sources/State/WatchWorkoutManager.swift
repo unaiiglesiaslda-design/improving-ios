@@ -15,7 +15,6 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
         let sampleTime: Double
         if let offset = wallClockOffset {
             let candidate = dm.timestamp + offset
-            // Re-anchor smoothly if drift > 0.35 s (e.g. NTP adjustment or watch sleep)
             if abs(candidate - nowWall) > 0.35 {
                 let freshOffset = nowWall - dm.timestamp
                 wallClockOffset = freshOffset
@@ -29,8 +28,6 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
         }
 
         let radToDeg = 180.0 / Double.pi
-        // Standard MEMS specific force convention (`f = a_user - g_down`), matching WHOOP 4.0/5.0 accelerometers:
-        // at rest face-up, `dm.gravity = (0, 0, -1)` so `-dm.gravity = (0, 0, +1 g)`; accelerating upward adds `+userAcceleration`.
         let sample = WatchLiveMotionSample(
             t: sampleTime,
             ax: -dm.gravity.x + dm.userAcceleration.x,
@@ -41,7 +38,6 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
             gz: dm.rotationRate.z * radToDeg
         )
         samples.append(sample)
-        // Cap at 120 samples (1.2 s @ 100 Hz) so WCSession payloads stay ~0.6–1.7 KB
         if samples.count > 120 {
             samples.removeFirst(samples.count - 120)
         }
@@ -66,67 +62,60 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
 
 enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
     case functionalStrength = "Fuerza funcional"
-    case strengthFree = "Fuerza libre"
-    case running = "Carrera"
-    case cycling = "Ciclismo"
+    case strengthFree = "Fuerza tradicional"
+    case running = "Correr al aire libre"
+    case cycling = "Bici al aire libre"
     case hiit = "HIIT"
-    case walking = "Caminata"
+    case walking = "Caminar al aire libre"
 
     var id: String { rawValue }
 
-    var iconName: String {
+    var catalogDefinition: AppleWorkoutActivityDefinition {
         switch self {
-        case .functionalStrength: return "figure.strengthtraining.functional"
-        case .strengthFree: return "dumbbell.fill"
-        case .running: return "figure.run"
-        case .cycling: return "figure.outdoor.cycle"
-        case .hiit: return "flame.fill"
-        case .walking: return "figure.walk"
+        case .functionalStrength: return AppleWorkoutActivityCatalog.definition(forId: "functional_strength") ?? AppleWorkoutActivityCatalog.defaultStrength
+        case .strengthFree: return AppleWorkoutActivityCatalog.definition(forId: "traditional_strength") ?? AppleWorkoutActivityCatalog.defaultStrength
+        case .running: return AppleWorkoutActivityCatalog.definition(forId: "running_outdoor") ?? AppleWorkoutActivityCatalog.defaultRunning
+        case .cycling: return AppleWorkoutActivityCatalog.definition(forId: "cycling_outdoor") ?? AppleWorkoutActivityCatalog.defaultRunning
+        case .hiit: return AppleWorkoutActivityCatalog.definition(forId: "hiit") ?? AppleWorkoutActivityCatalog.defaultRunning
+        case .walking: return AppleWorkoutActivityCatalog.definition(forId: "walking_outdoor") ?? AppleWorkoutActivityCatalog.defaultRunning
         }
     }
 
-    var activityType: HKWorkoutActivityType {
-        switch self {
-        case .functionalStrength: return .functionalStrengthTraining
-        case .strengthFree: return .traditionalStrengthTraining
-        case .running: return .running
-        case .cycling: return .cycling
-        case .hiit: return .highIntensityIntervalTraining
-        case .walking: return .walking
-        }
-    }
-
-    var locationType: HKWorkoutSessionLocationType {
-        switch self {
-        case .functionalStrength, .strengthFree, .hiit: return .indoor
-        case .running, .cycling, .walking: return .outdoor
-        }
-    }
-
-    var isStrength: Bool {
-        self == .functionalStrength || self == .strengthFree
-    }
+    var iconName: String { catalogDefinition.sfSymbol }
+    var activityType: HKWorkoutActivityType { catalogDefinition.hkActivityType }
+    var locationType: HKWorkoutSessionLocationType { catalogDefinition.hkLocationType }
+    var isStrength: Bool { catalogDefinition.isStrengthCategory }
 }
 
-/// Live watchOS workout engine (`HKWorkoutSession` + `HKLiveWorkoutBuilder`):
-/// - Records real continuous HR, HR zones (Z0–Z5), active calories & distance into Apple Health.
-/// - Powers the wrist Strength Trainer (synced iPhone routines, Digital Crown weight/reps editing,
-///   automatic haptic rest countdown timer, and RPE handoff back to iPhone for muscular load).
+/// Live watchOS multi-sport workout engine (`HKWorkoutSession` + `HKLiveWorkoutBuilder`):
+/// - Supports the complete Apple HealthKit activity catalog (~87 sports, indoor/outdoor, pool/open water).
+/// - Launches automatically from iPhone via `HKHealthStore.startWatchApp(with:)` and `WatchWorkoutRemoteCommand`.
+/// - Streams live HR, zones, calories, distance, and swim laps/strokes to iPhone for EVERY sport (~1 Hz lightweight),
+///   while enabling 100 Hz CoreMotion IMU streaming ONLY when iPhone Pro VBT mode is armed (maximizing Watch battery).
 @MainActor
 final class WatchWorkoutManager: NSObject, ObservableObject {
+    static let shared = WatchWorkoutManager()
+
     @Published var isActive: Bool = false
     @Published var isStarting: Bool = false
     @Published var isPaused: Bool = false
     @Published var isFinishing: Bool = false
     @Published var showRpeSheet: Bool = false
     @Published var workoutTitle: String = "Entreno"
+    @Published var activeActivity: AppleWorkoutActivityDefinition = AppleWorkoutActivityCatalog.defaultStrength
     @Published var isStrengthMode: Bool = false
+    @Published var startedFromPhone: Bool = false
+    @Published var proImuStreamingEnabled: Bool = false
+    @Published var poolLengthMeters: Double = 25.0
+    @Published var manualLapCount: Int = 0
     @Published var errorText: String? = nil
 
     // Live telemetry
     @Published var liveHrBpm: Int = 0
     @Published var activeKcal: Int = 0
     @Published var distanceKm: Double = 0.0
+    @Published var swimLapsCount: Int = 0
+    @Published var swimStrokesCount: Int = 0
     @Published var liveZoneIndex: Int = 0 // 0...5
     private var hrSampleSum: Double = 0
     private var hrSampleCount: Int = 0
@@ -153,10 +142,14 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private var builder: HKLiveWorkoutBuilder? = nil
     private var startedAt: Date? = nil
 
-    // Live iPhone handoff & Phase 3 50 Hz CoreMotion streaming
+    // Live iPhone bidirectional handoff & on-demand 100 Hz CoreMotion streaming
     weak var watchStore: WatchStore? = nil
     private var activeSessionId: String = ""
     private var isFunctionalStrengthSession: Bool = false
+    private var phoneLaunchTimestamp: Date = .distantPast
+    private var processedCommandIds: Set<String> = []
+    private var processedCommandOrder: [String] = []
+    private var pendingPhoneStartMeta: WatchWorkoutRemoteCommand? = nil
     private let motionManager = CMMotionManager()
     private let motionQueue: OperationQueue = {
         let q = OperationQueue()
@@ -189,28 +182,63 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     func startStrengthRoutine(_ routine: WatchRoutineSummary, snapshot: ImprovingWatchSnapshot?) {
         guard !isStarting && !isActive else { return }
+        let def = AppleWorkoutActivityCatalog.definition(forId: "traditional_strength") ?? AppleWorkoutActivityCatalog.defaultStrength
         configurePhysiology(from: snapshot)
+        activeActivity = def
         workoutTitle = routine.name
         isStrengthMode = true
         isFunctionalStrengthSession = false
+        startedFromPhone = false
+        proImuStreamingEnabled = false
         routineExercises = routine.exercises
         currentExerciseIndex = 0
         completedSets = []
         loadDraftForCurrentExercise()
-        launchHealthKitSession(activityType: .traditionalStrengthTraining, locationType: .indoor)
+        launchHealthKitSession(
+            configuration: def.makeHKWorkoutConfiguration(),
+            remoteSessionId: nil
+        )
     }
 
     func startPreset(_ preset: WatchWorkoutPreset, snapshot: ImprovingWatchSnapshot?) {
+        startActivity(preset.catalogDefinition, poolLengthMeters: nil, customTitle: nil, remoteSessionId: nil, fromPhone: false, snapshot: snapshot)
+    }
+
+    func startActivity(
+        _ activity: AppleWorkoutActivityDefinition,
+        poolLengthMeters: Double? = nil,
+        customTitle: String? = nil,
+        remoteSessionId: String? = nil,
+        fromPhone: Bool = false,
+        snapshot: ImprovingWatchSnapshot? = nil
+    ) {
         guard !isStarting && !isActive else { return }
-        configurePhysiology(from: snapshot)
-        workoutTitle = preset.rawValue
-        isStrengthMode = preset.isStrength
-        isFunctionalStrengthSession = (preset == .functionalStrength)
-        if preset.isStrength {
+        configurePhysiology(from: snapshot ?? watchStore?.snapshot)
+        activeActivity = activity
+        let resolvedTitle = (customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? customTitle!
+            : activity.name
+        workoutTitle = resolvedTitle
+        isStrengthMode = activity.isStrengthCategory
+        isFunctionalStrengthSession = (activity.id == "functional_strength")
+        startedFromPhone = fromPhone
+        if fromPhone {
+            phoneLaunchTimestamp = Date()
+        }
+        // Preserve any remote sessionId immediately so concurrent WCSession `.start` commands during async HK auth
+        // are never overwritten when `beginWorkoutSession` executes!
+        self.activeSessionId = remoteSessionId ?? ""
+        proImuStreamingEnabled = false
+        self.poolLengthMeters = min(max(poolLengthMeters ?? 25.0, 10.0), 100.0)
+        manualLapCount = 0
+        swimLapsCount = 0
+        swimStrokesCount = 0
+
+        if activity.isStrengthCategory {
             routineExercises = [
                 WatchRoutineExerciseSummary(
                     id: "free_ex",
-                    name: preset == .functionalStrength ? "Fuerza funcional" : "Serie libre",
+                    name: resolvedTitle,
                     targetSets: 4,
                     targetReps: 10,
                     defaultWeightKg: 20.0,
@@ -224,7 +252,199 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             routineExercises = []
             completedSets = []
         }
-        launchHealthKitSession(activityType: preset.activityType, locationType: preset.locationType)
+
+        let cfg = activity.makeHKWorkoutConfiguration(poolLengthMeters: self.poolLengthMeters)
+        launchHealthKitSession(configuration: cfg, remoteSessionId: remoteSessionId)
+    }
+
+    // MARK: - iPhone -> Watch Remote Launch & Bidirectional Commands
+
+    /// Invoked by `ImprovingWatchAppDelegate.handle(_ workoutConfiguration:)` when the iPhone calls
+    /// `HKHealthStore.startWatchApp(with: configuration)`.
+    func handleRemoteHKWorkoutConfiguration(_ configuration: HKWorkoutConfiguration) {
+        let now = Date()
+        // If `WatchWorkoutRemoteCommand(.start)` already arrived and started this exact session seconds ago, keep it!
+        if (isActive || isStarting) && startedFromPhone && now.timeIntervalSince(phoneLaunchTimestamp) < 15.0 {
+            return
+        }
+        if isActive || isStarting {
+            // Avoid interrupting an unrelated active workout on the wrist
+            return
+        }
+
+        let poolLen = configuration.lapLength?.doubleValue(for: .meter())
+        let pendingCmd = pendingPhoneStartMeta
+        let def: AppleWorkoutActivityDefinition = {
+            if let catId = pendingCmd?.activityCatalogId, let found = AppleWorkoutActivityCatalog.definition(forId: catId) {
+                return found
+            }
+            return AppleWorkoutActivityCatalog.resolve(from: configuration, preferredTitle: pendingCmd?.workoutTitle)
+        }()
+        let title = pendingCmd?.workoutTitle ?? def.name
+        let sid = pendingCmd?.sessionId
+        let resolvedPool = pendingCmd?.poolLengthMeters ?? poolLen
+        pendingPhoneStartMeta = nil
+
+        startActivity(
+            def,
+            poolLengthMeters: resolvedPool,
+            customTitle: title,
+            remoteSessionId: sid,
+            fromPhone: true,
+            snapshot: watchStore?.snapshot
+        )
+    }
+
+    /// Dispatches remote commands sent by iPhone over `WatchConnectivity`.
+    func handleRemoteCommand(_ cmd: WatchWorkoutRemoteCommand) {
+        guard !processedCommandIds.contains(cmd.commandId) else { return }
+        processedCommandIds.insert(cmd.commandId)
+        processedCommandOrder.append(cmd.commandId)
+        if processedCommandOrder.count > 120 {
+            let overflow = processedCommandOrder.removeFirst()
+            processedCommandIds.remove(overflow)
+        }
+
+        switch cmd.action {
+        case .start:
+            let now = Date()
+            if (isActive || isStarting) && (activeSessionId == cmd.sessionId || (startedFromPhone && now.timeIntervalSince(phoneLaunchTimestamp) < 15.0)) {
+                // Upgrade metadata (e.g. "Pádel" title & shared sessionId) when `startWatchApp` arrived a split-second before WCSession!
+                if !cmd.sessionId.isEmpty {
+                    activeSessionId = cmd.sessionId
+                }
+                if let catId = cmd.activityCatalogId, let found = AppleWorkoutActivityCatalog.definition(forId: catId) {
+                    activeActivity = found
+                    isStrengthMode = found.isStrengthCategory
+                    isFunctionalStrengthSession = (found.id == "functional_strength")
+                }
+                if let t = cmd.workoutTitle, !t.isEmpty {
+                    workoutTitle = t
+                }
+                if let p = cmd.poolLengthMeters, p >= 10 {
+                    poolLengthMeters = min(p, 100)
+                }
+                if let imu = cmd.proImuEnabled {
+                    setProImuStreaming(enabled: imu)
+                }
+                if isActive {
+                    watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
+                }
+                return
+            }
+            if isActive || isStarting {
+                return
+            }
+            // Buffer metadata so if `handle(_ workoutConfiguration:)` fires milliseconds later it adopts the exact title & sessionId
+            pendingPhoneStartMeta = cmd
+            let def: AppleWorkoutActivityDefinition = {
+                if let catId = cmd.activityCatalogId, let found = AppleWorkoutActivityCatalog.definition(forId: catId) {
+                    return found
+                }
+                if let raw = cmd.hkActivityTypeRaw, let hk = HKWorkoutActivityType(rawValue: raw) {
+                    return AppleWorkoutActivityCatalog.resolve(
+                        hkActivityType: hk,
+                        isIndoor: cmd.isIndoor ?? false,
+                        isOpenWater: cmd.isOpenWater ?? false,
+                        preferredTitle: cmd.workoutTitle
+                    )
+                }
+                return AppleWorkoutActivityCatalog.defaultStrength
+            }()
+            startActivity(
+                def,
+                poolLengthMeters: cmd.poolLengthMeters,
+                customTitle: cmd.workoutTitle,
+                remoteSessionId: cmd.sessionId,
+                fromPhone: true,
+                snapshot: watchStore?.snapshot
+            )
+            if let imu = cmd.proImuEnabled {
+                setProImuStreaming(enabled: imu)
+            }
+
+        case .pause:
+            guard isActive, !isPaused, !isFinishing else { return }
+            if cmd.sessionId.isEmpty || activeSessionId.isEmpty || cmd.sessionId == activeSessionId {
+                togglePause()
+            }
+
+        case .resume:
+            guard isActive, isPaused, !isFinishing else { return }
+            if cmd.sessionId.isEmpty || activeSessionId.isEmpty || cmd.sessionId == activeSessionId {
+                togglePause()
+            }
+
+        case .finish:
+            guard isActive, !isFinishing else { return }
+            if cmd.sessionId.isEmpty || activeSessionId.isEmpty || cmd.sessionId == activeSessionId {
+                finishWorkout(rpe: min(max(cmd.rpe ?? 7, 1), 10), store: watchStore)
+            }
+
+        case .discard:
+            guard isActive || isStarting, !isFinishing else { return }
+            if cmd.sessionId.isEmpty || activeSessionId.isEmpty || cmd.sessionId == activeSessionId {
+                discardWorkout()
+            }
+
+        case .markLap:
+            guard isActive, !isFinishing else { return }
+            markManualLap()
+
+        case .setProImuStreaming:
+            guard isActive else { return }
+            setProImuStreaming(enabled: cmd.proImuEnabled ?? false)
+
+        case .syncExerciseName:
+            guard isActive, let exName = cmd.exerciseName?.trimmingCharacters(in: .whitespacesAndNewlines), !exName.isEmpty else { return }
+            if routineExercises.isEmpty {
+                routineExercises = [
+                    WatchRoutineExerciseSummary(
+                        id: "remote_ex",
+                        name: exName,
+                        targetSets: 4,
+                        targetReps: 10,
+                        defaultWeightKg: draftWeightKg,
+                        primaryMuscleRawValues: []
+                    )
+                ]
+                currentExerciseIndex = 0
+            } else if currentExerciseIndex < routineExercises.count {
+                routineExercises[currentExerciseIndex].name = exName
+            }
+        }
+    }
+
+    func setProImuStreaming(enabled: Bool) {
+        proImuStreamingEnabled = enabled
+        if enabled && isActive && !isPaused {
+            startImuMotionCaptureIfEnabled()
+        } else {
+            if motionManager.isDeviceMotionActive {
+                motionManager.stopDeviceMotionUpdates()
+            }
+            motionBuffer.clear()
+        }
+    }
+
+    func markManualLap() {
+        guard isActive, !isFinishing else { return }
+        manualLapCount += 1
+        if activeActivity.isPoolSwim {
+            swimLapsCount = max(swimLapsCount + 1, manualLapCount)
+            distanceKm = (Double(swimLapsCount) * poolLengthMeters) / 1000.0
+        }
+        let now = Date()
+        let event = HKWorkoutEvent(type: .lap, dateInterval: DateInterval(start: now, duration: 0), metadata: nil)
+        builder?.addWorkoutEvents([event]) { _, _ in }
+        WKInterfaceDevice.current().play(.click)
+        if !activeSessionId.isEmpty {
+            watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
+        }
+    }
+
+    func enableWaterLockIfSupported() {
+        WKInterfaceDevice.current().enableWaterLock()
     }
 
     private func configurePhysiology(from snapshot: ImprovingWatchSnapshot?) {
@@ -241,7 +461,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    private func launchHealthKitSession(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
+    private func launchHealthKitSession(configuration: HKWorkoutConfiguration, remoteSessionId: String?) {
         guard !isStarting && !isActive else { return }
         guard HKHealthStore.isHealthDataAvailable() else {
             errorText = "HealthKit no disponible"
@@ -252,7 +472,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
         var typesToShare: Set<HKSampleType> = [HKObjectType.workoutType()]
         var typesToRead: Set<HKObjectType> = [HKObjectType.workoutType()]
-        for id in [HKQuantityTypeIdentifier.heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling] {
+        let qtyIds: [HKQuantityTypeIdentifier] = [
+            .heartRate,
+            .activeEnergyBurned,
+            .distanceWalkingRunning,
+            .distanceCycling,
+            .distanceSwimming,
+            .swimmingStrokeCount
+        ]
+        for id in qtyIds {
             if let q = HKQuantityType.quantityType(forIdentifier: id) {
                 typesToShare.insert(q)
                 typesToRead.insert(q)
@@ -267,28 +495,32 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     self.errorText = err?.localizedDescription ?? "Permiso de Salud denegado"
                     return
                 }
-                self.beginWorkoutSession(activityType: activityType, locationType: locationType)
+                self.beginWorkoutSession(configuration: configuration, remoteSessionId: remoteSessionId)
             }
         }
     }
 
-    private func beginWorkoutSession(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
-        let config = HKWorkoutConfiguration()
-        config.activityType = activityType
-        config.locationType = locationType
-
+    private func beginWorkoutSession(configuration: HKWorkoutConfiguration, remoteSessionId: String?) {
         do {
-            let newSession = try HKWorkoutSession(healthStore: healthStore, configuration: config)
+            let newSession = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
             let newBuilder = newSession.associatedWorkoutBuilder()
-            newBuilder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: config)
+            newBuilder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: configuration)
             newSession.delegate = self
             newBuilder.delegate = self
 
+            let sid: String = {
+                if let r = remoteSessionId, !r.isEmpty { return r }
+                if !self.activeSessionId.isEmpty { return self.activeSessionId }
+                return UUID().uuidString
+            }()
             self.session = newSession
             self.builder = newBuilder
+            self.activeSessionId = sid
             self.liveHrBpm = 0
             self.activeKcal = 0
             self.distanceKm = 0.0
+            self.swimLapsCount = 0
+            self.swimStrokesCount = 0
             self.liveZoneIndex = 0
             self.hrSampleSum = 0
             self.hrSampleCount = 0
@@ -305,13 +537,29 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     self.isStarting = false
                     if ok {
                         self.isActive = true
-                        self.activeSessionId = UUID().uuidString
+                        var meta: [String: Any] = [
+                            HKMetadataKeyExternalUUID: sid,
+                            HKMetadataKeyWorkoutBrandName: self.workoutTitle,
+                            HKMetadataKeyIndoorWorkout: self.activeActivity.isIndoor
+                        ]
+                        if self.activeActivity.isPoolSwim {
+                            meta[HKMetadataKeySwimmingLocationType] = HKWorkoutSwimmingLocationType.pool.rawValue
+                            meta[HKMetadataKeyLapLength] = HKQuantity(unit: .meter(), doubleValue: self.poolLengthMeters)
+                        } else if self.activeActivity.isOpenWaterSwim {
+                            meta[HKMetadataKeySwimmingLocationType] = HKWorkoutSwimmingLocationType.openWater.rawValue
+                        }
+                        newBuilder.addMetadata(meta) { _, _ in }
+
+                        if self.activeActivity.isPoolSwim || self.activeActivity.isOpenWaterSwim {
+                            WKInterfaceDevice.current().enableWaterLock()
+                        }
                         WKInterfaceDevice.current().play(.start)
                         self.startLivePhoneStreaming()
                     } else {
                         newSession.end()
                         self.session = nil
                         self.builder = nil
+                        self.activeSessionId = ""
                         self.errorText = err?.localizedDescription ?? "No se pudo iniciar la recopilación"
                         WKInterfaceDevice.current().play(.failure)
                     }
@@ -329,8 +577,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         if isPaused {
             session.resume()
             isPaused = false
-            startImuMotionCaptureIfStrength()
-            if isStrengthMode && !activeSessionId.isEmpty {
+            startImuMotionCaptureIfEnabled()
+            if !activeSessionId.isEmpty {
                 watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
             }
             WKInterfaceDevice.current().play(.start)
@@ -341,7 +589,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 motionManager.stopDeviceMotionUpdates()
             }
             motionBuffer.clear()
-            if isStrengthMode && !activeSessionId.isEmpty {
+            if !activeSessionId.isEmpty {
                 watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
             }
             WKInterfaceDevice.current().play(.stop)
@@ -361,7 +609,6 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         ))
         WKInterfaceDevice.current().play(.success)
 
-        // Auto-advance exercise once targetSets are completed (if another exercise remains)
         if let ex = currentExercise,
            setsDoneForCurrentExercise() >= ex.targetSets,
            currentExerciseIndex + 1 < routineExercises.count {
@@ -430,10 +677,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let finalKcal = max(activeKcal, durationMin * 5)
         let title = workoutTitle
         let setsCopy = completedSets
-        // Keep strength sessions routed through the strength logger even if user didn't tap sets on wrist!
         let sendStrength = isStrengthMode
         let avgHr = hrSampleCount > 0 ? Int((hrSampleSum / Double(hrSampleCount)).rounded()) : liveHrBpm
-        let distCopy: Double? = distanceKm > 0.02 ? distanceKm : nil
+        let distCopy: Double? = distanceKm > 0.01 ? distanceKm : nil
+        let catId = activeActivity.id
+        let hkRaw = activeActivity.hkActivityTypeRaw
+        let sid = activeSessionId
 
         let endDate = Date()
         motionManager.stopDeviceMotionUpdates()
@@ -455,6 +704,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                             avgHrBpm: avgHr,
                             distanceKm: distCopy,
                             sets: setsCopy,
+                            activityCatalogId: catId,
+                            hkActivityTypeRaw: hkRaw,
+                            sessionId: sid,
                             store: store
                         )
                     }
@@ -470,6 +722,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 avgHrBpm: avgHr,
                 distanceKm: distCopy,
                 sets: setsCopy,
+                activityCatalogId: catId,
+                hkActivityTypeRaw: hkRaw,
+                sessionId: sid,
                 store: store
             )
         }
@@ -488,6 +743,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         isStarting = false
         isPaused = false
         isFinishing = false
+        startedFromPhone = false
+        proImuStreamingEnabled = false
         WKInterfaceDevice.current().play(.failure)
     }
 
@@ -500,6 +757,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         avgHrBpm: Int,
         distanceKm: Double?,
         sets: [WatchCompletedSetPayload],
+        activityCatalogId: String,
+        hkActivityTypeRaw: UInt,
+        sessionId: String,
         store: WatchStore?
     ) {
         stopLivePhoneStreaming(notifyEnded: true)
@@ -511,7 +771,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     kcal: kcal,
                     rpe: rpe,
                     avgHrBpm: avgHrBpm,
-                    sets: sets
+                    sets: sets,
+                    activityCatalogId: activityCatalogId,
+                    hkActivityTypeRaw: hkActivityTypeRaw,
+                    sessionId: sessionId
                 )
             } else {
                 store.submitCompletedCardioSession(
@@ -520,7 +783,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     kcal: kcal,
                     rpe: rpe,
                     avgHrBpm: avgHrBpm,
-                    distanceKm: distanceKm
+                    distanceKm: distanceKm,
+                    activityCatalogId: activityCatalogId,
+                    hkActivityTypeRaw: hkActivityTypeRaw,
+                    sessionId: sessionId
                 )
             }
         } else {
@@ -532,6 +798,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         isStarting = false
         isPaused = false
         isFinishing = false
+        startedFromPhone = false
+        proImuStreamingEnabled = false
     }
 
     private func buildCurrentLivePayload(
@@ -555,12 +823,20 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             motionBatch: nil,
             packedMotion100Hz: packedMotion100Hz,
             packedBaseEpoch: packedBaseEpoch,
-            packedSampleRateHz: packedSampleRateHz
+            packedSampleRateHz: packedSampleRateHz,
+            activityCatalogId: activeActivity.id,
+            hkActivityTypeRaw: activeActivity.hkActivityTypeRaw,
+            isIndoor: activeActivity.isIndoor,
+            isOpenWater: activeActivity.isOpenWaterSwim,
+            poolLengthMeters: activeActivity.isPoolSwim ? poolLengthMeters : nil,
+            distanceMeters: distanceKm > 0.001 ? distanceKm * 1000.0 : nil,
+            swimLapsCount: activeActivity.isPoolSwim ? swimLapsCount : nil,
+            swimStrokesCount: (activeActivity.isPoolSwim || activeActivity.isOpenWaterSwim) && swimStrokesCount > 0 ? swimStrokesCount : nil
         )
     }
 
-    private func startImuMotionCaptureIfStrength() {
-        guard isStrengthMode, !isPaused, motionManager.isDeviceMotionAvailable else { return }
+    private func startImuMotionCaptureIfEnabled() {
+        guard proImuStreamingEnabled, !isPaused, motionManager.isDeviceMotionAvailable else { return }
         if motionManager.isDeviceMotionActive { return }
         motionBuffer.clear()
         motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
@@ -573,40 +849,43 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func startLivePhoneStreaming() {
         stopLivePhoneStreaming(notifyEnded: false)
-        guard isStrengthMode else {
-            activeSessionId = ""
-            return
-        }
-        // 1. Immediate start notification to iPhone (triggers Live Activity + time-sensitive notification!)
+        // 1. Immediate start notification to iPhone for EVERY Apple workout activity!
         watchStore?.sendLiveWorkoutStarted(buildCurrentLivePayload())
 
-        // 2. Start true 100 Hz CoreMotion IMU capture for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz)
-        startImuMotionCaptureIfStrength()
+        // 2. Only arm 100 Hz CoreMotion IMU when iPhone explicitly activates Pro VBT mode
+        startImuMotionCaptureIfEnabled()
 
-        // 3. Stream live HR/Kcal/Zone + compact binary-packed 100 Hz IMU batches every 0.45 s (~630 B/packet)
+        // 3. Adaptive streaming cadence:
+        //    - Pro VBT mode: 0.45 s with compact 100 Hz binary IMU packets (~630 B)
+        //    - All normal workouts: lightweight 1.0 s HR/kcal/zone/distance/laps stream
         telemetryBroadcastTask = Task { @MainActor [weak self] in
             var pausedTicks = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 450_000_000)
+                let sleepNs: UInt64 = (self?.proImuStreamingEnabled == true) ? 450_000_000 : 1_000_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
                 guard let self, self.isActive else { break }
                 if self.isPaused {
-                    // While paused: do NOT stream 100 Hz IMU or hammer iPhone ActivityKit; send a light keepalive every ~5s
                     pausedTicks += 1
-                    if pausedTicks >= 11 {
+                    let pauseThreshold = self.proImuStreamingEnabled ? 11 : 5
+                    if pausedTicks >= pauseThreshold {
                         pausedTicks = 0
                         self.watchStore?.sendLiveWorkoutTelemetry(self.buildCurrentLivePayload())
                     }
                     continue
                 }
                 pausedTicks = 0
-                let batch = self.motionBuffer.drain()
-                let encoded = batch.isEmpty ? nil : WatchPackedImuCodec.encode(batch)
-                let payload = self.buildCurrentLivePayload(
-                    packedMotion100Hz: encoded?.data,
-                    packedBaseEpoch: encoded?.baseEpoch,
-                    packedSampleRateHz: encoded != nil ? 100 : nil
-                )
-                self.watchStore?.sendLiveWorkoutTelemetry(payload)
+                if self.proImuStreamingEnabled {
+                    let batch = self.motionBuffer.drain()
+                    let encoded = batch.isEmpty ? nil : WatchPackedImuCodec.encode(batch)
+                    let payload = self.buildCurrentLivePayload(
+                        packedMotion100Hz: encoded?.data,
+                        packedBaseEpoch: encoded?.baseEpoch,
+                        packedSampleRateHz: encoded != nil ? 100 : nil
+                    )
+                    self.watchStore?.sendLiveWorkoutTelemetry(payload)
+                } else {
+                    self.watchStore?.sendLiveWorkoutTelemetry(self.buildCurrentLivePayload())
+                }
             }
         }
     }
@@ -626,7 +905,6 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func computeZoneIndex(bpm: Int) -> Int {
         guard bpm > 35 else { return 0 }
-        // Exact Karvonen %HRR matching HealthKitReader, AppleHealthExportImporter, and iPhone UI
         let effMax = max(maxHrBpm, 140.0)
         let effRhr = min(max(restingHrBpm, 38.0), 95.0)
         let hrr = max(effMax - effRhr, 40.0)
@@ -664,7 +942,7 @@ extension WatchWorkoutManager: HKWorkoutSessionDelegate {
 }
 
 extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
-    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
+    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKWorkoutBuilder) {}
 
     nonisolated func workoutBuilder(
         _ workoutBuilder: HKLiveWorkoutBuilder,
@@ -674,6 +952,7 @@ extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
         var latestHr: Int? = nil
         var latestKcal: Int? = nil
         var latestDistKm: Double? = nil
+        var latestStrokes: Int? = nil
 
         for type in collectedTypes {
             guard let qType = type as? HKQuantityType,
@@ -688,9 +967,14 @@ extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
                     latestKcal = Int(val.rounded())
                 }
             case HKQuantityTypeIdentifier.distanceWalkingRunning.rawValue,
-                 HKQuantityTypeIdentifier.distanceCycling.rawValue:
+                 HKQuantityTypeIdentifier.distanceCycling.rawValue,
+                 HKQuantityTypeIdentifier.distanceSwimming.rawValue:
                 if let meters = stats.sumQuantity()?.doubleValue(for: .meter()), meters > 0 {
                     latestDistKm = meters / 1000.0
+                }
+            case HKQuantityTypeIdentifier.swimmingStrokeCount.rawValue:
+                if let count = stats.sumQuantity()?.doubleValue(for: .count()), count > 0 {
+                    latestStrokes = Int(count.rounded())
                 }
             default:
                 break
@@ -706,7 +990,18 @@ extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
                 self.hrSampleCount += 1
             }
             if let k = latestKcal { self.activeKcal = k }
-            if let d = latestDistKm { self.distanceKm = d }
+            if let d = latestDistKm {
+                self.distanceKm = d
+                if self.activeActivity.isPoolSwim && self.poolLengthMeters >= 10 {
+                    let estLaps = Int(((d * 1000.0) / self.poolLengthMeters).rounded())
+                    if estLaps > self.swimLapsCount {
+                        self.swimLapsCount = estLaps
+                    }
+                }
+            }
+            if let st = latestStrokes {
+                self.swimStrokesCount = st
+            }
         }
     }
 }

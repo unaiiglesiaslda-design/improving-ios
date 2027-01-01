@@ -1,8 +1,11 @@
 import SwiftUI
+import WatchKit
 
 struct WatchWorkoutLauncherView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var workoutManager: WatchWorkoutManager
+    @State private var expandedCategory: WorkoutActivityCategory? = nil
+    @State private var poolLengthMeters: Double = 25.0
 
     var body: some View {
         ScrollView {
@@ -69,41 +72,110 @@ struct WatchWorkoutLauncherView: View {
                     }
                 }
 
-                Text("Inicio rápido")
+                Text("Populares")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundColor(WatchPalette.textSecondary)
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
 
-                ForEach(WatchWorkoutPreset.allCases) { preset in
-                    Button {
-                        workoutManager.startPreset(preset, snapshot: store.snapshot)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: preset.iconName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(preset.isStrength ? WatchPalette.strainAmber : WatchPalette.recoveryGreen)
-                                .frame(width: 22)
-                            Text(preset.rawValue)
-                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            Spacer()
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9))
-                                .foregroundColor(WatchPalette.textMuted)
+                ForEach(AppleWorkoutActivityCatalog.popular) { activity in
+                    watchActivityRow(activity)
+                }
+
+                Text("Todos los deportes (\(AppleWorkoutActivityCatalog.all.count))")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+
+                ForEach(WorkoutActivityCategory.allCases) { cat in
+                    let isOpen = (expandedCategory == cat)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Button {
+                            WKInterfaceDevice.current().play(.click)
+                            expandedCategory = isOpen ? nil : cat
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: cat.sfSymbol)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(WatchPalette.strainAmber)
+                                    .frame(width: 20)
+                                Text(cat.rawValue)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(WatchPalette.textMuted)
+                            }
+                            .padding(.vertical, 7)
+                            .padding(.horizontal, 9)
+                            .background(RoundedRectangle(cornerRadius: 11).fill(WatchPalette.cardSurface))
                         }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 9)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
-                        .contentShape(RoundedRectangle(cornerRadius: 12))
+                        .buttonStyle(.plain)
+
+                        if isOpen {
+                            if cat == .water {
+                                HStack(spacing: 4) {
+                                    Text("Piscina:")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(WatchPalette.textSecondary)
+                                    ForEach([25.0, 50.0], id: \.self) { len in
+                                        Button("\(Int(len))m") {
+                                            poolLengthMeters = len
+                                            WKInterfaceDevice.current().play(.click)
+                                        }
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(poolLengthMeters == len ? WatchPalette.hydrationBlue : WatchPalette.cardSurface))
+                                        .foregroundColor(poolLengthMeters == len ? .black : .white)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 4)
+                            }
+                            ForEach(AppleWorkoutActivityCatalog.activities(in: cat)) { act in
+                                watchActivityRow(act)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(workoutManager.isStarting)
                 }
             }
             .padding(.horizontal, 4)
         }
         .navigationTitle("Entrenar")
         .containerBackground(WatchPalette.strainAmber.opacity(0.12).gradient, for: .navigation)
+    }
+
+    private func watchActivityRow(_ activity: AppleWorkoutActivityDefinition) -> some View {
+        Button {
+            workoutManager.startActivity(
+                activity,
+                poolLengthMeters: activity.isPoolSwim ? poolLengthMeters : nil,
+                snapshot: store.snapshot
+            )
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: activity.sfSymbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(activity.isStrengthCategory ? WatchPalette.strainAmber : (activity.isPoolSwim || activity.isOpenWaterSwim ? WatchPalette.hydrationBlue : WatchPalette.recoveryGreen))
+                    .frame(width: 22)
+                Text(activity.shortWatchName)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "play.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundColor(WatchPalette.textMuted)
+            }
+            .padding(.vertical, 7.5)
+            .padding(.horizontal, 9)
+            .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .disabled(workoutManager.isStarting)
     }
 }
 
@@ -203,19 +275,60 @@ struct WatchActiveWorkoutView: View {
                     }
                 }
 
-                // Active Haptic Rest Timer Banner
-                if wm.isStrengthMode && store.isPhoneReachable {
+                // Live iPhone sync indicator (all sports!)
+                if store.isPhoneReachable {
                     HStack(spacing: 5) {
                         Circle()
                             .fill(WatchPalette.recoveryGreen)
                             .frame(width: 6, height: 6)
-                        Text("iPhone en directo · IMU activo")
+                        Text(wm.proImuStreamingEnabled ? "iPhone en directo · Pro 100 Hz" : "Sincronizado con iPhone")
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundColor(WatchPalette.recoveryGreen)
+                            .lineLimit(1)
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(WatchPalette.recoveryGreen.opacity(0.14)))
+                }
+
+                // Sport-adaptive extra telemetry (Pool swim / Open water / Manual laps)
+                if wm.activeActivity.isPoolSwim {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(wm.swimLapsCount) largos")
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                            Text("\(Int((wm.distanceKm * 1000).rounded())) m · Piscina \(Int(wm.poolLengthMeters))m")
+                                .font(.system(size: 10, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+                        }
+                        Spacer()
+                        Button {
+                            wm.enableWaterLockIfSupported()
+                        } label: {
+                            Image(systemName: "drop.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(WatchPalette.hydrationBlue)
+                                .padding(6)
+                                .background(Circle().fill(WatchPalette.hydrationBlue.opacity(0.18)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(7)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(WatchPalette.cardSurface))
+                } else if !wm.isStrengthMode && wm.activeActivity.supportsManualLaps {
+                    Button {
+                        wm.markManualLap()
+                    } label: {
+                        HStack {
+                            Image(systemName: "flag.fill")
+                                .font(.system(size: 10.5))
+                            Text(wm.manualLapCount > 0 ? "\(wm.activeActivity.lapActionLabel) (\(wm.manualLapCount))" : wm.activeActivity.lapActionLabel)
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
                 }
 
                 if wm.restRunning {

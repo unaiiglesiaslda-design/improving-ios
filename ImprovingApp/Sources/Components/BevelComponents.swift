@@ -1719,11 +1719,9 @@ struct QuickActionsOverlaySheet: View {
                     if let onOpenLiveWorkout {
                         Button(action: onOpenLiveWorkout) {
                             HStack(spacing: 8) {
-                                Image(systemName: "waveform.path.ecg")
-                                    .font(.system(size: 13.5, weight: .bold))
-                                Text(AppDistributionChannel.supportsProprietaryWearableProtocols
-                                     ? "Ejercicio en directo (WHOOP 4.0 + Watch)"
-                                     : "Ejercicio en directo (Apple Watch)")
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 14.5, weight: .bold))
+                                Text("Iniciar entrenamiento en directo")
                                     .font(ImprovingFont.cardTitle(13))
                                 Spacer()
                                 Image(systemName: "chevron.right")

@@ -164,7 +164,7 @@ struct FitnessScreen: View {
 
                 Group {
                     LiveWorkoutFloatingBanner(store: store) {
-                        store.openLiveWorkout()
+                        store.openActiveLiveWorkout()
                     }
 
                     // 2. Inline Live AI Fitness Performance / Coaching Card
@@ -287,16 +287,24 @@ struct FitnessScreen: View {
                         .overlay(Capsule().strokeBorder(AiRedesignPalette.amberPillFg.opacity(0.22), lineWidth: 0.7))
                     }
 
-                    AiCircleIconButton(
-                        systemName: "plus",
-                        size: 32,
-                        iconSize: 13,
-                        foreground: AiRedesignPalette.textPrimary,
-                        action: {
-                            AppHaptics.selection()
-                            showWorkoutLoggerSheet = true
+                    Button {
+                        AppHaptics.selection()
+                        store.openLiveWorkoutLauncher()
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: store.liveWorkout.isActive ? "waveform.path.ecg" : "play.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(store.liveWorkout.isActive ? "En vivo" : "Iniciar")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
                         }
-                    )
+                        .foregroundColor(colorScheme == .dark ? Color(hex: 0x05140A) : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule().fill(colorScheme == .dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x2F6B43))
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 if !store.workoutsToday.isEmpty {
@@ -868,12 +876,12 @@ struct FitnessScreen: View {
                     Spacer()
                     Button {
                         AppHaptics.selection()
-                        showWorkoutLoggerSheet = true
+                        store.openStandaloneExerciseLogger()
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("Registrar")
+                            Image(systemName: "dumbbell.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("Ejercicios")
                                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                         }
                         .foregroundColor(AiRedesignPalette.primaryAccent)
@@ -1192,8 +1200,9 @@ private struct FitnessDayHeaderStrip: View {
                 Spacer(minLength: 4)
 
                 Menu {
-                    Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
-                    Button("Registrar entrenamiento", systemImage: "plus.circle") { onShowWorkoutLogger() }
+                    Button("Iniciar entrenamiento", systemImage: "play.circle.fill") { store.openLiveWorkoutLauncher() }
+                    Button("Registrar ejercicios (Normal / Pro)", systemImage: "dumbbell.fill") { store.openStandaloneExerciseLogger() }
+                    Button("Constructor manual de fuerza", systemImage: "plus.circle") { onShowWorkoutLogger() }
                     Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { onShowRoutinesLibrary() }
                     Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenMuscleGroups() }
                     Button("Sincronizar Atajos / Salud", systemImage: "arrow.triangle.2.circlepath") {

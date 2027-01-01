@@ -285,10 +285,14 @@ final class ImprovingStore {
     let helioTelemetry = HelioLiveTelemetryState()
     let liveStrengthSession = LiveStrengthSessionController()
     let helioLiveWorkout = HelioLiveWorkoutController()
+    let liveWorkout = LiveWorkoutCoordinator()
     let liveBiofeedback = LiveBiofeedbackState()
     @ObservationIgnored let friendsService = ImprovingFriendsService()
     var showLiveWorkoutModal: Bool = false
     var showHelioLiveWorkoutModal: Bool = false
+    var showLiveWorkoutPickerModal: Bool = false
+    var showUnifiedLiveWorkoutModal: Bool = false
+    var showStandaloneExerciseLoggerModal: Bool = false
     var helioConnected: Bool = false
     var metricCalendarPresentation: MetricCalendarPresentation? = nil
     var lastSelectedCalendarTab: MetricCalendarTab = .recovery
@@ -320,6 +324,37 @@ final class ImprovingStore {
         }
     }
 
+    /// Opens the clean WHOOP-inspired live workout experience (resumes active session directly,
+    /// or opens the full Apple activity picker when no workout is running).
+    func openLiveWorkoutLauncher() {
+        if liveWorkout.isActive {
+            liveWorkout.ensureLiveActivityActiveIfRunning()
+            showUnifiedLiveWorkoutModal = true
+        } else {
+            showLiveWorkoutPickerModal = true
+        }
+    }
+
+    func openActiveLiveWorkout() {
+        if liveWorkout.isActive {
+            liveWorkout.ensureLiveActivityActiveIfRunning()
+            showUnifiedLiveWorkoutModal = true
+        } else if liveStrengthSession.isSessionActive {
+            liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
+            liveStrengthSession.ensureLiveActivityActiveIfRunning()
+            showLiveWorkoutModal = true
+        } else if helioLiveWorkout.isActive {
+            showHelioLiveWorkoutModal = true
+        } else {
+            showLiveWorkoutPickerModal = true
+        }
+    }
+
+    /// Opens the separate Exercise Logger (Normal AI mode / Pro VBT mode) without forcing sensors on the main workout screen.
+    func openStandaloneExerciseLogger() {
+        showStandaloneExerciseLoggerModal = true
+    }
+
     func openLiveWorkout(attachTo workout: EffortEventItem? = nil) {
         if let w = workout {
             liveStrengthSession.startSession(
@@ -329,21 +364,29 @@ final class ImprovingStore {
                 attachDateIso: w.dateIso ?? selectedDateIso,
                 store: self
             )
-        } else if !liveStrengthSession.isSessionActive {
-            liveStrengthSession.startSession(
-                title: "Fuerza funcional",
-                fromWatch: false,
-                store: self
-            )
-        } else {
+            showLiveWorkoutModal = true
+            return
+        }
+        if liveWorkout.isActive {
+            liveWorkout.ensureLiveActivityActiveIfRunning()
+            showUnifiedLiveWorkoutModal = true
+            return
+        }
+        if liveStrengthSession.isSessionActive {
             liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
             liveStrengthSession.ensureLiveActivityActiveIfRunning()
+            showLiveWorkoutModal = true
+            return
         }
-        showLiveWorkoutModal = true
+        showLiveWorkoutPickerModal = true
     }
 
     func openHelioLiveWorkout() {
-        showHelioLiveWorkoutModal = true
+        if helioLiveWorkout.isActive {
+            showHelioLiveWorkoutModal = true
+        } else {
+            openLiveWorkoutLauncher()
+        }
     }
 
     var whoopLiveHrBpm: Int? {

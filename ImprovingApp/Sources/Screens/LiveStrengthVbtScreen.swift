@@ -26,9 +26,89 @@ struct LiveWorkoutFloatingBanner: View {
     @State private var pulse = false
 
     var body: some View {
+        let unified = store.liveWorkout
         let live = store.liveStrengthSession
         let helioLive = store.helioLiveWorkout
-        if helioLive.isActive && !live.isSessionActive {
+        if unified.isActive {
+            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                let sec = isTabActive ? unified.activeElapsedSeconds(at: ctx.date) : unified.activeElapsedSeconds(at: Date())
+                Button {
+                    AppHaptics.selection()
+                    store.openActiveLiveWorkout()
+                } label: {
+                    BevelCard(cornerRadius: 18) {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(BevelColors.emeraldEnd.opacity(0.26))
+                                    .frame(width: 14, height: 14)
+                                    .scaleEffect((pulse && isTabActive) ? 1.35 : 0.9)
+                                Circle()
+                                    .fill(BevelColors.emeraldEnd)
+                                    .frame(width: 7, height: 7)
+                            }
+                            Image(systemName: unified.activity.sfSymbol)
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("EN DIRECTO · \(unified.displayTitle.uppercased())")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                    .lineLimit(1)
+                                HStack(spacing: 7) {
+                                    if let bpm = unified.latestHrBpm {
+                                        Text("\(bpm) ppm · Z\(unified.liveZoneIndex)")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(BevelColors.coralHigh)
+                                    }
+                                    if unified.effectiveDistanceMeters >= 20 {
+                                        Text(String(format: "%.2f km", locale: AppFormatters.esLocale, unified.effectiveDistanceKm))
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    } else if unified.totalLoggedSetsCount > 0 {
+                                        Text("\(unified.totalLoggedSetsCount) series")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(BevelColors.amberStart)
+                                    }
+                                    if unified.isPaused {
+                                        Text("Pausa")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.amberStart)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            Text(formatClockMMSS(sec))
+                                .font(ImprovingFont.cardTitle(13.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .padding(14)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .onAppear {
+                if isTabActive {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                }
+            }
+            .onChange(of: isTabActive) { _, active in
+                if active {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                } else {
+                    withAnimation(.linear(duration: 0.01)) { pulse = false }
+                }
+            }
+        } else if helioLive.isActive && !live.isSessionActive {
             TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
                 let sec = isTabActive ? helioLive.activeElapsedSeconds(at: ctx.date) : helioLive.activeElapsedSeconds(at: Date())
                 Button {
@@ -221,6 +301,8 @@ struct LiveWorkoutFloatingBanner: View {
 
 struct LiveStrengthVbtScreen: View {
     var store: ImprovingStore
+    var embeddedInSheet: Bool = false
+    var hideFinishActions: Bool = false
     let onClose: () -> Void
 
     @State private var exerciseInput: String = ""
@@ -232,67 +314,80 @@ struct LiveStrengthVbtScreen: View {
     private var live: LiveStrengthSessionController { store.liveStrengthSession }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    liveHeaderCard
-                    exerciseAndWeightCard
-                    livePhaseWaveformCard
-                    daily1RmLvpCard
-                    if let rest = live.smartRest {
-                        smartHrrRestCard(rest)
+        if embeddedInSheet {
+            vbtScrollContent
+        } else {
+            NavigationStack {
+                vbtScrollContent
+                    .navigationTitle(AppDistributionChannel.supportsProprietaryWearableProtocols
+                                     ? "Modo Pro · VBT 200 Hz"
+                                     : "Modo Pro · Movimiento")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Minimizar") {
+                                onClose()
+                            }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button(role: .destructive) {
+                                showDiscardConfirm = true
+                            } label: {
+                                Text("Descartar")
+                                    .font(ImprovingFont.caption(13))
+                                    .foregroundColor(BevelColors.coralHigh)
+                            }
+                        }
                     }
-                    biWristAsymmetryCard
-                    if !live.currentSetReps.isEmpty {
-                        inProgressRepStripCard
-                    }
-                    completedSetsHistoryCard
+            }
+        }
+    }
+
+    private var vbtScrollContent: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                liveHeaderCard
+                exerciseAndWeightCard
+                livePhaseWaveformCard
+                daily1RmLvpCard
+                if let rest = live.smartRest {
+                    smartHrrRestCard(rest)
+                }
+                biWristAsymmetryCard
+                if !live.currentSetReps.isEmpty {
+                    inProgressRepStripCard
+                }
+                completedSetsHistoryCard
+                if !hideFinishActions {
                     actionFooterButtons
                 }
-                .padding(16)
-                .padding(.bottom, 28)
             }
-            .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle("Laboratorio Bilateral 200 Hz")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Minimizar") {
-                        onClose()
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .destructive) {
-                        showDiscardConfirm = true
-                    } label: {
-                        Text("Descartar")
-                            .font(ImprovingFont.caption(13))
-                            .foregroundColor(BevelColors.coralHigh)
-                    }
-                }
+            .padding(16)
+            .padding(.bottom, 28)
+        }
+        .background(BevelColors.canvas.ignoresSafeArea())
+        .onAppear {
+            if !live.isSessionActive {
+                live.startSession(title: "Fuerza funcional", fromWatch: false, store: store)
+            } else {
+                live.ensureWhoopImuStreamingIfConnected(store: store)
+                live.recomputeDaily1RmEstimate(store: store)
             }
-            .onAppear {
-                if !live.isSessionActive {
-                    live.startSession(title: "Fuerza funcional", fromWatch: false, store: store)
-                } else {
-                    live.ensureWhoopImuStreamingIfConnected(store: store)
-                    live.recomputeDaily1RmEstimate(store: store)
-                }
+            exerciseInput = live.selectedExerciseName
+            weightInput = live.selectedWeightKg
+        }
+        .onChange(of: live.selectedWeightKg) { _, newW in
+            if abs(weightInput - newW) >= 0.1 {
+                weightInput = newW
+            }
+        }
+        .onChange(of: live.isInterpretingExerciseWithAI) { wasRunning, isRunning in
+            if wasRunning && !isRunning {
                 exerciseInput = live.selectedExerciseName
                 weightInput = live.selectedWeightKg
             }
-            .onChange(of: live.selectedWeightKg) { _, newW in
-                if abs(weightInput - newW) >= 0.1 {
-                    weightInput = newW
-                }
-            }
-            .onChange(of: live.isInterpretingExerciseWithAI) { wasRunning, isRunning in
-                if wasRunning && !isRunning {
-                    exerciseInput = live.selectedExerciseName
-                    weightInput = live.selectedWeightKg
-                }
-            }
-            .onChange(of: live.selectedExerciseName) { _, newName in
+        }
+        .onChange(of: live.selectedExerciseName) { _, newName in
                 let trimmedInput = exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !newName.isEmpty && trimmedInput.isEmpty {
                     exerciseInput = newName
@@ -338,7 +433,6 @@ struct LiveStrengthVbtScreen: View {
                      ? "Se detendrá el sensor IMU 100 Hz de la WHOOP y se descartarán las series no guardadas."
                      : "Se detendrá la sesión en directo y se descartarán las series no guardadas.")
             }
-        }
     }
 
     // MARK: - 1. Live Telemetry & Dual Sensor Header

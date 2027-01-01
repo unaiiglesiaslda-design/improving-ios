@@ -565,9 +565,11 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WorkoutLiveActivityAttributes.self) { context in
             let s = context.state
+            let iconSym = s.activitySymbol ?? "figure.strengthtraining.functional"
+            let isProVbt = (s.layoutFamilyRaw == "pro_vbt") || (s.layoutFamilyRaw == nil && (s.currentRepCount > 0 || s.lastConcentricVelMs > 0 || s.dualWristActive))
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: "figure.strengthtraining.functional")
+                    Image(systemName: iconSym)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(WidgetPalette.strain)
                     Text(s.workoutTitle)
@@ -614,9 +616,19 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundColor(.white.opacity(0.92))
                             .lineLimit(1)
-                        Text(s.weightKg > 0 ? String(format: "%.1f kg · %d series", s.weightKg, s.completedSetsCount) : "\(s.completedSetsCount) series")
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundColor(.white.opacity(0.65))
+                        if let secLbl = s.secondaryMetricLabel, !secLbl.isEmpty {
+                            Text(secLbl)
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .foregroundColor(.white.opacity(0.65))
+                        } else if isProVbt || s.completedSetsCount > 0 {
+                            Text(s.weightKg > 0 ? String(format: "%.1f kg · %d series", s.weightKg, s.completedSetsCount) : "\(s.completedSetsCount) series")
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .foregroundColor(.white.opacity(0.65))
+                        } else if let strain = s.liveStrain21, strain > 0.1 {
+                            Text(String(format: "Esfuerzo %.1f", strain))
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .foregroundColor(WidgetPalette.strain)
+                        }
                     }
                     Spacer()
                     if s.isResting {
@@ -629,6 +641,19 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                                     .font(.system(size: 12, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(.white)
+                            }
+                        }
+                    } else if let prim = s.primaryMetricLabel, !prim.isEmpty, !isProVbt {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(prim)
+                                .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WidgetPalette.recovery)
+                            if let strain = s.liveStrain21, strain > 0.1 {
+                                Text(String(format: "Esf. %.1f", strain))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WidgetPalette.strain)
                             }
                         }
                     } else {
@@ -676,6 +701,21 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let s = context.state
+            let iconSym = s.activitySymbol ?? "figure.strengthtraining.functional"
+            let trailingLabel: String = {
+                if s.isResting { return s.restIsReady ? "✓ Listo" : "Descanso" }
+                if let prim = s.primaryMetricLabel, !prim.isEmpty, s.layoutFamilyRaw != "pro_vbt" {
+                    return prim
+                }
+                return "\(s.currentRepCount) reps"
+            }()
+            let compactTrailingLabel: String = {
+                if s.isResting { return s.restIsReady ? "✓" : "HRR" }
+                if let prim = s.primaryMetricLabel, !prim.isEmpty, s.layoutFamilyRaw != "pro_vbt" {
+                    return String(prim.prefix(7))
+                }
+                return s.currentRepCount > 0 ? "\(s.currentRepCount)r" : "Z\(s.zoneIndex)"
+            }()
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -712,9 +752,10 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                                 .monospacedDigit()
                                 .foregroundColor(.white)
                         }
-                        Text(s.isResting ? (s.restIsReady ? "✓ Listo" : "Descanso") : "\(s.currentRepCount) reps")
+                        Text(trailingLabel)
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.strain)
+                            .lineLimit(1)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -724,7 +765,12 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                             .foregroundColor(.white)
                             .lineLimit(1)
                         Spacer()
-                        if s.lastConcentricVelMs > 0 {
+                        if let strain = s.liveStrain21, strain > 0.1, s.layoutFamilyRaw != "pro_vbt" {
+                            Text(String(format: "Esf. %.1f", strain))
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WidgetPalette.strain)
+                        } else if s.lastConcentricVelMs > 0 {
                             Text(String(format: "%.2f m/s", s.lastConcentricVelMs))
                                 .font(.system(size: 11.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
@@ -739,7 +785,7 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 HStack(spacing: 4) {
-                    Image(systemName: "figure.strengthtraining.functional")
+                    Image(systemName: iconSym)
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(WidgetPalette.strain)
                     Text(s.liveHrBpm > 0 ? "\(s.liveHrBpm)" : "--")
@@ -748,12 +794,12 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                         .foregroundColor(.white)
                 }
             } compactTrailing: {
-                Text(s.isResting ? (s.restIsReady ? "✓" : "HRR") : "\(s.currentRepCount)r")
+                Text(compactTrailingLabel)
                     .font(.system(size: 11.5, weight: .heavy, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.strain)
             } minimal: {
-                Image(systemName: "figure.strengthtraining.functional")
+                Image(systemName: iconSym)
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(WidgetPalette.strain)
             }

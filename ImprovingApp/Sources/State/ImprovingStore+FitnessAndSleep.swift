@@ -642,7 +642,8 @@ extension ImprovingStore {
         let avail = dataAvailability
         let isToday = (dayOffset == 0)
 
-        let liveWorkoutOn = liveStrengthSession.isSessionActive
+        let liveWorkoutOn = liveWorkout.isActive
+            || liveStrengthSession.isSessionActive
             || helioLiveWorkout.isActive
             || liveBiofeedback.cardioActive
         let vagalBreathingOn = liveBiofeedback.vagalActive

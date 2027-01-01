@@ -881,12 +881,7 @@ extension GeminiCoachService {
         let pattern = VbtExercisePattern.infer(from: clean)
 
         // 4. Unilateral vs Bilateral detection
-        let unilateralKeywords = [
-            "unilateral", "una mano", "1 mano", "un brazo", "1 brazo", "single arm", "one arm",
-            "alterno", "alternado", "alternas", "serrucho", "concentrado", "bulgara", "una pierna",
-            "single leg", "kroc"
-        ]
-        let isBilateral = !unilateralKeywords.contains(where: { cleanLow.contains($0) })
+        let isBilateral = !Self.isLikelyUnilateralExercise(cleanLow)
 
         // 5. Dominant axis detection (horizontal cable/machine rows & chest flys vs vertical lifts)
         let horizontalKeywords = [
@@ -975,5 +970,20 @@ extension GeminiCoachService {
             usedLiveAI: false,
             modelUsed: "biomecánico-vbt-local"
         )
+    }
+
+    /// Deterministic unilateral vs bilateral exercise detector used across Normal & Pro exercise modes.
+    nonisolated static func isLikelyUnilateralExercise(_ raw: String) -> Bool {
+        let low = raw
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !low.isEmpty else { return false }
+        let unilateralKeywords = [
+            "unilateral", "una mano", "1 mano", "un brazo", "1 brazo", "single arm", "one arm",
+            "alterno", "alternado", "alternas", "serrucho", "concentrado", "bulgara", "bulgaro",
+            "una pierna", "1 pierna", "single leg", "kroc", "zancada", "lunge", "split squat",
+            "step up", "pistol", "a un lado", "cada brazo", "cada pierna", "individual"
+        ]
+        return unilateralKeywords.contains(where: { low.contains($0) })
     }
 }

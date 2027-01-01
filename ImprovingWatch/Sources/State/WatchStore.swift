@@ -21,6 +21,8 @@ enum WatchDeepLinkRoute: String, Hashable {
 /// - Sends guaranteed-delivery `WatchInboundEvent` actions back to iPhone (`sendMessage` when reachable + `transferUserInfo` fallback).
 @MainActor
 final class WatchStore: NSObject, ObservableObject {
+    static let shared = WatchStore()
+
     @Published var snapshot: ImprovingWatchSnapshot? = nil
     @Published var isPhoneReachable: Bool = false
     @Published var isSyncing: Bool = false
@@ -76,6 +78,10 @@ final class WatchStore: NSObject, ObservableObject {
             }
         }
         activateConnectivity()
+        // Wire shared workout & alarm managers immediately on init so cold background
+        // `HKHealthStore.startWatchApp(with:)` launches NEVER miss initial `sendLiveWorkoutStarted`!
+        WatchWorkoutManager.shared.watchStore = self
+        WatchSmartAlarmManager.shared.watchStore = self
     }
 
     var effectiveSmartAlarmConfig: WatchSmartAlarmConfig {
@@ -322,7 +328,10 @@ final class WatchStore: NSObject, ObservableObject {
         kcal: Int,
         rpe: Int,
         avgHrBpm: Int = 0,
-        sets: [WatchCompletedSetPayload]
+        sets: [WatchCompletedSetPayload],
+        activityCatalogId: String? = nil,
+        hkActivityTypeRaw: UInt? = nil,
+        sessionId: String? = nil
     ) {
         let iso = currentIsoDay()
         let event = WatchInboundEvent(
@@ -333,7 +342,10 @@ final class WatchStore: NSObject, ObservableObject {
             kcal: kcal,
             rpe: rpe,
             avgHrBpm: avgHrBpm > 0 ? avgHrBpm : nil,
-            completedSets: sets
+            completedSets: sets,
+            activityCatalogId: activityCatalogId,
+            hkActivityTypeRaw: hkActivityTypeRaw,
+            sessionId: sessionId
         )
         sendEventToPhone(event)
         WKInterfaceDevice.current().play(.success)
@@ -346,7 +358,10 @@ final class WatchStore: NSObject, ObservableObject {
         kcal: Int,
         rpe: Int,
         avgHrBpm: Int,
-        distanceKm: Double?
+        distanceKm: Double?,
+        activityCatalogId: String? = nil,
+        hkActivityTypeRaw: UInt? = nil,
+        sessionId: String? = nil
     ) {
         let iso = currentIsoDay()
         let event = WatchInboundEvent(
@@ -357,7 +372,10 @@ final class WatchStore: NSObject, ObservableObject {
             kcal: kcal,
             rpe: rpe,
             distanceKm: distanceKm,
-            avgHrBpm: avgHrBpm > 0 ? avgHrBpm : nil
+            avgHrBpm: avgHrBpm > 0 ? avgHrBpm : nil,
+            activityCatalogId: activityCatalogId,
+            hkActivityTypeRaw: hkActivityTypeRaw,
+            sessionId: sessionId
         )
         sendEventToPhone(event)
         WKInterfaceDevice.current().play(.success)
@@ -667,19 +685,46 @@ extension WatchStore: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         Task { @MainActor in
+            if let cmd = WatchWorkoutRemoteCommand.decode(from: applicationContext) {
+                WatchWorkoutManager.shared.handleRemoteCommand(cmd)
+            }
             _ = self.ingestContextPayload(applicationContext, onlyIfNewerOrRicher: false)
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         Task { @MainActor in
+            if let cmd = WatchWorkoutRemoteCommand.decode(from: userInfo) {
+                WatchWorkoutManager.shared.handleRemoteCommand(cmd)
+            }
             _ = self.ingestContextPayload(userInfo, onlyIfNewerOrRicher: false)
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor in
+            if let cmd = WatchWorkoutRemoteCommand.decode(from: message) {
+                WatchWorkoutManager.shared.handleRemoteCommand(cmd)
+            }
             _ = self.ingestContextPayload(message, onlyIfNewerOrRicher: false)
+        }
+    }
+
+    nonisolated func session(
+        _ session: WCSession,
+        didReceiveMessage message: [String: Any],
+        replyHandler: @escaping ([String: Any]) -> Void
+    ) {
+        if let cmd = WatchWorkoutRemoteCommand.decode(from: message) {
+            Task { @MainActor in
+                WatchWorkoutManager.shared.handleRemoteCommand(cmd)
+                replyHandler(["ok": true])
+            }
+            return
+        }
+        Task { @MainActor in
+            _ = self.ingestContextPayload(message, onlyIfNewerOrRicher: false)
+            replyHandler(["ok": true])
         }
     }
 }

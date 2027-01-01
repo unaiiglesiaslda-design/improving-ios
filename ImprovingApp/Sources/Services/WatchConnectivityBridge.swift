@@ -84,17 +84,40 @@ final class WatchConnectivityBridge: NSObject {
         }
     }
 
+    /// Sends a bidirectional workout command (`start`, `pause`, `resume`, `finish`, `discard`, `markLap`, `setProImuStreaming`, `syncExerciseName`)
+    /// from iPhone to the paired Apple Watch (`ImprovingWatch`).
+    func sendWorkoutRemoteCommand(_ command: WatchWorkoutRemoteCommand, durable: Bool = true) {
+        guard canDeliverToWatch, let payload = command.encodedUserInfo() else { return }
+        let session = WCSession.default
+        if session.isReachable {
+            session.sendMessage(
+                payload,
+                replyHandler: nil,
+                errorHandler: { _ in
+                    if durable {
+                        session.transferUserInfo(payload)
+                    }
+                }
+            )
+        } else if durable {
+            session.transferUserInfo(payload)
+        }
+    }
+
     /// Applies an inbound event from Apple Watch into `ImprovingStore` idempotently.
     /// Returns `true` if applied, `false` if duplicate or invalid.
     @discardableResult
     func handleInboundEvent(_ event: WatchInboundEvent, into targetStore: ImprovingStore? = nil) -> Bool {
         guard let activeStore = targetStore ?? store ?? ImprovingStore.activeSharedStore else { return false }
 
-        // Fast-path high-rate 2 Hz live telemetry & device status heartbeats so they NEVER evict durable action IDs!
+        // Fast-path high-rate live telemetry & device status heartbeats so they NEVER evict durable action IDs!
         if event.kind == .liveWorkoutTelemetry {
             if let live = event.liveWorkout {
                 activeStore.recordWatchWornSignal(at: event.createdAt)
-                activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+                activeStore.liveWorkout.handleWatchLiveTelemetry(live, store: activeStore)
+                if activeStore.liveWorkout.isProVbtModeActive || activeStore.liveStrengthSession.isSessionActive {
+                    activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+                }
             }
             return true
         }
@@ -166,6 +189,23 @@ final class WatchConnectivityBridge: NSObject {
 
         case .completeStrengthSession:
             activeStore.recordWatchWornSignal(at: event.createdAt)
+            // Deduplicate if iPhone's unified `LiveWorkoutCoordinator` already saved this exact `sessionId`!
+            if activeStore.liveWorkout.hasLocallySavedSession(sessionId: event.sessionId) {
+                if let sid = event.sessionId,
+                   var day = activeStore.realHistory[iso],
+                   let idx = day.workouts.firstIndex(where: { $0.id == "live_wk_\(sid)" }) {
+                    if let avgHr = event.avgHrBpm, avgHr > 30, day.workouts[idx].avgHrBpm <= 0 {
+                        day.workouts[idx].avgHrBpm = min(avgHr, 235)
+                    }
+                    if let k = event.kcal, k > day.workouts[idx].kcal {
+                        day.workouts[idx].kcal = min(k, 8000)
+                    }
+                    activeStore.realHistory[iso] = day
+                    activeStore.dataRevision += 1
+                    activeStore.persistState()
+                }
+                return true
+            }
             let rawTitle = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Fuerza · Apple Watch"
@@ -213,6 +253,26 @@ final class WatchConnectivityBridge: NSObject {
 
         case .logCardioWorkout:
             activeStore.recordWatchWornSignal(at: event.createdAt)
+            // Deduplicate if iPhone's unified `LiveWorkoutCoordinator` already saved this exact `sessionId`!
+            if activeStore.liveWorkout.hasLocallySavedSession(sessionId: event.sessionId) {
+                if let sid = event.sessionId,
+                   var day = activeStore.realHistory[iso],
+                   let idx = day.workouts.firstIndex(where: { $0.id == "live_wk_\(sid)" }) {
+                    if let avgHr = event.avgHrBpm, avgHr > 30, day.workouts[idx].avgHrBpm <= 0 {
+                        day.workouts[idx].avgHrBpm = min(avgHr, 235)
+                    }
+                    if let k = event.kcal, k > day.workouts[idx].kcal {
+                        day.workouts[idx].kcal = min(k, 8000)
+                    }
+                    if let dk = event.distanceKm, dk > (day.workouts[idx].distanceKm ?? 0) {
+                        day.workouts[idx].distanceKm = min(dk, 500)
+                    }
+                    activeStore.realHistory[iso] = day
+                    activeStore.dataRevision += 1
+                    activeStore.persistState()
+                }
+                return true
+            }
             let rawTitle = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Entreno · Apple Watch"
@@ -313,19 +373,28 @@ final class WatchConnectivityBridge: NSObject {
         case .liveWorkoutStarted:
             activeStore.recordWatchWornSignal(at: event.createdAt)
             if let live = event.liveWorkout {
-                activeStore.liveStrengthSession.handleWatchLiveStarted(live, store: activeStore)
+                activeStore.liveWorkout.handleWatchLiveStarted(live, store: activeStore)
+                if activeStore.liveWorkout.isProVbtModeActive || activeStore.liveStrengthSession.isSessionActive {
+                    activeStore.liveStrengthSession.handleWatchLiveStarted(live, store: activeStore)
+                }
             }
             return true
 
         case .liveWorkoutTelemetry:
             if let live = event.liveWorkout {
-                activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+                activeStore.liveWorkout.handleWatchLiveTelemetry(live, store: activeStore)
+                if activeStore.liveWorkout.isProVbtModeActive || activeStore.liveStrengthSession.isSessionActive {
+                    activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+                }
             }
             return true
 
         case .liveWorkoutEnded:
             if let live = event.liveWorkout {
-                activeStore.liveStrengthSession.handleWatchLiveEnded(live, store: activeStore)
+                activeStore.liveWorkout.handleWatchLiveEnded(live, store: activeStore)
+                if activeStore.liveStrengthSession.isSessionActive {
+                    activeStore.liveStrengthSession.handleWatchLiveEnded(live, store: activeStore)
+                }
             }
             return true
 

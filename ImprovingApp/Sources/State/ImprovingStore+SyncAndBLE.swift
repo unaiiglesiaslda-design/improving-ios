@@ -304,6 +304,7 @@ extension ImprovingStore {
         }
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
         liveStrengthSession.ensureLiveActivityActiveIfRunning()
+        liveWorkout.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
         helioBleReader.setAppInBackground(false)
         LocalNotificationManager.shared.cancelPendingHelioFollowUpPulses()
@@ -2632,6 +2633,10 @@ extension ImprovingStore {
                         if self.helioLiveWorkout.isActive {
                             self.helioLiveWorkout.ingestLiveHeartRate(bpm: bpm, at: ts)
                         }
+                        if self.liveWorkout.isActive {
+                            let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
+                            self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, at: ts)
+                        }
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                     }
@@ -2698,6 +2703,10 @@ extension ImprovingStore {
                         let frameDate = Date(timeIntervalSince1970: nowTs)
                         if self.helioLiveWorkout.isActive {
                             self.helioLiveWorkout.ingestLiveHeartRate(bpm: realHr, at: frameDate)
+                        }
+                        if self.liveWorkout.isActive {
+                            let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
+                            self.liveWorkout.ingestLiveHeartRate(bpm: realHr, sourceName: src, at: frameDate)
                         }
                         self.ingestLiveHrIntoCardioCoach(realHr, now: frameDate)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: frameDate)
@@ -3303,6 +3312,10 @@ extension ImprovingStore {
                     }
                     if self.helioLiveWorkout.isActive {
                         self.helioLiveWorkout.ingestLiveHeartRate(bpm: bpm, at: ts)
+                    }
+                    if self.liveWorkout.isActive {
+                        let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
+                        self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, at: ts)
                     }
                     if self.liveBiofeedback.cardioActive {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)

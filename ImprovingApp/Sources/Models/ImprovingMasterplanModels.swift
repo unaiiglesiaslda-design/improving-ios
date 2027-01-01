@@ -804,6 +804,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             let prefixed = w.id.hasPrefix("helio_") || w.id.hasPrefix("zepp_")
                 || w.id.hasPrefix("whoop_") || w.id.hasPrefix("wh_ble_wk_")
                 || w.id.hasPrefix("vbt_") || w.id.hasPrefix("watch_")
+                || w.id.hasPrefix("live_wk_")
             return !prefixed
         }
 
@@ -832,7 +833,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         func priorityScore(_ w: EffortEventItem) -> Int {
             let srcLow = (w.sourceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             var sc = 0
-            if w.id.hasPrefix("helio_live_wk_") {
+            if w.id.hasPrefix("helio_live_wk_") || w.id.hasPrefix("live_wk_") {
                 sc += 125
             } else if w.id.hasPrefix("helio_gdsp_wk_") {
                 sc += 98

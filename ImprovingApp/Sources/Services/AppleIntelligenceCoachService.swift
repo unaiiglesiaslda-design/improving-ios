@@ -951,6 +951,69 @@ actor AppleIntelligenceCoachService {
         #endif
     }
 
+    // MARK: - 7. On-Device Exercise Biomechanical & Unilateral Interpreter (Normal Exercise Mode)
+
+    func interpretStrengthExercise(name rawName: String) async -> (
+        canonicalName: String,
+        muscles: [MuscleShareEntry],
+        isUnilateral: Bool,
+        trackingMode: ExerciseTrackingMode,
+        shortCue: String?
+    )? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), Self.isAvailableNow else { return nil }
+
+        let validMuscles = MuscleGroupKind.allCases.map(\.rawValue).joined(separator: ", ")
+        let instructions = """
+        Eres especialista en biomecánica de fuerza. Interpreta el nombre de un ejercicio en español y responde en formato estructurado:
+        - canonicalName: nombre limpio en español.
+        - primaryMuscle y secondaryMuscle: elige SOLO nombres exactos de esta lista [\(validMuscles)] (deja secondaryMuscle vacío si no aplica).
+        - isUnilateral: true si se trabaja un brazo o una pierna a la vez (ej. remo a una mano, sentadilla búlgara, zancadas, curl alterno, jalón unilateral); false si ambos lados trabajan juntos a la vez (ej. press banca, sentadilla, dominadas, peso muerto).
+        - isTimeBased: true solo si se mide por segundos (plancha, cuelgue, isométricos, paseo del granjero); false si se mide por repeticiones.
+        - shortCue: 1 frase breve de técnica en español (máximo 14 palabras).
+        """
+        do {
+            let session = LanguageModelSession(model: SystemLanguageModel.default) {
+                instructions
+            }
+            let response = try await session.respond(
+                to: "Ejercicio: «\(trimmed)»",
+                generating: AppleExerciseInterpretOutput.self,
+                options: GenerationOptions(temperature: 0.2)
+            )
+            let out = response.content
+            let cleanName = out.canonicalName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = cleanName.isEmpty ? trimmed : cleanName
+            var shares: [MuscleShareEntry] = []
+            if let prim = GeminiCoachService.resolveMuscleKind(out.primaryMuscle) {
+                shares.append(MuscleShareEntry(muscle: prim, sharePct: 68, isPrimary: true))
+            }
+            if let sec = GeminiCoachService.resolveMuscleKind(out.secondaryMuscle),
+               !shares.contains(where: { $0.muscle == sec }) {
+                shares.append(MuscleShareEntry(muscle: sec, sharePct: 32, isPrimary: false))
+            }
+            if shares.isEmpty {
+                shares = GeminiCoachService.inferBiomechanicalMuscles(for: resolvedName)
+            }
+            shares = GeminiCoachService.normalizeMuscleShares(shares)
+            let cue = GeminiCoachService.sanitizeDirectHumanText(out.shortCue)
+            return (
+                canonicalName: resolvedName,
+                muscles: shares,
+                isUnilateral: out.isUnilateral,
+                trackingMode: out.isTimeBased ? .time : .reps,
+                shortCue: cue.isEmpty ? nil : cue
+            )
+        } catch {
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
     private nonisolated static func emoji(for section: CoachingSection) -> String {
         switch section {
         case .hoy: return "⚡"
@@ -1031,6 +1094,28 @@ struct AppleWeeklyReviewOutput {
 struct AppleMetricInsightOutput {
     @Guide(description: "Interpretación fisiológica breve y útil en 2 frases en español sin paréntesis ni asteriscos.")
     var insight: String
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct AppleExerciseInterpretOutput {
+    @Guide(description: "Nombre estándar limpio del ejercicio en español.")
+    var canonicalName: String
+
+    @Guide(description: "Músculo principal exacto de la lista permitida.")
+    var primaryMuscle: String
+
+    @Guide(description: "Músculo secundario exacto de la lista permitida o vacío.")
+    var secondaryMuscle: String
+
+    @Guide(description: "true si se realiza un lado cada vez (unilateral), false si ambos lados trabajan a la vez (bilateral).")
+    var isUnilateral: Bool
+
+    @Guide(description: "true solo para ejercicios por tiempo o isométricos como plancha; false para repeticiones.")
+    var isTimeBased: Bool
+
+    @Guide(description: "Consejo técnico breve de máximo 14 palabras en español.")
+    var shortCue: String
 }
 
 @available(iOS 26.0, *)

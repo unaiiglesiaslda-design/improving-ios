@@ -2696,7 +2696,24 @@ public final class HealthKitReader: ObservableObject {
         for w in rawWorkouts {
             let telemetry = await buildDetailedTelemetry(for: w, includeRoute: includeRoute, dayRestingHr: dayRestingHr)
             let isIndoor = (w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool) ?? false
-            let (icon, name, category, isStrength) = workoutMetadata(for: w.workoutActivityType, isIndoor: isIndoor)
+            let swimLocRaw = w.metadata?[HKMetadataKeySwimmingLocationType] as? Int
+            let isOpenWater = (swimLocRaw == HKWorkoutSwimmingLocationType.openWater.rawValue)
+            let customBrand = (w.metadata?[HKMetadataKeyWorkoutBrandName] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let (icon, baseName, category, isStrength) = workoutMetadata(
+                for: w.workoutActivityType,
+                isIndoor: isIndoor,
+                isOpenWater: isOpenWater
+            )
+            let name: String = {
+                if let cb = customBrand, !cb.isEmpty, cb.count <= 48 {
+                    let low = cb.lowercased()
+                    if low.contains("pádel") || low.contains("padel") || low.contains("trail") || w.workoutActivityType == .other {
+                        return cb
+                    }
+                }
+                return baseName
+            }()
             let durMin = max(Int((Double(telemetry.activeDurationSeconds) / 60.0).rounded()), 1)
 
             items.append(WorkoutSummary(
@@ -3794,30 +3811,326 @@ public final class HealthKitReader: ObservableObject {
         return vals.reduce(0, +) / Double(vals.count)
     }
 
-    private func workoutMetadata(for type: HKWorkoutActivityType, isIndoor: Bool) -> (icon: String, name: String, category: String, isStrength: Bool) {
+    /// Launches the paired Apple Watch companion app (`ImprovingWatch`) in the foreground/background
+    /// and delivers `HKWorkoutConfiguration` to `WKApplicationDelegate.handle(_ workoutConfiguration:)`.
+    public func startWatchWorkoutApp(with configuration: HKWorkoutConfiguration) async throws {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw NSError(domain: "ImprovingHealthKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "HealthKit no disponible"])
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            self.healthStore.startWatchApp(with: configuration) { success, error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else if success {
+                    cont.resume(returning: ())
+                } else {
+                    cont.resume(throwing: NSError(
+                        domain: "ImprovingHealthKit",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "No se pudo abrir la app en el Apple Watch."]
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Writes a completed iPhone-recorded live workout (including optional GPS `HKWorkoutRoute` and HR samples)
+    /// directly into Apple Health using `HKWorkoutBuilder` + `HKWorkoutRouteBuilder`.
+    public func saveLiveRecordedWorkout(
+        sessionId: String,
+        activityType: HKWorkoutActivityType,
+        title: String,
+        isIndoor: Bool,
+        isOpenWater: Bool = false,
+        poolLengthMeters: Double? = nil,
+        startDate: Date,
+        endDate: Date,
+        pauseIntervals: [(pause: Date, resume: Date)] = [],
+        activeKcal: Double,
+        distanceMeters: Double? = nil,
+        hrSamples: [(date: Date, bpm: Double)] = [],
+        routeLocations: [CLLocation] = []
+    ) async throws -> UUID {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw NSError(domain: "ImprovingHealthKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "HealthKit no disponible"])
+        }
+        let safeEnd = max(endDate, startDate.addingTimeInterval(5))
+        var shareTypes: Set<HKSampleType> = [HKObjectType.workoutType()]
+        if let qHr = HKQuantityType.quantityType(forIdentifier: .heartRate) { shareTypes.insert(qHr) }
+        if let qKcal = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) { shareTypes.insert(qKcal) }
+        if let qWalk = HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning) { shareTypes.insert(qWalk) }
+        if let qCycle = HKQuantityType.quantityType(forIdentifier: .distanceCycling) { shareTypes.insert(qCycle) }
+        if let qSwim = HKQuantityType.quantityType(forIdentifier: .distanceSwimming) { shareTypes.insert(qSwim) }
+        if !routeLocations.isEmpty {
+            shareTypes.insert(HKSeriesType.workoutRoute())
+        }
+        try await healthStore.requestAuthorization(toShare: shareTypes, read: [])
+
+        let config = HKWorkoutConfiguration()
+        config.activityType = activityType
+        config.locationType = isIndoor ? .indoor : .outdoor
+        if activityType == .swimming {
+            config.swimmingLocationType = isOpenWater ? .openWater : .pool
+            if !isOpenWater, let poolM = poolLengthMeters, poolM >= 10 {
+                config.lapLength = HKQuantity(unit: .meter(), doubleValue: min(poolM, 100))
+            }
+        }
+
+        let builder = HKWorkoutBuilder(healthStore: healthStore, configuration: config, device: .local())
+        try await builder.beginCollection(at: startDate)
+
+        var metadata: [String: Any] = [
+            HKMetadataKeyIndoorWorkout: isIndoor,
+            HKMetadataKeyExternalUUID: sessionId,
+            HKMetadataKeyWorkoutBrandName: title
+        ]
+        if activityType == .swimming {
+            metadata[HKMetadataKeySwimmingLocationType] = (isOpenWater ? HKWorkoutSwimmingLocationType.openWater : .pool).rawValue
+            if !isOpenWater, let poolM = poolLengthMeters, poolM >= 10 {
+                metadata[HKMetadataKeyLapLength] = HKQuantity(unit: .meter(), doubleValue: min(poolM, 100))
+            }
+        }
+        try await builder.addMetadata(metadata)
+
+        var events: [HKWorkoutEvent] = []
+        for interval in pauseIntervals where interval.resume > interval.pause {
+            let pStart = max(startDate, min(interval.pause, safeEnd))
+            let pEnd = max(pStart, min(interval.resume, safeEnd))
+            if pEnd > pStart {
+                events.append(HKWorkoutEvent(type: .pause, dateInterval: DateInterval(start: pStart, duration: 0), metadata: nil))
+                events.append(HKWorkoutEvent(type: .resume, dateInterval: DateInterval(start: pEnd, duration: 0), metadata: nil))
+            }
+        }
+        if !events.isEmpty {
+            try await builder.addWorkoutEvents(events)
+        }
+
+        var samplesToAdd: [HKSample] = []
+        if activeKcal > 0, let kcalType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) {
+            samplesToAdd.append(HKQuantitySample(
+                type: kcalType,
+                quantity: HKQuantity(unit: .kilocalorie(), doubleValue: activeKcal),
+                start: startDate,
+                end: safeEnd
+            ))
+        }
+        if let distM = distanceMeters, distM >= 5.0 {
+            let distId: HKQuantityTypeIdentifier = {
+                switch activityType {
+                case .cycling, .handCycling: return .distanceCycling
+                case .swimming: return .distanceSwimming
+                default: return .distanceWalkingRunning
+                }
+            }()
+            if let distType = HKQuantityType.quantityType(forIdentifier: distId) {
+                samplesToAdd.append(HKQuantitySample(
+                    type: distType,
+                    quantity: HKQuantity(unit: .meter(), doubleValue: distM),
+                    start: startDate,
+                    end: safeEnd
+                ))
+            }
+        }
+        if !hrSamples.isEmpty, let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) {
+            let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+            for s in hrSamples where s.bpm >= 30 && s.bpm <= 235 && s.date >= startDate && s.date <= safeEnd {
+                samplesToAdd.append(HKQuantitySample(
+                    type: hrType,
+                    quantity: HKQuantity(unit: bpmUnit, doubleValue: s.bpm),
+                    start: s.date,
+                    end: s.date
+                ))
+            }
+        }
+        if !samplesToAdd.isEmpty {
+            try await builder.addSamples(samplesToAdd)
+        }
+
+        try await builder.endCollection(at: safeEnd)
+        guard let finished = try await builder.finishWorkout() else {
+            throw NSError(domain: "ImprovingHealthKit", code: 3, userInfo: [NSLocalizedDescriptionKey: "No se pudo finalizar el entreno en Apple Salud."])
+        }
+
+        if routeLocations.count >= 2 {
+            let routeBuilder = HKWorkoutRouteBuilder(healthStore: healthStore, device: .local())
+            let chunks = stride(from: 0, to: routeLocations.count, by: 100).map {
+                Array(routeLocations[$0..<min($0 + 100, routeLocations.count)])
+            }
+            for chunk in chunks {
+                try await routeBuilder.insertRouteData(chunk)
+            }
+            _ = try await routeBuilder.finishRoute(with: finished, metadata: nil)
+        }
+        return finished.uuid
+    }
+
+    private func workoutMetadata(
+        for type: HKWorkoutActivityType,
+        isIndoor: Bool,
+        isOpenWater: Bool = false
+    ) -> (icon: String, name: String, category: String, isStrength: Bool) {
         switch type {
         case .running:
-            return ("figure.run", isIndoor ? "Carrera en cinta" : "Carrera al aire libre", "Carrera", false)
+            return ("figure.run", isIndoor ? "Correr en cinta" : "Correr al aire libre", "Carrera", false)
+        case .walking:
+            return ("figure.walk", isIndoor ? "Caminar en cinta" : "Caminar al aire libre", "Caminata", false)
+        case .hiking:
+            return ("figure.hiking", "Senderismo", "Aire libre", false)
+        case .trackAndField:
+            return ("figure.track.and.field", "Atletismo (pista)", "Carrera", false)
+        case .wheelchairWalkPace:
+            return ("figure.roll", "Silla de ruedas (paseo)", "Caminata", false)
+        case .wheelchairRunPace:
+            return ("figure.roll.runningpace", "Silla de ruedas (carrera)", "Carrera", false)
         case .cycling:
-            return (isIndoor ? "figure.indoor.cycle" : "figure.outdoor.cycle", isIndoor ? "Bici indoor" : "Bici al aire libre", "Ciclismo", false)
+            return (isIndoor ? "figure.indoor.cycle" : "figure.outdoor.cycle", isIndoor ? "Bici estática" : "Bici al aire libre", "Ciclismo", false)
+        case .handCycling:
+            return ("figure.hand.cycling", "Handbike", "Ciclismo", false)
+        case .swimBikeRun:
+            return ("figure.run", "Triatlón", "Multideporte", false)
         case .swimming:
-            return ("figure.pool.swim", "Natación", "Cardio", false)
+            if isOpenWater {
+                return ("figure.open.water.swim", "Nadar en aguas abiertas", "Natación", false)
+            }
+            return ("figure.pool.swim", "Nadar en piscina", "Natación", false)
         case .traditionalStrengthTraining:
-            return ("figure.strengthtraining.traditional", "Entrenamiento de fuerza tradicional", "Fuerza", true)
+            return ("figure.strengthtraining.traditional", "Fuerza tradicional", "Fuerza", true)
         case .functionalStrengthTraining:
-            return ("figure.strengthtraining.functional", "Entrenamiento de fuerza funcional", "Fuerza", true)
+            return ("figure.strengthtraining.functional", "Fuerza funcional", "Fuerza", true)
+        case .crossTraining:
+            return ("figure.cross.training", "Cross-training", "Fuerza", true)
         case .coreTraining:
             return ("figure.core.training", "Entrenamiento de core", "Fuerza", true)
+        case .preparationAndRecovery:
+            return ("figure.cooldown", "Preparación y recuperación", "Movilidad", false)
         case .highIntensityIntervalTraining:
-            return ("flame.fill", "HIIT", "Cardio", false)
-        case .walking:
-            return ("figure.walk", isIndoor ? "Caminata indoor" : "Caminata al aire libre", "Cardio", false)
-        case .hiking:
-            return ("figure.hiking", "Senderismo", "Cardio", false)
+            return ("figure.highintensity.intervaltraining", "HIIT", "Cardio", false)
+        case .mixedCardio:
+            return ("figure.mixed.cardio", "Cardio mixto", "Cardio", false)
+        case .elliptical:
+            return ("figure.elliptical", "Elíptica", "Cardio", false)
         case .rowing:
-            return ("figure.rower", "Remo", "Cardio", false)
-        case .yoga, .pilates, .flexibility, .cooldown:
-            return ("figure.mind.and.body", "Movilidad / Yoga", "Movilidad", false)
+            return ("figure.rower", isIndoor ? "Remo indoor" : "Remo al aire libre", "Cardio", false)
+        case .stairClimbing:
+            return ("figure.stair.stepper", "Escaladora", "Cardio", false)
+        case .stairs:
+            return ("figure.stairs", "Subir escaleras", "Cardio", false)
+        case .stepTraining:
+            return ("figure.step.training", "Step", "Cardio", false)
+        case .jumpRope:
+            return ("figure.jumprope", "Saltar a la comba", "Cardio", false)
+        case .cardioDance:
+            return ("figure.dance", "Baile cardio", "Cardio", false)
+        case .socialDance:
+            return ("figure.socialdance", "Baile social", "Cardio", false)
+        case .fitnessGaming:
+            return ("gamecontroller.fill", "Fitness gaming", "Cardio", false)
+        case .soccer:
+            return ("figure.soccer", "Fútbol", "Deporte", false)
+        case .basketball:
+            return ("figure.basketball", "Baloncesto", "Deporte", false)
+        case .volleyball:
+            return ("figure.volleyball", "Voleibol", "Deporte", false)
+        case .handball:
+            return ("figure.handball", "Balonmano", "Deporte", false)
+        case .rugby:
+            return ("figure.rugby", "Rugby", "Deporte", false)
+        case .americanFootball:
+            return ("figure.american.football", "Fútbol americano", "Deporte", false)
+        case .australianFootball:
+            return ("figure.australian.football", "Fútbol australiano", "Deporte", false)
+        case .baseball:
+            return ("figure.baseball", "Béisbol", "Deporte", false)
+        case .softball:
+            return ("figure.softball", "Sóftbol", "Deporte", false)
+        case .cricket:
+            return ("figure.cricket", "Críquet", "Deporte", false)
+        case .hockey:
+            return ("figure.hockey", "Hockey", "Deporte", false)
+        case .lacrosse:
+            return ("figure.lacrosse", "Lacrosse", "Deporte", false)
+        case .tennis:
+            return ("figure.tennis", "Tenis", "Deporte", false)
+        case .pickleball:
+            return ("figure.tennis", "Pickleball", "Deporte", false)
+        case .badminton:
+            return ("figure.badminton", "Bádminton", "Deporte", false)
+        case .squash:
+            return ("figure.squash", "Squash", "Deporte", false)
+        case .tableTennis:
+            return ("figure.table.tennis", "Tenis de mesa", "Deporte", false)
+        case .racquetball:
+            return ("figure.racquetball", "Raquetbol / Frontón", "Deporte", false)
+        case .golf:
+            return ("figure.golf", "Golf", "Deporte", false)
+        case .bowling:
+            return ("figure.bowling", "Bolos", "Deporte", false)
+        case .curling:
+            return ("figure.curling", "Curling", "Deporte", false)
+        case .archery:
+            return ("figure.archery", "Tiro con arco", "Deporte", false)
+        case .discSports:
+            return ("figure.disc.sports", "Deportes de disco", "Deporte", false)
+        case .boxing:
+            return ("figure.boxing", "Boxeo", "Combate", false)
+        case .kickboxing:
+            return ("figure.kickboxing", "Kickboxing", "Combate", false)
+        case .martialArts:
+            return ("figure.martial.arts", "Artes marciales", "Combate", false)
+        case .wrestling:
+            return ("figure.wrestling", "Lucha", "Combate", false)
+        case .fencing:
+            return ("figure.fencing", "Esgrima", "Combate", false)
+        case .climbing:
+            return ("figure.climbing", "Escalada", "Deporte", true)
+        case .gymnastics:
+            return ("figure.gymnastics", "Gimnasia", "Fuerza", true)
+        case .downhillSkiing:
+            return ("figure.skiing.downhill", "Esquí alpino", "Nieve", false)
+        case .crossCountrySkiing:
+            return ("figure.skiing.crosscountry", "Esquí de fondo", "Nieve", false)
+        case .snowboarding:
+            return ("figure.snowboarding", "Snowboard", "Nieve", false)
+        case .snowSports:
+            return ("snowflake", "Deportes de nieve", "Nieve", false)
+        case .skatingSports:
+            return ("figure.skating", "Patinaje", "Aire libre", false)
+        case .surfingSports:
+            return ("figure.surfing", "Surf", "Agua", false)
+        case .paddleSports:
+            return ("figure.water.fitness", "Kayak / Paddle surf", "Agua", false)
+        case .sailing:
+            return ("figure.sailing", "Vela", "Agua", false)
+        case .waterFitness:
+            return ("figure.water.fitness", "Aquagym", "Agua", false)
+        case .waterPolo:
+            return ("figure.waterpolo", "Waterpolo", "Agua", false)
+        case .waterSports:
+            return ("water.waves", "Deportes acuáticos", "Agua", false)
+        case .underwaterDiving:
+            return ("water.waves", "Buceo", "Agua", false)
+        case .equestrianSports:
+            return ("figure.equestrian.sports", "Equitación", "Aire libre", false)
+        case .fishing:
+            return ("figure.fishing", "Pesca", "Aire libre", false)
+        case .hunting:
+            return ("figure.hunting", "Caza", "Aire libre", false)
+        case .play:
+            return ("figure.play", "Juego activo", "Actividad", false)
+        case .yoga:
+            return ("figure.yoga", "Yoga", "Movilidad", false)
+        case .pilates:
+            return ("figure.pilates", "Pilates", "Movilidad", false)
+        case .barre:
+            return ("figure.barre", "Barre", "Movilidad", false)
+        case .flexibility:
+            return ("figure.flexibility", "Flexibilidad", "Movilidad", false)
+        case .taiChi:
+            return ("figure.taichi", "Tai Chi", "Movilidad", false)
+        case .mindAndBody:
+            return ("figure.mind.and.body", "Mente y cuerpo", "Movilidad", false)
+        case .cooldown:
+            return ("figure.cooldown", "Enfriamiento", "Movilidad", false)
         default:
             return ("figure.cross.training", "Entrenamiento", "Actividad", false)
         }

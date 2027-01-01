@@ -107,7 +107,8 @@ enum WatchPackedImuCodec {
     }
 }
 
-/// Real-time live workout state + 100 Hz binary-packed (or legacy 20 Hz JSON) IMU batch streamed from Apple Watch -> iPhone.
+/// Real-time live workout state + optional 100 Hz binary-packed IMU batch streamed from Apple Watch -> iPhone
+/// across ALL Apple HealthKit workout types (cardio, GPS, swimming, team sports, mind/body, and strength).
 struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
     var sessionId: String
     var workoutTitle: String
@@ -122,10 +123,19 @@ struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
     var currentExerciseName: String?
     var completedSetsCount: Int
     var motionBatch: [WatchLiveMotionSample]?
-    /// Packed 100 Hz binary IMU payload (14 B/sample) for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz).
+    /// Packed 100 Hz binary IMU payload (14 B/sample) enabled ONLY during Pro VBT mode.
     var packedMotion100Hz: Data?
     var packedBaseEpoch: Double?
     var packedSampleRateHz: Int?
+    /// Extended multi-sport telemetry (backward-compatible optionals).
+    var activityCatalogId: String? = nil
+    var hkActivityTypeRaw: UInt? = nil
+    var isIndoor: Bool? = nil
+    var isOpenWater: Bool? = nil
+    var poolLengthMeters: Double? = nil
+    var distanceMeters: Double? = nil
+    var swimLapsCount: Int? = nil
+    var swimStrokesCount: Int? = nil
 
     init(
         sessionId: String,
@@ -143,7 +153,15 @@ struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
         motionBatch: [WatchLiveMotionSample]? = nil,
         packedMotion100Hz: Data? = nil,
         packedBaseEpoch: Double? = nil,
-        packedSampleRateHz: Int? = nil
+        packedSampleRateHz: Int? = nil,
+        activityCatalogId: String? = nil,
+        hkActivityTypeRaw: UInt? = nil,
+        isIndoor: Bool? = nil,
+        isOpenWater: Bool? = nil,
+        poolLengthMeters: Double? = nil,
+        distanceMeters: Double? = nil,
+        swimLapsCount: Int? = nil,
+        swimStrokesCount: Int? = nil
     ) {
         self.sessionId = sessionId
         self.workoutTitle = workoutTitle
@@ -161,6 +179,14 @@ struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
         self.packedMotion100Hz = packedMotion100Hz
         self.packedBaseEpoch = packedBaseEpoch
         self.packedSampleRateHz = packedSampleRateHz
+        self.activityCatalogId = activityCatalogId
+        self.hkActivityTypeRaw = hkActivityTypeRaw
+        self.isIndoor = isIndoor
+        self.isOpenWater = isOpenWater
+        self.poolLengthMeters = poolLengthMeters
+        self.distanceMeters = distanceMeters
+        self.swimLapsCount = swimLapsCount
+        self.swimStrokesCount = swimStrokesCount
     }
 
     init(from decoder: Decoder) throws {
@@ -181,6 +207,14 @@ struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
         packedMotion100Hz = try c.decodeIfPresent(Data.self, forKey: .packedMotion100Hz)
         packedBaseEpoch = try c.decodeIfPresent(Double.self, forKey: .packedBaseEpoch)
         packedSampleRateHz = try c.decodeIfPresent(Int.self, forKey: .packedSampleRateHz)
+        activityCatalogId = try c.decodeIfPresent(String.self, forKey: .activityCatalogId)
+        hkActivityTypeRaw = try c.decodeIfPresent(UInt.self, forKey: .hkActivityTypeRaw)
+        isIndoor = try c.decodeIfPresent(Bool.self, forKey: .isIndoor)
+        isOpenWater = try c.decodeIfPresent(Bool.self, forKey: .isOpenWater)
+        poolLengthMeters = try c.decodeIfPresent(Double.self, forKey: .poolLengthMeters)
+        distanceMeters = try c.decodeIfPresent(Double.self, forKey: .distanceMeters)
+        swimLapsCount = try c.decodeIfPresent(Int.self, forKey: .swimLapsCount)
+        swimStrokesCount = try c.decodeIfPresent(Int.self, forKey: .swimStrokesCount)
     }
 
     /// Decodes the highest-resolution motion batch available (100 Hz binary packed first, then legacy 20 Hz array).
@@ -245,6 +279,9 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var liveWorkout: WatchLiveWorkoutPayload?
     var watchBatteryPct: Int?
     var watchIsCharging: Bool?
+    var activityCatalogId: String? = nil
+    var hkActivityTypeRaw: UInt? = nil
+    var sessionId: String? = nil
 
     init(
         eventId: String = UUID().uuidString,
@@ -269,7 +306,10 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         lightsOutDate: Date? = nil,
         liveWorkout: WatchLiveWorkoutPayload? = nil,
         watchBatteryPct: Int? = nil,
-        watchIsCharging: Bool? = nil
+        watchIsCharging: Bool? = nil,
+        activityCatalogId: String? = nil,
+        hkActivityTypeRaw: UInt? = nil,
+        sessionId: String? = nil
     ) {
         self.eventId = eventId
         self.kind = kind
@@ -294,6 +334,9 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.liveWorkout = liveWorkout
         self.watchBatteryPct = watchBatteryPct
         self.watchIsCharging = watchIsCharging
+        self.activityCatalogId = activityCatalogId
+        self.hkActivityTypeRaw = hkActivityTypeRaw
+        self.sessionId = sessionId
     }
 
     func encodedUserInfo() -> [String: Any]? {

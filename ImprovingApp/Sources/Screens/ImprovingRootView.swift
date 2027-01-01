@@ -321,6 +321,49 @@ struct ImprovingRootView: View {
             StrengthSessionLoggerSheet(store: store, routine: nil, onClose: { showQuickWorkoutSheet = false })
         }
         .fullScreenCover(isPresented: Binding(
+            get: { store.showUnifiedLiveWorkoutModal },
+            set: { store.showUnifiedLiveWorkoutModal = $0 }
+        )) {
+            LiveWorkoutSessionScreen(store: store, onMinimize: { store.showUnifiedLiveWorkoutModal = false })
+        }
+        .sheet(isPresented: Binding(
+            get: { store.showLiveWorkoutPickerModal },
+            set: { store.showLiveWorkoutPickerModal = $0 }
+        )) {
+            LiveWorkoutPickerSheet(
+                store: store,
+                onStartActivity: { activity, gpsOn, poolLen in
+                    store.liveWorkout.startFromPhone(
+                        activity: activity,
+                        gpsEnabled: gpsOn,
+                        poolLengthMeters: poolLen,
+                        store: store
+                    )
+                    store.showLiveWorkoutPickerModal = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        store.showUnifiedLiveWorkoutModal = true
+                    }
+                },
+                onOpenExerciseLoggerStandalone: {
+                    store.showLiveWorkoutPickerModal = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        store.showStandaloneExerciseLoggerModal = true
+                    }
+                },
+                onClose: { store.showLiveWorkoutPickerModal = false }
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { store.showStandaloneExerciseLoggerModal },
+            set: { store.showStandaloneExerciseLoggerModal = $0 }
+        )) {
+            LiveExerciseLoggerSheet(
+                store: store,
+                attachedToLiveWorkout: false,
+                onClose: { store.showStandaloneExerciseLoggerModal = false }
+            )
+        }
+        .fullScreenCover(isPresented: Binding(
             get: { store.showLiveWorkoutModal },
             set: { store.showLiveWorkoutModal = $0 }
         )) {
@@ -708,7 +751,10 @@ private struct QuickActionsOverlayHost: View {
                 },
                 onQuickJournalNote: onQuickJournalNote,
                 onLogScale: onLogScale,
-                onLogWorkout: onLogWorkout,
+                onLogWorkout: {
+                    chrome.quickMenuOpen = false
+                    store.openStandaloneExerciseLogger()
+                },
                 onOpenWeeklyReview: {
                     router.push(.weeklyReview, chrome: chrome, store: store)
                 },
@@ -717,7 +763,7 @@ private struct QuickActionsOverlayHost: View {
                 },
                 onOpenLiveWorkout: {
                     chrome.quickMenuOpen = false
-                    store.openLiveWorkout()
+                    store.openLiveWorkoutLauncher()
                 }
             )
         }

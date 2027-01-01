@@ -1,12 +1,22 @@
 import SwiftUI
 import WatchKit
+import HealthKit
 
-/// watchOS App Delegate bridging system-launched `WKExtendedRuntimeSession` Smart Alarm wake windows
-/// directly into `WatchSmartAlarmManager.shared` even when the Watch app was suspended overnight.
+/// watchOS App Delegate bridging:
+/// 1. System-launched `WKExtendedRuntimeSession` Smart Alarm wake windows.
+/// 2. iPhone-triggered `HKHealthStore.startWatchApp(with: HKWorkoutConfiguration)` remote workout launches.
 final class ImprovingWatchAppDelegate: NSObject, WKApplicationDelegate {
     func handle(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
         Task { @MainActor in
             WatchSmartAlarmManager.shared.handleSystemResumedSession(extendedRuntimeSession)
+        }
+    }
+
+    func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
+        Task { @MainActor in
+            let store = WatchStore.shared
+            WatchWorkoutManager.shared.watchStore = store
+            WatchWorkoutManager.shared.handleRemoteHKWorkoutConfiguration(workoutConfiguration)
         }
     }
 }
@@ -15,8 +25,8 @@ final class ImprovingWatchAppDelegate: NSObject, WKApplicationDelegate {
 struct ImprovingWatchApp: App {
     @WKApplicationDelegateAdaptor(ImprovingWatchAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var store = WatchStore()
-    @StateObject private var workoutManager = WatchWorkoutManager()
+    @StateObject private var store = WatchStore.shared
+    @StateObject private var workoutManager = WatchWorkoutManager.shared
     @StateObject private var alarmManager = WatchSmartAlarmManager.shared
     @StateObject private var liveHr = WatchLiveHRMonitor()
 
