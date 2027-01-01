@@ -1,5 +1,5 @@
 import Foundation
-import HealthKit
+@preconcurrency import HealthKit
 import WatchKit
 import CoreMotion
 
@@ -548,7 +548,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                         } else if self.activeActivity.isOpenWaterSwim {
                             meta[HKMetadataKeySwimmingLocationType] = HKWorkoutSwimmingLocationType.openWater.rawValue
                         }
-                        newBuilder.addMetadata(meta) { _, _ in }
+                        try? await newBuilder.addMetadata(meta)
 
                         if self.activeActivity.isPoolSwim || self.activeActivity.isOpenWaterSwim {
                             WKInterfaceDevice.current().enableWaterLock()
@@ -942,7 +942,7 @@ extension WatchWorkoutManager: HKWorkoutSessionDelegate {
 }
 
 extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
-    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKWorkoutBuilder) {}
+    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 
     nonisolated func workoutBuilder(
         _ workoutBuilder: HKLiveWorkoutBuilder,
