@@ -44,10 +44,90 @@ extension ImprovingStore {
             return "\(styleSig)_fit_\(d?.workouts.count ?? 0)_\(strengthLogs.count)_\(activeGoalEventPlan?.id ?? "none")_\(autoDeloadModeActive)"
         case .diario:
             let nHash = AppFormatters.stableHash64(journalNote(for: selectedDateIso))
-            return "\(styleSig)_dia_\(nHash)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
+            let jMood = journalMoodByDate[selectedDateIso] ?? 0
+            return "\(styleSig)_dia_\(nHash)_\(jMood)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
         case .hoy:
-            return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(validSleepPct(for: d) ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)"
+            let jMood = journalMoodByDate[selectedDateIso] ?? 0
+            return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(validSleepPct(for: d) ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)_\(jMood)"
         }
+    }
+
+    /// Compact Diario facts (today + causal prior-day habits, mood, note, and verified 90d correlations)
+    /// injected across sections so every inline AI message reflects the user's real lifestyle & habits.
+    private func diarioRelevantFacts(for section: CoachingSection) -> [String] {
+        var out: [String] = []
+        let cal = Calendar.current
+        let prevDate = cal.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+        let prevIso = isoFormatter.string(from: prevDate)
+        let moodLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
+
+        let allManual = allCatalogAndCustomEntries.filter { !$0.isAuto }
+        let todayYes = allManual.compactMap { spec -> String? in
+            let eff = effectiveJournalHabitState(id: spec.id, for: selectedDateIso)
+            return eff.state == .yes ? spec.title : nil
+        }
+        let prevYes = allManual.compactMap { spec -> String? in
+            let eff = effectiveJournalHabitState(id: spec.id, for: prevIso)
+            return eff.state == .yes ? spec.title : nil
+        }
+
+        if let m = journalMoodByDate[selectedDateIso] {
+            out.append("Estado de ánimo Diario: \(m)/5 (\(moodLabels[max(0, min(4, m - 1))]))")
+        }
+
+        switch section {
+        case .hoy, .recuperacion, .sueno:
+            if !prevYes.isEmpty {
+                out.append("Hábitos del Diario de ayer (clave para hoy): \(prevYes.prefix(5).joined(separator: ", "))")
+            }
+            if !todayYes.isEmpty {
+                out.append("Hábitos marcados hoy en Diario: \(todayYes.prefix(4).joined(separator: ", "))")
+            }
+            let target: JournalImpactTarget = (section == .sueno) ? .sleep : .recovery
+            let topCorr = computeJournalImpacts(for: target, windowDays: 90)
+                .filter { $0.reliability == .high && ($0.isStatisticallySignificant || ($0.pValue ?? 1.0) < 0.15) && abs($0.impactPct) >= 2 }
+                .prefix(2)
+            if !topCorr.isEmpty {
+                let txt = topCorr.map { "\($0.title) \($0.formattedImpactText) en \(target.rawValue)" }.joined(separator: "; ")
+                out.append("Correlaciones reales de tu Diario (90d): \(txt)")
+            }
+        case .estres, .energia:
+            if !todayYes.isEmpty {
+                out.append("Hábitos del Diario hoy: \(todayYes.prefix(5).joined(separator: ", "))")
+            }
+            let topStress = computeJournalImpacts(for: .stress, windowDays: 90)
+                .filter { $0.reliability == .high && ($0.isStatisticallySignificant || ($0.pValue ?? 1.0) < 0.15) && abs($0.impactPct) >= 2 }
+                .prefix(2)
+            if !topStress.isEmpty {
+                let txt = topStress.map { "\($0.title) \($0.formattedImpactText) en Estrés" }.joined(separator: "; ")
+                out.append("Correlaciones de tu Diario (90d): \(txt)")
+            }
+        case .esfuerzo, .fitness:
+            let fitRelevantIds: Set<String> = ["illness", "fever", "injury", "muscle_soreness", "creatine", "pre_workout", "alcohol", "caffeine", "electrolytes", "rest_day", "heavy_leg_day"]
+            let todayFit = allManual.compactMap { spec -> String? in
+                guard fitRelevantIds.contains(spec.id) else { return nil }
+                return effectiveJournalHabitState(id: spec.id, for: selectedDateIso).state == .yes ? spec.title : nil
+            }
+            let prevFit = allManual.compactMap { spec -> String? in
+                guard fitRelevantIds.contains(spec.id) else { return nil }
+                return effectiveJournalHabitState(id: spec.id, for: prevIso).state == .yes ? spec.title : nil
+            }
+            if !todayFit.isEmpty {
+                out.append("Contexto Diario hoy: \(todayFit.prefix(5).joined(separator: ", "))")
+            } else if !prevFit.isEmpty {
+                out.append("Contexto Diario ayer: \(prevFit.prefix(4).joined(separator: ", "))")
+            }
+        case .diario:
+            break
+        }
+
+        if section != .diario && !redactPIIFromAI {
+            let note = AppSecurityGuard.sanitizeUntrustedTextForAI(journalNote(for: selectedDateIso), maxLength: 140)
+            if !note.isEmpty {
+                out.append("Nota personal del Diario hoy: «\(note)»")
+            }
+        }
+        return out
     }
 
     func coachingSlotKey(for section: CoachingSection, now: Date = Date()) -> String {
@@ -147,6 +227,7 @@ extension ImprovingStore {
                 }
                 if !calParts.isEmpty { facts.append("Agenda real: " + calParts.joined(separator: ", ")) }
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .hoy))
             return (facts, av.hasAnyRecordedData)
 
         case .esfuerzo:
@@ -178,6 +259,7 @@ extension ImprovingStore {
                 let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
                 facts.append("Ventana libre real en tu calendario para entrenar hoy: \(ws)–\(we) (\(win.durationMinutes) min)")
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .esfuerzo))
             return (facts, av.hasStrainData || av.hasWorkoutData)
 
         case .recuperacion:
@@ -218,6 +300,7 @@ extension ImprovingStore {
                     facts.append("Ventana de supercompensación / pico activa")
                 }
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .recuperacion))
             return (facts, av.hasRecoveryData || av.hasHrvData || av.hasRestingHrData)
 
         case .sueno:
@@ -246,6 +329,7 @@ extension ImprovingStore {
             if dayOffset == 0, let early = upcomingEarlyWakeWarning() {
                 facts.append("Mañana tienes compromiso temprano en agenda: \(AppSecurityGuard.sanitizeUntrustedTextForAI(early.label, maxLength: 80))")
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .sueno))
             return (facts, av.hasSleepData)
 
         case .estres:
@@ -277,6 +361,7 @@ extension ImprovingStore {
                     facts.append("Mayor pico mental en reposo: \(topPeak.timeRangeLabel) (+\(Int(topPeak.excessHrBpm.rounded())) ppm sentado, \(topPeak.stepsInWindow) pasos\(safeHint))")
                 }
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .estres))
             return (facts, av.hasStressData)
 
         case .energia:
@@ -295,6 +380,7 @@ extension ImprovingStore {
                     facts.append("Balance del día: +\(charged)% cargado y -\(drained)% gastado")
                 }
             }
+            facts.append(contentsOf: diarioRelevantFacts(for: .energia))
             return (facts, av.hasEnergyData)
 
         case .fitness:
@@ -339,13 +425,50 @@ extension ImprovingStore {
             }
             if let vo2 = latestVo2Max { facts.append(String(format: "VO2 máx. %.1f", locale: AppFormatters.esLocale, vo2)) }
             if let hrr = latestHrRecoveryBpm { facts.append("HRR 1 min: \(Int(hrr.rounded())) ppm") }
-            return (facts, !facts.isEmpty)
+            let hasFitData = !facts.isEmpty
+            facts.append(contentsOf: diarioRelevantFacts(for: .fitness))
+            return (facts, hasFitData)
 
         case .diario:
-            let dayMap = journalCheckinsByDate[selectedDateIso] ?? [:]
-            let yesTitles = allCatalogAndCustomEntries.filter { !$0.isAuto && dayMap[$0.id] == .yes }.map(\.title)
+            let allManual = allCatalogAndCustomEntries.filter { !$0.isAuto }
+            let dayTimes = journalEventTimesByDate[selectedDateIso] ?? [:]
+            let yesTitles = allManual.compactMap { spec -> String? in
+                let eff = effectiveJournalHabitState(id: spec.id, for: selectedDateIso)
+                guard eff.state == .yes else { return nil }
+                if let t = dayTimes[spec.id], !t.isEmpty { return "\(spec.title) (\(t))" }
+                return spec.title
+            }
+            let noTitles = allManual.compactMap { spec -> String? in
+                let eff = effectiveJournalHabitState(id: spec.id, for: selectedDateIso)
+                return eff.state == .no ? spec.title : nil
+            }
+            let prevIso = isoFormatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate)
+            let prevYesTitles = allManual.compactMap { spec -> String? in
+                effectiveJournalHabitState(id: spec.id, for: prevIso).state == .yes ? spec.title : nil
+            }
             if !yesTitles.isEmpty {
-                facts.append("Hábitos marcados hoy: \(yesTitles.prefix(6).joined(separator: ", "))")
+                facts.append("Hábitos SÍ hoy (\(yesTitles.count)): \(yesTitles.prefix(7).joined(separator: ", "))")
+            }
+            if !noTitles.isEmpty {
+                facts.append("Hábitos NO hoy: \(noTitles.prefix(4).joined(separator: ", "))")
+            }
+            if !prevYesTitles.isEmpty {
+                facts.append("Hábitos de ayer (efecto en hoy): \(prevYesTitles.prefix(5).joined(separator: ", "))")
+            }
+            let moodLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
+            if let moodVal = journalMoodByDate[selectedDateIso] {
+                facts.append("Estado de ánimo hoy: \(moodVal)/5 (\(moodLabels[max(0, min(4, moodVal - 1))]))")
+            }
+            let topRecTrends = computeJournalImpacts(for: .recovery, windowDays: 90)
+                .filter { $0.reliability != .locked && abs($0.impactPct) >= 2 }
+                .prefix(2)
+            let topSlpTrends = computeJournalImpacts(for: .sleep, windowDays: 90)
+                .filter { $0.reliability != .locked && abs($0.impactPct) >= 2 }
+                .prefix(2)
+            let combinedTrends = topRecTrends.map { "\($0.title) \($0.formattedImpactText) Rec" }
+                + topSlpTrends.map { "\($0.title) \($0.formattedImpactText) Sueño" }
+            if !combinedTrends.isEmpty {
+                facts.append("Tendencias reales de tu Diario (90d): \(combinedTrends.joined(separator: "; "))")
             }
             let note = journalNote(for: selectedDateIso)
             if !note.isEmpty && !redactPIIFromAI {

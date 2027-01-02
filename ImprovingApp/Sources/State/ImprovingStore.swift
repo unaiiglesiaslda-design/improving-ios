@@ -927,6 +927,7 @@ final class ImprovingStore {
     @ObservationIgnored var cachedBiologyFp: String = ""
     @ObservationIgnored var cachedNutritionFp: String = ""
     @ObservationIgnored var cachedJournalFp: String = ""
+    @ObservationIgnored var cachedJournalInsightsFp: String = ""
     @ObservationIgnored var cachedWhoopRawFp: String = ""
     @ObservationIgnored var cachedGlobalFp: String = ""
     @ObservationIgnored var _calendarStateGen: UInt64 = 0
@@ -1134,12 +1135,19 @@ final class ImprovingStore {
             cachedJournalFp = jourFp
             cachedManualCompletedCounts.removeAll(keepingCapacity: true)
             cachedAutoJournalStates.removeAll(keepingCapacity: true)
-            cachedJournalImpacts.removeAll(keepingCapacity: true)
             cachedActiveJournalCatalogItems = nil
             cachedAllTrackableManualHabitIds = nil
             cachedTotalManualDiarioDays = nil
-            cachedManualDiarioSpanDays = nil
             cachedAllCatalogEntries = nil
+        }
+
+        // Diario Insights trends anchor strictly to closed physiological days (independent of `dayOffset`),
+        // so browsing yesterday vs today at 00:30 never invalidates or perturbs long-term habit trends.
+        let jourInsightsFp = "\(stamp.bioGen)#\(stamp.calDay)#\(stamp.jourGen)#\(stamp.nutGen)#\(stamp.fitGen)#\(stamp.calendarGen)"
+        if cachedJournalInsightsFp != jourInsightsFp {
+            cachedJournalInsightsFp = jourInsightsFp
+            cachedJournalImpacts.removeAll(keepingCapacity: true)
+            cachedManualDiarioSpanDays = nil
         }
 
         let whoopFp = "\(bioFp)#\(stamp.whoopRev)#\(stamp.watchRawRev)#\(stamp.nutGen)#\(stamp.calendarGen)"
@@ -2115,24 +2123,42 @@ final class ImprovingStore {
             }
             return order.map { name in
                 let group = byName[name] ?? []
-                let primaryMuscles = Array(Set(group.flatMap(\.primaryMuscles)))
-                let primarySet = Set(primaryMuscles)
-                let secondaryMuscles = Array(Set(group.flatMap(\.secondaryMuscles))).filter { !primarySet.contains($0) }
-                var shares: [MuscleShareEntry] = []
-                if !primaryMuscles.isEmpty {
-                    let primaryPool = secondaryMuscles.isEmpty ? 100 : 72
-                    let pct = max(1, primaryPool / primaryMuscles.count)
-                    shares.append(contentsOf: primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: true) })
-                }
-                if !secondaryMuscles.isEmpty {
-                    let secPool = primaryMuscles.isEmpty ? 100 : 28
-                    let pct = max(1, secPool / secondaryMuscles.count)
-                    shares.append(contentsOf: secondaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: false) })
-                }
+                let shares: [MuscleShareEntry] = {
+                    if let exact = group.compactMap(\.muscleShares).first(where: { !$0.isEmpty }) {
+                        return GeminiCoachService.normalizeMuscleShares(exact)
+                    }
+                    let primaryMuscles = Array(Set(group.flatMap(\.primaryMuscles)))
+                    let primarySet = Set(primaryMuscles)
+                    let secondaryMuscles = Array(Set(group.flatMap(\.secondaryMuscles))).filter { !primarySet.contains($0) }
+                    var built: [MuscleShareEntry] = []
+                    if !primaryMuscles.isEmpty {
+                        let primaryPool = secondaryMuscles.isEmpty ? 100 : 72
+                        let pct = max(1, primaryPool / primaryMuscles.count)
+                        built.append(contentsOf: primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: true) })
+                    }
+                    if !secondaryMuscles.isEmpty {
+                        let secPool = primaryMuscles.isEmpty ? 100 : 28
+                        let pct = max(1, secPool / secondaryMuscles.count)
+                        built.append(contentsOf: secondaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: false) })
+                    }
+                    return GeminiCoachService.normalizeMuscleShares(built)
+                }()
+                let hasDuration = group.contains { ($0.durationSeconds ?? 0) > 0 }
                 let setEntries = group.map { s in
-                    WorkoutExerciseSetEntry(weightKg: s.weightKg, reps: s.reps, setKind: s.setKind, completed: true)
+                    WorkoutExerciseSetEntry(
+                        weightKg: s.weightKg,
+                        reps: hasDuration ? nil : s.reps,
+                        durationSeconds: hasDuration ? s.durationSeconds : nil,
+                        setKind: s.setKind,
+                        completed: true
+                    )
                 }
-                return WorkoutExerciseEntry(name: name, sets: setEntries, muscleBreakdown: shares)
+                return WorkoutExerciseEntry(
+                    name: name,
+                    trackingMode: hasDuration ? .time : .reps,
+                    sets: setEntries,
+                    muscleBreakdown: shares
+                )
             }
         }()
 

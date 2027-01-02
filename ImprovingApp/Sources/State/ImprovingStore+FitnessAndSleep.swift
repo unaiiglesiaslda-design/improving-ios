@@ -655,7 +655,7 @@ extension ImprovingStore {
         )
 
         let highStressOn: Bool = isToday && avail.hasStressData && currentStressScore >= 72
-        let lowBatteryOn: Bool = isToday && avail.hasEnergyData && energyPercent > 0 && energyPercent < 20
+        let lowBatteryOn: Bool = isToday && avail.hasEnergyData && energyPercent < 20
 
         let overreachingOn: Bool = isToday && (
             autoDeloadModeActive
@@ -695,6 +695,27 @@ extension ImprovingStore {
         )
     }
 
+    /// Real physiological liquid tank fraction (`0.16...0.82`) derived from Body Battery + Recovery %
+    /// so CORE's liquid height always reflects actual user reserves rather than a fixed high level.
+    var liveCoreLiquidFillFraction: Double? {
+        let av = dataAvailability
+        let hasRec = av.hasRecoveryData
+        let hasEng = av.hasEnergyData
+        guard hasRec || hasEng else { return nil }
+        let reservePct: Double
+        if hasRec && hasEng {
+            let blended = 0.55 * Double(energyPercent) + 0.45 * Double(recoveryPercent)
+            let lowCap = min(Double(energyPercent), Double(recoveryPercent)) + 16.0
+            reservePct = min(blended, lowCap)
+        } else if hasEng {
+            reservePct = Double(energyPercent)
+        } else {
+            reservePct = Double(recoveryPercent)
+        }
+        let norm = min(max(reservePct, 0.0), 100.0) / 100.0
+        return 0.16 + norm * 0.66
+    }
+
     /// Real live heart rate (or resting HR fallback) to synchronize CORE's systolic pulse cadence.
     var liveCoreHeartRateBpm: Double? {
         if let live = liveHrBpm, live >= 38, live <= 220 {
@@ -714,6 +735,12 @@ extension ImprovingStore {
         if st == .highStress, av.hasStressData {
             parts.append("Estrés \(currentStressScore)/100")
             parts.append("Calma 4–6 activa")
+        } else if st == .lowBattery, av.hasEnergyData {
+            parts.append("Batería baja \(energyPercent)%")
+            if av.hasRecoveryData { parts.append("Rec \(recoveryPercent)%") }
+        } else if st == .overreaching, av.hasStrainData {
+            parts.append("Sobreesfuerzo \(strainPercent)%")
+            if av.hasRecoveryData { parts.append("Rec \(recoveryPercent)%") }
         } else {
             if av.hasRecoveryData { parts.append("Rec \(recoveryPercent)%") }
             if av.hasHrvData { parts.append(String(format: "VFC %.0f ms", locale: AppFormatters.esLocale, hrvMs)) }
@@ -1100,7 +1127,8 @@ extension ImprovingStore {
                         rpe: set.vbtTelemetry?.estimatedRpe ?? w.rpe,
                         rir: set.vbtTelemetry?.estimatedRir,
                         durationSeconds: ex.trackingMode == .time ? set.durationSeconds : nil,
-                        workoutId: workoutId
+                        workoutId: workoutId,
+                        muscleShares: ex.muscleBreakdown.isEmpty ? nil : GeminiCoachService.normalizeMuscleShares(ex.muscleBreakdown)
                     )
                 )
             }
@@ -1109,6 +1137,170 @@ extension ImprovingStore {
         d.workouts[idx] = w
         realHistory[targetIso] = d
         recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: workoutId)
+    }
+
+    // MARK: - AI Routine Exercise Scanner (App-Store-Safe: Apple Intelligence On-Device / Gemini in TestFlight / Local Fallback)
+
+    /// Scans one or more free-text routine exercises using the active AI engine, producing high-precision
+    /// `WorkoutRoutineExercise` entries with 100%-normalized EMG muscle breakdowns, unilateral/bilateral detection,
+    /// reps-vs-time mode, and extracted prescription (sets, reps/seconds, weight).
+    func scanRoutineExercisesWithAI(
+        inputText: String,
+        fallbackSets: Int = 3,
+        fallbackReps: Int = 10,
+        fallbackWeightKg: Double = 0,
+        preferExplicitFallbackPrescription: Bool = false
+    ) async -> (exercises: [WorkoutRoutineExercise], usedLiveAI: Bool, modelUsed: String, summaryNote: String) {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ([], false, "local", "Escribe al menos un ejercicio para escanear.")
+        }
+
+        let aiRes: AIAnalyzedExercisesResponse
+        if !isAIEnabled {
+            aiRes = GeminiCoachService.analyzeStrengthLocally(inputText: trimmed)
+        } else if !AppDistributionChannel.supportsCloudGemini || !effectiveCloudAIAllowed || coachAIEngine == .appleIntelligence {
+            aiRes = await AppleIntelligenceCoachService.shared.analyzeStrengthExercisesOnDevice(
+                inputText: trimmed,
+                explicitTrackingMode: nil,
+                explicitSets: nil
+            )
+        } else {
+            aiRes = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
+                inputText: trimmed,
+                explicitTrackingMode: nil,
+                explicitSets: nil,
+                apiKey: geminiApiKey,
+                selectedModel: selectedGeminiModel,
+                allowCloudAI: effectiveCloudAIAllowed,
+                allowKeylessFallback: coachAIEngine.allowsCloudGemini && allowKeylessAIFallback
+            )
+        }
+
+        let mapped: [WorkoutRoutineExercise] = aiRes.exercises.map { ex in
+            let normShares = GeminiCoachService.normalizeMuscleShares(
+                ex.muscleBreakdown.isEmpty ? GeminiCoachService.inferBiomechanicalMuscles(for: ex.name) : ex.muscleBreakdown
+            )
+            let prim = normShares.filter(\.isPrimary).map(\.muscle)
+            let sec = normShares.filter { !$0.isPrimary }.map(\.muscle)
+            let resolvedPrimary = prim.isEmpty ? (normShares.first.map { [$0.muscle] } ?? [.pectorales]) : prim
+            let isUni = ex.isUnilateral ?? GeminiCoachService.isLikelyUnilateralExercise(ex.name)
+
+            let parsedSetsCount = ex.sets.count
+            let finalSets = parsedSetsCount > 0 ? min(max(parsedSetsCount, 1), 20) : min(max(fallbackSets, 1), 20)
+            let parsedReps = ex.sets.compactMap(\.reps).first
+            let parsedDur = ex.sets.compactMap(\.durationSeconds).first
+            let parsedWeight = ex.sets.map(\.weightKg).first(where: { $0 > 0 })
+
+            let finalReps: Int = {
+                if let r = parsedReps, r > 0 { return min(max(r, 1), 200) }
+                if ex.trackingMode == .time { return max(parsedDur ?? 45, 5) }
+                return min(max(fallbackReps, 1), 200)
+            }()
+
+            let finalDurationSec: Int? = {
+                if ex.trackingMode == .time {
+                    return max(parsedDur ?? 45, 5)
+                }
+                return nil
+            }()
+
+            let foldedInput = (ex.rawInputNote ?? ex.name).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            let foldedName = ex.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            let explicitlyZeroWeight = foldedInput.contains("peso corporal") || foldedInput.contains("sin peso") || foldedInput.contains("bodyweight")
+            let naturallyBodyweight = (ex.trackingMode == .time) || GeminiCoachService.isNaturallyBodyweightExercise(foldedName)
+
+            let finalWeightKg: Double = {
+                if let w = parsedWeight, w > 0 { return (w * 2.0).rounded() / 2.0 }
+                if explicitlyZeroWeight || naturallyBodyweight { return 0 }
+                if preferExplicitFallbackPrescription {
+                    return max((fallbackWeightKg * 2.0).rounded() / 2.0, 0)
+                }
+                let snap = exercisePerformanceSnapshot(for: ex.name)
+                if snap.totalHistoricalSets > 0 {
+                    return (snap.suggestedWeightKg * 2.0).rounded() / 2.0
+                }
+                return max((fallbackWeightKg * 2.0).rounded() / 2.0, 0)
+            }()
+
+            let cleanNote = ex.aiExplanation.map { GeminiCoachService.sanitizeDirectHumanText($0) }
+            return WorkoutRoutineExercise(
+                id: UUID().uuidString,
+                name: ex.name,
+                targetSets: finalSets,
+                targetReps: finalReps,
+                defaultWeightKg: finalWeightKg,
+                primaryMuscles: resolvedPrimary,
+                secondaryMuscles: sec,
+                muscleBreakdown: normShares,
+                trackingMode: ex.trackingMode,
+                targetDurationSeconds: finalDurationSec,
+                isUnilateral: isUni,
+                aiExplanation: (cleanNote?.isEmpty == false) ? cleanNote : nil,
+                scannedByAI: aiRes.usedLiveAI
+            )
+        }
+
+        return (mapped, aiRes.usedLiveAI, aiRes.modelUsed, aiRes.summaryNote)
+    }
+
+    /// Re-scans all exercises in an existing routine in a single batch AI call, upgrading their exact muscle
+    /// activation percentages, unilateral flags, and biomechanical notes while preserving user sets/reps/weights.
+    func rescanRoutineExercisesWithAI(
+        _ existing: [WorkoutRoutineExercise]
+    ) async -> (exercises: [WorkoutRoutineExercise], usedLiveAI: Bool, modelUsed: String) {
+        guard !existing.isEmpty else { return ([], false, "local") }
+        let numberedInput = existing.enumerated().map { idx, ex in
+            "\(idx + 1). \(ex.name)"
+        }.joined(separator: "\n")
+
+        let batch = await scanRoutineExercisesWithAI(
+            inputText: numberedInput,
+            preferExplicitFallbackPrescription: true
+        )
+
+        var upgraded: [WorkoutRoutineExercise] = []
+        upgraded.reserveCapacity(existing.count)
+        for (idx, orig) in existing.enumerated() {
+            let foldOrig = orig.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            let matched: WorkoutRoutineExercise? = {
+                if batch.exercises.count == existing.count {
+                    return batch.exercises[idx]
+                }
+                return batch.exercises.first { cand in
+                    let fc = cand.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+                    return fc == foldOrig || fc.contains(foldOrig) || foldOrig.contains(fc)
+                }
+            }()
+
+            if let m = matched {
+                var copy = orig
+                copy.primaryMuscles = m.primaryMuscles
+                copy.secondaryMuscles = m.secondaryMuscles
+                copy.muscleBreakdown = m.muscleBreakdown
+                copy.trackingMode = m.trackingMode
+                if m.trackingMode == .time && copy.targetDurationSeconds == nil {
+                    copy.targetDurationSeconds = max(orig.targetReps, 30)
+                }
+                copy.isUnilateral = m.isUnilateral
+                copy.aiExplanation = m.aiExplanation
+                copy.scannedByAI = batch.usedLiveAI
+                upgraded.append(copy)
+            } else {
+                let localShares = GeminiCoachService.normalizeMuscleShares(
+                    GeminiCoachService.inferBiomechanicalMuscles(for: orig.name)
+                )
+                var copy = orig
+                let prim = localShares.filter(\.isPrimary).map(\.muscle)
+                copy.primaryMuscles = prim.isEmpty ? orig.primaryMuscles : prim
+                copy.secondaryMuscles = localShares.filter { !$0.isPrimary }.map(\.muscle)
+                copy.muscleBreakdown = localShares
+                copy.isUnilateral = GeminiCoachService.isLikelyUnilateralExercise(orig.name)
+                copy.scannedByAI = false
+                upgraded.append(copy)
+            }
+        }
+        return (upgraded, batch.usedLiveAI, batch.modelUsed)
     }
 
     /// Computes strictly zero-fabrication HR zone thresholds (Karvonen HRR + observed 90-day FCmax) for this user profile.

@@ -192,14 +192,52 @@ extension ImprovingStore {
                 "recarga_energia_pct": n.estimatedEnergyRechargePct
             ]
         }
+        let cal = Calendar.current
+        let todayIsoStr = isoFormatter.string(from: Date())
+        let yesterdayIsoStr = isoFormatter.string(from: cal.date(byAdding: .day, value: -1, to: Date()) ?? Date())
+        let selectedPrevDate = cal.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+        let selectedPrevIso = isoFormatter.string(from: selectedPrevDate)
+        let prevDayHabitTimes = journalEventTimesByDate[selectedPrevIso] ?? [:]
+        let prevDayYesHabits = allManualSpecs.compactMap { spec -> String? in
+            let eff = effectiveJournalHabitState(id: spec.id, for: selectedPrevIso)
+            guard eff.state == .yes else { return nil }
+            let autoTag = eff.isAuto ? " [auto]" : ""
+            if let t = prevDayHabitTimes[spec.id], !t.isEmpty {
+                return "\(spec.title) (\(t))\(autoTag)"
+            }
+            return "\(spec.title)\(autoTag)"
+        }
+        let moodScaleLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
+        let todayMoodVal = journalMoodByDate[selectedDateIso]
+        let todayMoodText = todayMoodVal.map { moodScaleLabels[max(0, min(4, $0 - 1))] } ?? "NO_REGISTRADO"
+        let prevNoteText = AppSecurityGuard.sanitizeUntrustedTextForAI(journalNote(for: selectedPrevIso), maxLength: 220)
+        var habitosAyerResumen: [String: Any] = [
+            "fecha": selectedPrevIso,
+            "marcados_si": prevDayYesHabits
+        ]
+        if let prevMood = journalMoodByDate[selectedPrevIso] {
+            habitosAyerResumen["estado_animo"] = "\(prevMood)/5 (\(moodScaleLabels[max(0, min(4, prevMood - 1))]))"
+        }
+        if !redactPIIFromAI && !prevNoteText.isEmpty {
+            habitosAyerResumen["nota"] = prevNoteText
+        }
+
         let diarioHoy: [String: Any] = [
             "marcados_si": yesHabits,
             "marcados_no": noHabits,
             "horarios_habitos_hoy": dayHabitTimes,
             "cantidades_habitos_hoy": journalQuantitiesByDate[selectedDateIso] ?? [:],
-            "estado_animo_1_a_5": journalMoodByDate[selectedDateIso].map { $0 as Any } ?? "NO_REGISTRADO",
+            "estado_animo_1_a_5": todayMoodVal.map { $0 as Any } ?? "NO_REGISTRADO",
+            "estado_animo_texto": todayMoodText,
             "nota_del_dia": redactPIIFromAI ? "OMITIDA_POR_PRIVACIDAD" : (noteToday.isEmpty ? "SIN_NOTA" : noteToday),
             "notas_recientes_7d": redactPIIFromAI ? [:] : recentNotes,
+            "habitos_ayer_relevantes": habitosAyerResumen,
+            "progreso_diario": [
+                "completados_hoy": manualCompletedCount(for: selectedDateIso),
+                "meta_diaria": requiredManualCountForCompletion,
+                "dias_registrados_totales": totalManualDiarioDaysLogged,
+                "rango_dias_seguimiento": manualDiarioSpanDays
+            ],
             "siestas_confirmadas_hoy": confirmedNapsForAi,
             "habitos_disponibles": habitCatalogForAi,
             "memoria_largo_plazo_usuario": redactPIIFromAI ? [] : activeCoachMemories.map { AppSecurityGuard.sanitizeUntrustedTextForAI($0.content, maxLength: 160) },
@@ -208,9 +246,6 @@ extension ImprovingStore {
             "modo_objetivo_global": globalGoalMode.coachSystemDirective
         ]
 
-        let cal = Calendar.current
-        let todayIsoStr = isoFormatter.string(from: Date())
-        let yesterdayIsoStr = isoFormatter.string(from: cal.date(byAdding: .day, value: -1, to: Date()) ?? Date())
         let yesterdayMeals = mealsByDate[yesterdayIsoStr] ?? []
         let goalsNow = effectiveNutritionGoals
         let dynNut = dynamicStrainNutritionSnapshot
@@ -428,6 +463,37 @@ extension ImprovingStore {
         let twin = personalSensitivityTwinSnapshot
         let radar = proactiveImmunityRadarSnapshot
 
+        let coreStateNow = liveCoreMascotState()
+        let coreFillPct = liveCoreLiquidFillFraction.map { Int(($0 * 100.0).rounded()) }
+        let appSensorsDesc = AppDistributionChannel.supportsProprietaryWearableProtocols
+            ? "Apple Salud, Apple Watch (sincronización bidireccional), WHOOP BLE y Amazfit Helio Strap (con modo directo cifrado)"
+            : "Apple Salud, Apple Watch (sincronización bidireccional) y sensores cardíacos BLE estándar"
+        let appLiveWorkoutDesc = AppDistributionChannel.supportsProprietaryWearableProtocols
+            ? "Entrenamiento en directo con ~87 deportes de Apple, mapa GPS, sincronización con Apple Watch o directamente con Helio Strap/WHOOP sin Watch, y Registrador de ejercicios separado (Modo Normal con IA y guía unilateral/bilateral + teclado numérico + descanso editable, y Modo Pro con tracking de movimiento VBT)."
+            : "Entrenamiento en directo con ~87 deportes de Apple, mapa GPS, sincronización bidireccional con Apple Watch, y Registrador de ejercicios separado (Modo Normal con IA y guía unilateral/bilateral + teclado numérico + descanso editable, y Modo Pro con tracking de movimiento en Watch)."
+
+        var coreMascotContext: [String: Any] = [
+            "estado_actual": coreStateNow.rawValue,
+            "significado": coreStateNow.accessibilityDescription,
+            "resumen_vivo": liveCoreStatusBriefText,
+            "regla_nivel_liquido": "La altura del líquido dentro de CORE refleja directamente tu reserva real (Batería corporal y Recuperación); los colores indican el estado activo (verde óptimo, ámbar fatiga, rojo-naranja sobreesfuerzo, violeta estrés alto, azul descanso nocturno, gris-ámbar batería crítica)."
+        ]
+        if let fPct = coreFillPct { coreMascotContext["nivel_liquido_pct"] = fPct }
+
+        let contextoAppImproving: [String: Any] = [
+            "nombre_app": "Improving",
+            "pestanas_visibles_usuario": MainTab.allCases.filter { visibleTabs.contains($0) }.map(\.label),
+            "estado_mascota_core": coreMascotContext,
+            "apartados_y_funciones": [
+                "hoy": "Resumen diario con Recuperación, Esfuerzo y rango objetivo óptimo, Sueño, Monitor de Salud (desviaciones nocturnas), Batería corporal continua, Estrés mental vs físico y Revisión semanal.",
+                "diario_e_informacion": "Registro diario de hábitos manuales y AUTO (dosis, hora, estado de ánimo, nota y ventana de cafeína) + pestaña Información con correlaciones estadísticas de alta precisión (30 d, 90 d, 6 m, Todo) ancladas solo a días cerrados, ajustadas por fatiga/sueño y filtrando noches atípicas.",
+                "fitness": appLiveWorkoutDesc + " Incluye además Carga cardiovascular y muscular, Frescura muscular por grupo y Rutinas guardadas.",
+                "biologia": "Edad biológica, Ritmo de envejecimiento, VO2 máx., HRR, composición corporal, tensión arterial y Analíticas de sangre.",
+                "nutricion": "Registro rápido por foto, código de barras, voz o texto, Nutrición dinámica según esfuerzo, Micronutrientes, Hidratación y Recetas.",
+                "sensores_y_extras": appSensorsDesc + "; Alarma inteligente por fase de sueño, Calendario, Clima, Amigos y Modo Privacidad."
+            ]
+        ]
+
         var payload: [String: Any] = [
             "hora_local_actual": AppFormatters.hhmmString(from: Date()),
             "fecha_hoy": todayIsoStr,
@@ -435,6 +501,7 @@ extension ImprovingStore {
             "fecha_seleccionada": selectedDateIso,
             "origen_datos": "Apple Health / Sensores reales (cero datos inventados)",
             "metodo_vfc": AppDistributionChannel.shortLabel(for: hrvCalculationMethod),
+            "contexto_app_improving": contextoAppImproving,
             "perfil": perfil,
             "metricas_hoy": metricas,
             "lineas_base_7d_30d": lineasBase7d30d,
@@ -689,7 +756,8 @@ extension ImprovingStore {
             if let calAligned = circ.calendarAlignedSummary { circDict["hueco_pico_vbt_calendario"] = calAligned }
             payload["reloj_circadiano_hoy"] = circDict
         }
-        if let fit = whoopStrapFitReport(for: selectedDateIso) {
+        if AppDistributionChannel.supportsProprietaryWearableProtocols,
+           let fit = whoopStrapFitReport(for: selectedDateIso) {
             payload["ajuste_optico_whoop"] = [
                 "estado": fit.severity.spanishLabel,
                 "calidad_media": fit.meanSignalQuality,

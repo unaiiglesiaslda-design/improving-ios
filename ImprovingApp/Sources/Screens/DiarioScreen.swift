@@ -875,7 +875,7 @@ struct JournalInsightsScreen: View {
     let onBack: () -> Void
 
     @State private var target: JournalImpactTarget = .sleep
-    @State private var trendWindow: JournalTrendWindow = .days30
+    @State private var trendWindow: JournalTrendWindow = .days90
 
     private var targetIcon: String {
         switch target {
@@ -912,19 +912,20 @@ struct JournalInsightsScreen: View {
         let headerSubtitle: String = {
             switch target {
             case .sleep:
-                return "Cómo tus hábitos impactan tu sueño en la ventana de \(trendWindow.label.lowercased()) (efecto causal D → D+1)."
+                return "Impacto ajustado de tus hábitos sobre el sueño en \(trendWindow.label.lowercased()) (hábitos diurnos D → D+1 y nocturnos de su propia noche)."
             case .recovery:
-                return "Cómo tus hábitos mueven tu recuperación en la ventana de \(trendWindow.label.lowercased()) (efecto causal D → D+1)."
+                return "Impacto ajustado de tus hábitos sobre tu recuperación en \(trendWindow.label.lowercased()), controlando fatiga previa y base personal."
             case .hrv:
-                return "Cómo tus hábitos elevan o reducen tu VFC basal en milisegundos durante \(trendWindow.label.lowercased())."
+                return "Efecto real en milisegundos sobre tu VFC basal nocturna durante \(trendWindow.label.lowercased()), filtrando noches atípicas."
             case .stress:
-                return "Qué hábitos disparan o calman tu estrés medio diario en la ventana de \(trendWindow.label.lowercased())."
+                return "Qué hábitos suben o reducen tu estrés diario medio en \(trendWindow.label.lowercased()), usando solo días cerrados."
             }
         }()
 
         let hasUserFilledForm = store.totalManualDiarioDaysLogged > 0
         let manualSpan = store.manualDiarioSpanDays
         let daysLogged = store.totalManualDiarioDaysLogged
+        let closedCutoffLabel = store.journalInsightsAnchorDateLabel(for: target)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -1004,31 +1005,56 @@ struct JournalInsightsScreen: View {
                 .background(Capsule().fill(AiRedesignPalette.trackFill))
                 .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
 
-                // 4. Window Filter Pills (30 días | 6 meses | Todo)
-                HStack(spacing: 8) {
-                    ForEach(JournalTrendWindow.allCases) { win in
-                        let sel = trendWindow == win
-                        Button {
-                            AppHaptics.selection()
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                trendWindow = win
+                // 4. Window Filter Pills (30 días | 90 días | 6 meses | Todo)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(JournalTrendWindow.allCases) { win in
+                            let sel = trendWindow == win
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    trendWindow = win
+                                }
+                            } label: {
+                                Text(win.label)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundColor(sel ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card)
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.85)
+                                    )
                             }
-                        } label: {
-                            Text(win.label)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundColor(sel ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card)
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.85)
-                                )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
-                    Spacer()
+                }
+
+                // 4b. Closed-Data Precision Banner (explains stability at 00:30 & confounder adjustment)
+                if hasUserFilledForm {
+                    HStack(spacing: 7) {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                        Text("Datos cerrados hasta \(closedCutoffLabel) · excluye días incompletos y filtra atípicos")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(AiRedesignPalette.nestedTile)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                    )
                 }
 
                 // 5. Empty or Collecting Data State
@@ -1204,19 +1230,22 @@ struct JournalInsightsScreen: View {
         let pct = item.impactPct
         let isPositive = item.isBeneficialImpact && pct != 0
         let signText = pct == 0 ? "0\(item.unitSuffix)" : item.formattedImpactText
+        let hasMeaningfulSignal = isHighReliability && (item.isStatisticallySignificant || (item.pValue ?? 1.0) < 0.15)
         let barColor: Color = {
-            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            if !hasMeaningfulSignal || pct == 0 { return AiRedesignPalette.textSecondary.opacity(0.65) }
             return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.strainWarm
         }()
         let dotColor: Color = {
-            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            if !hasMeaningfulSignal || pct == 0 { return AiRedesignPalette.textSecondary }
             return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.hrCoral
         }()
         let textColor: Color = {
-            if !isHighReliability { return AiRedesignPalette.textSecondary }
+            if !hasMeaningfulSignal || pct == 0 { return AiRedesignPalette.textSecondary }
             return isPositive ? AiRedesignPalette.primaryAccent : DetailSemanticColors.hrCoral
         }()
         let frac = min(max(Double(abs(pct)) / 15.0, pct == 0 ? 0.0 : 0.10), 1.0)
+        let moeSegment = item.marginOfError.map { " · ±\($0)\(item.unitSuffix)" } ?? ""
+        let badgeLabel = item.statisticalBadge ?? (isHighReliability ? "Alta confianza" : "Preliminar")
 
         return AiSurfaceCard(cornerRadius: 20) {
             VStack(spacing: 12) {
@@ -1231,10 +1260,11 @@ struct JournalInsightsScreen: View {
                             .font(.system(size: 14.5, weight: .bold, design: .rounded))
                             .foregroundColor(AiRedesignPalette.textPrimary)
                             .lineLimit(1)
-                        Text("\(item.yesCount) días sí · \(item.noCount) días no · \(item.statisticalBadge ?? (isHighReliability ? "Alta confianza" : "Preliminar"))")
+                        Text("\(item.yesCount) sí · \(item.noCount) no\(moeSegment) · \(badgeLabel)")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(item.isStatisticallySignificant ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
 
                     Spacer(minLength: 4)

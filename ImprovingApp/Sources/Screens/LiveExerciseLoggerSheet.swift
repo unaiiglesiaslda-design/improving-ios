@@ -887,7 +887,9 @@ struct LiveExerciseLoggerSheet: View {
                     weightKg: s.weightKg,
                     primaryMuscles: prim.isEmpty ? [.pectorales] : prim,
                     secondaryMuscles: sec,
-                    completed: true
+                    completed: true,
+                    durationSeconds: ex.trackingMode == .time ? s.durationSeconds : nil,
+                    muscleShares: ex.muscleBreakdown.isEmpty ? nil : GeminiCoachService.normalizeMuscleShares(ex.muscleBreakdown)
                 )
             }
         }

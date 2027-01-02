@@ -398,8 +398,13 @@ extension ImprovingStore {
             return abs(wakeMin - baselineWake) <= 30 ? .yes : .no
 
         case "sleep_interrupt":
-            if let awakeSec = d?.sleepSession?.awakeSeconds, awakeSec >= 25 * 60 { return .yes }
-            if dateIso == selectedDateIso, let noc = nocturnalHrMorphology(for: dateIso), noc.silentArousalsCount >= 4 { return .yes }
+            guard let d, d.hasRecordedSleep else { return .unset }
+            if let awakeSec = d.sleepSession?.awakeSeconds, awakeSec >= 25 * 60 { return .yes }
+            let awakeCnt = WhoopPhysiologyEngine.computeSleepContinuity(
+                stages: d.sleepSession?.stages ?? [],
+                awakeMinutes: d.awakeMinutes ?? 0
+            ).significantAwakeCount
+            if awakeCnt >= 3 { return .yes }
             return .unset
 
         case "nocturnal_noise":
@@ -742,11 +747,8 @@ extension ImprovingStore {
             return .unset
 
         case "fever":
-            if let delta = d?.wristTempDeltaC {
+            if let delta = d?.wristTempDeltaC ?? resolvedWristTempDeltaC(for: d) {
                 return delta >= 1.0 ? .yes : .unset
-            }
-            if dateIso == selectedDateIso, let dt = resolvedWristTempDeltaC(for: d), dt >= 1.0 {
-                return .yes
             }
             return .unset
 
@@ -814,7 +816,7 @@ extension ImprovingStore {
         return count
     }
 
-    /// Calendar span (in days, inclusive) from the user's earliest manual Diario entry to `selectedDate`.
+    /// Calendar span (in days, inclusive) from the user's earliest manual Diario entry up to today (independent of selected day browsing).
     var manualDiarioSpanDays: Int {
         ensureDerivedCacheFresh(observing: .journal)
         if let hit = cachedManualDiarioSpanDays { return hit }
@@ -833,7 +835,7 @@ extension ImprovingStore {
             return 0
         }
         let cal = Calendar.current
-        let diff = cal.dateComponents([.day], from: cal.startOfDay(for: firstDate), to: cal.startOfDay(for: selectedDate)).day ?? 0
+        let diff = cal.dateComponents([.day], from: cal.startOfDay(for: firstDate), to: cal.startOfDay(for: Date())).day ?? 0
         let span = max(diff + 1, 1)
         cachedManualDiarioSpanDays = span
         return span
@@ -841,199 +843,351 @@ extension ImprovingStore {
 
     func automaticHabitState(id: String, day: RealBiometricDaySummary?) -> JournalCheckState {
         guard let d = day else { return .unset }
+        let todayIso = isoFormatter.string(from: Date())
+        let isPastDay = d.dateIso < todayIso
         switch id {
         case "a_steps":
             guard let s = d.stepsCount else { return .unset }
-            return s >= 10000 ? .yes : .no
+            if s >= 10000 { return .yes }
+            return isPastDay ? .no : .unset
         case "a_cardio":
             let cardioMin = d.workouts.filter { $0.categoryLabel != "Fuerza" }.reduce(0) { $0 + $1.durationMin }
+            if cardioMin >= 20 { return .yes }
             if d.workouts.isEmpty && d.activeKcal == nil && d.stepsCount == nil { return .unset }
-            return cardioMin >= 20 ? .yes : .no
+            return isPastDay ? .no : .unset
         case "a_strength":
+            if d.strengthMinutes >= 20 { return .yes }
             if d.workouts.isEmpty && d.strengthMinutes == 0 && d.activeKcal == nil && d.stepsCount == nil { return .unset }
-            return d.strengthMinutes >= 20 ? .yes : .no
+            return isPastDay ? .no : .unset
         case "a_daylight":
             guard let dl = d.daylightMinutes else { return .unset }
-            return dl >= 20 ? .yes : .no
+            if dl >= 20 { return .yes }
+            return isPastDay ? .no : .unset
         case "a_z2":
             let totalZ = d.hrZoneMinutes.reduce(0, +)
             guard totalZ > 0 else { return .unset }
-            return (d.hrZoneMinutes.count > 1 ? d.hrZoneMinutes[1] : 0) >= 30 ? .yes : .no
+            if (d.hrZoneMinutes.count > 1 ? d.hrZoneMinutes[1] : 0) >= 30 { return .yes }
+            return isPastDay ? .no : .unset
         case "a_stress":
             guard let st = d.stressScore else { return .unset }
-            return st >= 50 ? .yes : .no
+            if st >= 50 { return .yes }
+            return isPastDay ? .no : .unset
         case "a_strain":
             guard let st = d.strainPct, d.recoveryPct != nil else { return .unset }
             let upper = personalizedEffortTarget(for: d.dateIso, includeCardioLoad: false).range.upperBound * 100.0
-            return Double(st) > upper ? .yes : .no
+            if Double(st) > upper { return .yes }
+            return isPastDay ? .no : .unset
         case "a_noise":
-            guard let n = d.sleepNoiseOver50Db else { return .unset }
+            guard d.hasRecordedSleep, let n = d.sleepNoiseOver50Db else { return .unset }
             return n ? .yes : .no
         default:
             return .unset
         }
     }
 
-    /// Strict 30-day real tracking engine for Diario ✨ Información:
-    /// - If the user has NOT filled out the Diario form (0 manual entries logged), ZERO metrics are computed or unlocked!
-    /// - Each habit requires at least 30 days of elapsed tracking (daysSpanCount >= 30 || loggedDaysCount >= 30) AND both ✓ and ✕ occurrences before computing impact %.
+    /// Classifies habits that belong to the sleep session ending on morning `D` (shown under "Hábitos de sueño · ayer – hoy")
+    /// vs daytime habits of day `D` that causally affect the following night (`D+1`).
+    func isSameMorningNightHabit(_ habitId: String) -> Bool {
+        if habitId == "a_noise" || habitId == "nocturnal_noise" || habitId == "cool_room"
+            || habitId == "hot_room" || habitId == "slept_away_home" || habitId == "woken_by_child" {
+            return true
+        }
+        if let item = JournalCatalog.byId[habitId] {
+            if item.section == .sleepHabits {
+                return habitId != "morning_sun" && habitId != "nap"
+            }
+            return false
+        }
+        if let custom = customJournalHabits.first(where: { $0.id == habitId }) {
+            return custom.isNightHabit
+        }
+        return false
+    }
+
+    /// Anchors Diario Insights strictly to the latest COMPLETE physiological outcome day (never `selectedDate`,
+    /// and never an unfinished midnight day at 00:30 before sleep is recorded or before daytime stress closes).
+    func resolvedJournalInsightsAnchorDate(for target: JournalImpactTarget, referenceNow: Date = Date()) -> Date {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: referenceNow)
+        let todayIso = isoFormatter.string(from: todayStart)
+
+        let bestIso: String? = activeHistory.keys
+            .filter { iso in
+                switch target {
+                case .stress:
+                    // Daytime stress is only complete once the calendar day has closed (`iso < todayIso`).
+                    guard iso < todayIso else { return false }
+                    return activeHistory[iso]?.stressScore != nil
+                case .recovery:
+                    guard iso <= todayIso else { return false }
+                    return validRecoveryPct(for: activeHistory[iso]) != nil
+                case .sleep:
+                    guard iso <= todayIso else { return false }
+                    return validSleepPct(for: activeHistory[iso]) != nil
+                case .hrv:
+                    guard iso <= todayIso else { return false }
+                    guard let d = activeHistory[iso], (iso < todayIso || d.hasRecordedSleep), let h = d.hrvMs, h.isFinite, h > 2.0 else { return false }
+                    return true
+                }
+            }
+            .max()
+
+        if let bestIso, let dt = AppFormatters.parseIsoDay(bestIso, calendar: cal) {
+            return cal.startOfDay(for: dt)
+        }
+        return cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+    }
+
+    func journalInsightsAnchorDateLabel(for target: JournalImpactTarget) -> String {
+        let dt = resolvedJournalInsightsAnchorDate(for: target)
+        return AppFormatters.dMMM.string(from: dt).replacingOccurrences(of: ".", with: "")
+    }
+
+    /// High-precision causal Diario Insights engine:
+    /// 1. Anchors strictly to the latest COMPLETE physiological outcome day (immune to 00:30 partial days & `selectedDate` browsing).
+    /// 2. Uses a 14-day pre-window baseline buffer so ALL days in the active window (including 30d) have a valid personal rolling median baseline.
+    /// 3. Aligns daytime habits causally (`D → D+1` for Recovery/Sleep/HRV; closed `D → D` for Stress) and nocturnal sleep habits to their actual morning (`night D → morning D`).
+    /// 4. Applies adaptive ridge confounder adjustment (prior strain, sleep duration, weekend) + robust MAD winsorization (±2.5σ) + Normal-Normal Empirical Bayes shrinkage + Welch t-test + Benjamini-Hochberg FDR.
     func computeJournalImpacts(for target: JournalImpactTarget, windowDays: Int = 90) -> [JournalHabitImpactItem] {
-        ensureDerivedCacheFresh(observing: [.biometrics, .journal])
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal, .nutrition, .fitness])
         let cacheKey = "\(target.rawValue)#\(windowDays)"
         if let hit = cachedJournalImpacts[cacheKey] {
             return hit
         }
         let hasUserFilledForm = totalManualDiarioDaysLogged > 0
         let cal = Calendar.current
-        let anchor = cal.startOfDay(for: selectedDate)
-        let effectiveWindow = min(max(windowDays, 14), 730)
-        var windowIsos: [String] = []
-        windowIsos.reserveCapacity(effectiveWindow)
-        for back in (0..<effectiveWindow).reversed() {
+        let anchor = resolvedJournalInsightsAnchorDate(for: target)
+        let anchorIso = isoFormatter.string(from: anchor)
+        let todayIso = isoFormatter.string(from: Date())
+
+        // Clamp `all` (3650d) cleanly to the user's real history span (min 30d, max 1095d) for speed & exactness.
+        let effectiveWindow: Int = {
+            if windowDays >= 365 {
+                let earliestBioIso = activeHistory.keys.min()
+                let earliestJournalIso = journalCheckinsByDate.keys.min()
+                let earliestIso = [earliestBioIso, earliestJournalIso].compactMap { $0 }.min()
+                if let eIso = earliestIso, let eDt = AppFormatters.parseIsoDay(eIso, calendar: cal) {
+                    let span = (cal.dateComponents([.day], from: cal.startOfDay(for: eDt), to: anchor).day ?? 30) + 1
+                    return min(max(span, 30), min(windowDays, 1095))
+                }
+                return 365
+            }
+            return min(max(windowDays, 14), 730)
+        }()
+
+        // Pre-window buffer: 14 days for trailing personal baseline + 1 extra day so the first active outcome day
+        // always has its preceding daytime habit day (`outcomeIdx - 1`) in bounds.
+        let preBuffer = 15
+        let totalDays = preBuffer + effectiveWindow
+        var allIsos: [String] = []
+        allIsos.reserveCapacity(totalDays)
+        for back in (0..<totalDays).reversed() {
             if let d = cal.date(byAdding: .day, value: -back, to: anchor) {
-                windowIsos.append(isoFormatter.string(from: d))
+                allIsos.append(isoFormatter.string(from: d))
             }
         }
+        guard allIsos.count > preBuffer else { return [] }
 
-        // Precompute outcome value per calendar index so each day can be detrended against its own trailing 14-day
-        // personal baseline (eliminates seasonal drift / vacation / training-block confounding in Diario correlations!)
-        var outcomesByIdx: [Double?] = Array(repeating: nil, count: windowIsos.count)
-        for idx in 0..<windowIsos.count {
-            let iso = windowIsos[idx]
+        // 1. Outcome value indexed directly by the OUTCOME calendar day `k` (allIsos[k])
+        var rawOutcomes: [Double?] = Array(repeating: nil, count: allIsos.count)
+        for k in 0..<allIsos.count {
+            let iso = allIsos[k]
+            let day = activeHistory[iso]
             switch target {
             case .recovery:
-                if idx + 1 < windowIsos.count, let v = validRecoveryPct(for: activeHistory[windowIsos[idx + 1]]) {
-                    outcomesByIdx[idx] = Double(v)
-                }
+                if let v = validRecoveryPct(for: day) { rawOutcomes[k] = Double(v) }
             case .sleep:
-                if idx + 1 < windowIsos.count, let v = validSleepPct(for: activeHistory[windowIsos[idx + 1]]) {
-                    outcomesByIdx[idx] = Double(v)
-                }
+                if let v = validSleepPct(for: day) { rawOutcomes[k] = Double(v) }
             case .hrv:
-                if idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.hrvMs, v > 2 {
-                    outcomesByIdx[idx] = v
-                }
+                if let d = day, (iso < todayIso || d.hasRecordedSleep), let v = d.hrvMs, v.isFinite, v > 2.0 { rawOutcomes[k] = v }
             case .stress:
-                let nextStress = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.stressScore : nil
-                if let v = activeHistory[iso]?.stressScore ?? nextStress {
-                    outcomesByIdx[idx] = Double(v)
-                }
+                if let v = day?.stressScore { rawOutcomes[k] = Double(v) }
             }
         }
 
-        // Compute rolling 14-day baseline-centered deviation AND confounder-residualized outcomes
-        // (removes prior-day strain, sleep duration, and weekend bias before running Welch t-tests!)
-        var detrendedByIdx: [Double?] = Array(repeating: nil, count: windowIsos.count)
-        var detrendedCount = 0
+        // Fallback personal center across active window if a brand-new user has < 5 pre-buffer days
+        let activeWindowValidOutcomes = (preBuffer..<allIsos.count).compactMap { rawOutcomes[$0] }
+        let fallbackCenter = WhoopPhysiologyEngine.robustMedian(activeWindowValidOutcomes)
+
+        // 2. Consistent personal 14-day rolling robust-median baseline detrending for EVERY active-window outcome day
+        var detrendedByOutcomeIso: [String: Double] = [:]
+        detrendedByOutcomeIso.reserveCapacity(effectiveWindow)
         var confounderObs: [(dateIso: String, value: Double, prevStrainPct: Double?, sleepMin: Double?, isWeekend: Bool)] = []
-        for idx in 0..<windowIsos.count {
-            guard let cur = outcomesByIdx[idx] else { continue }
-            let iso = windowIsos[idx]
-            let startIdx = max(0, idx - 14)
+        confounderObs.reserveCapacity(effectiveWindow)
+
+        for k in preBuffer..<allIsos.count {
+            guard let cur = rawOutcomes[k] else { continue }
+            let outcomeIso = allIsos[k]
+            let trailStart = max(0, k - 14)
             var trail: [Double] = []
-            if startIdx < idx {
-                for j in startIdx..<idx {
-                    if let v = outcomesByIdx[j] { trail.append(v) }
+            trail.reserveCapacity(14)
+            for j in trailStart..<k {
+                if let v = rawOutcomes[j] { trail.append(v) }
+            }
+            let baseCenter: Double? = (trail.count >= 5) ? WhoopPhysiologyEngine.robustMedian(trail) : fallbackCenter
+            guard let baseline = baseCenter else { continue }
+            let centered = cur - baseline
+            detrendedByOutcomeIso[outcomeIso] = centered
+
+            // Confounders causing morning `outcomeIso`: prior-day strain (or same-day strain for stress),
+            // sleep duration of `outcomeIso` (when target != .sleep), and weekend indicator.
+            let strainSourceIso = (target == .stress) ? outcomeIso : allIsos[k - 1]
+            let prevStrain = activeHistory[strainSourceIso]?.strainPct.map { Double($0) }
+            let sleepMin: Double? = (target != .sleep) ? activeHistory[outcomeIso]?.asleepMinutes.map { Double($0) } : nil
+            let isWknd: Bool = {
+                guard let dt = AppFormatters.parseIsoDay(outcomeIso, calendar: cal) else { return false }
+                let wd = cal.component(.weekday, from: dt)
+                return wd == 1 || wd == 7
+            }()
+            confounderObs.append((
+                dateIso: outcomeIso,
+                value: centered,
+                prevStrainPct: prevStrain,
+                sleepMin: sleepMin,
+                isWeekend: isWknd
+            ))
+        }
+
+        // 3. Adaptive ridge confounder residualization + robust MAD winsorization (±2.5σ)
+        let didAdjustConfounders = confounderObs.count >= 12
+        let preWinsorResiduals: [String: Double] = didAdjustConfounders
+            ? WhoopPhysiologyEngine.residualizeMetricForConfounders(observations: confounderObs)
+            : detrendedByOutcomeIso
+
+        let (minScaleFloor, priorSigma): (Double, Double) = {
+            switch target {
+            case .recovery: return (6.0, 6.0)
+            case .sleep: return (6.0, 6.0)
+            case .hrv: return (5.0, 6.0)
+            case .stress: return (6.0, 7.0)
+            }
+        }()
+        let finalResidualsByOutcomeIso = WhoopPhysiologyEngine.winsorizeRobustResiduals(
+            preWinsorResiduals,
+            minScaleFloor: minScaleFloor,
+            zCap: 2.5
+        )
+
+        // 4. Precompute true lifetime earliest date & logged day count per explicit manual habit so viewing
+        //    the 30-day window NEVER falsely re-locks a habit that has 30+ real days of history!
+        var earliestExplicitByHabit: [String: String] = [:]
+        var lifetimeExplicitCountByHabit: [String: Int] = [:]
+        for (iso, map) in journalCheckinsByDate where iso <= anchorIso {
+            for (hid, st) in map where st != .unset {
+                lifetimeExplicitCountByHabit[hid, default: 0] += 1
+                if let prev = earliestExplicitByHabit[hid] {
+                    if iso < prev { earliestExplicitByHabit[hid] = iso }
+                } else {
+                    earliestExplicitByHabit[hid] = iso
                 }
             }
-            if trail.count >= 7 {
-                let baseMean = trail.reduce(0.0, +) / Double(trail.count)
-                let baseCentered = cur - baseMean
-                detrendedByIdx[idx] = baseCentered
-                detrendedCount += 1
-                let prevStrain = activeHistory[iso]?.strainPct.map { Double($0) }
-                let sleepMin: Double? = {
-                    guard target != .sleep else { return nil }
-                    let nextOrCurSleep = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes
-                    return nextOrCurSleep.map { Double($0) }
-                }()
-                let isWknd: Bool = {
-                    guard let dt = isoFormatter.date(from: iso) else { return false }
-                    let wd = cal.component(.weekday, from: dt)
-                    return wd == 1 || wd == 7
-                }()
-                confounderObs.append((dateIso: iso, value: baseCentered, prevStrainPct: prevStrain, sleepMin: sleepMin, isWeekend: isWknd))
-            }
         }
-        let useRollingDetrend = detrendedCount >= 14
-        let residualMap = confounderObs.count >= 14
-            ? WhoopPhysiologyEngine.residualizeMetricForConfounders(observations: confounderObs)
-            : [:]
-        let didAdjustConfounders = !residualMap.isEmpty
+        let earliestHistoryBioIso = activeHistory.keys.filter { $0 <= anchorIso }.min()
 
         var items: [JournalHabitImpactItem] = []
         var fdrInput: [(id: String, pValue: Double)] = []
+        var tStatByHabitId: [String: Double] = [:]
+
         for entry in allCatalogAndCustomEntries {
+            // Skip pure tautology: "50+ puntuación del Estrés" predicting same-day Stress score
+            if target == .stress && entry.id == "a_stress" { continue }
+
+            let sameMorningNight = isSameMorningNightHabit(entry.id)
+            let useSameDayAlignment = (target == .stress) || sameMorningNight
+            let alignmentLabel: String = {
+                if target == .stress { return "Mismo día cerrado" }
+                return sameMorningNight ? "Misma noche" : "D → D+1"
+            }()
+
             var yesVals: [Double] = []
             var noVals: [Double] = []
-            var yesDevs: [Double] = []
-            var noDevs: [Double] = []
-            var firstLoggedIso: String? = nil
-            var totalExplicitDays = 0
+            var windowFirstLoggedIso: String? = nil
+            var windowLoggedDays = 0
 
-            for idx in 0..<windowIsos.count {
-                let iso = windowIsos[idx]
+            for k in preBuffer..<allIsos.count {
+                let outcomeIso = allIsos[k]
+                let habitIdx = useSameDayAlignment ? k : (k - 1)
+                let habitIso = allIsos[habitIdx]
+
                 let state: JournalCheckState
                 if entry.isAuto {
-                    guard hasUserFilledForm, let day = activeHistory[iso] else { continue }
+                    guard hasUserFilledForm, let day = activeHistory[habitIso] else { continue }
                     state = automaticHabitState(id: entry.id, day: day)
                 } else {
-                    let eff = effectiveJournalHabitState(id: entry.id, for: iso)
-                    state = eff.state
+                    state = effectiveJournalHabitState(id: entry.id, for: habitIso).state
                 }
 
                 guard state != .unset else { continue }
-                if firstLoggedIso == nil { firstLoggedIso = iso }
-                totalExplicitDays += 1
+                if windowFirstLoggedIso == nil { windowFirstLoggedIso = habitIso }
+                windowLoggedDays += 1
 
-                guard let outcome = outcomesByIdx[idx] else { continue }
-                let adjustedOutcome = residualMap[iso] ?? detrendedByIdx[idx]
-
+                guard let residual = finalResidualsByOutcomeIso[outcomeIso] else { continue }
                 if state == .yes {
-                    yesVals.append(outcome)
-                    if let dev = adjustedOutcome { yesDevs.append(dev) }
+                    yesVals.append(residual)
                 } else if state == .no {
-                    noVals.append(outcome)
-                    if let dev = adjustedOutcome { noDevs.append(dev) }
+                    noVals.append(residual)
                 }
             }
 
+            // Determine true tracking span across lifetime history (fallback to window / bio span for auto habits)
+            let trueEarliestIso: String? = {
+                let explicitFirst = earliestExplicitByHabit[entry.id]
+                let isCatalogAuto = entry.isAuto || (JournalCatalog.byId[entry.id]?.supportsAutoTrack == true)
+                if isCatalogAuto && hasUserFilledForm && windowLoggedDays > 0 {
+                    return [explicitFirst, windowFirstLoggedIso, earliestHistoryBioIso].compactMap { $0 }.min()
+                }
+                return [explicitFirst, windowFirstLoggedIso].compactMap { $0 }.min()
+            }()
+
             let spanDays: Int = {
-                guard let fIso = firstLoggedIso, let fDate = isoFormatter.date(from: fIso) else { return 0 }
+                guard let fIso = trueEarliestIso, let fDate = AppFormatters.parseIsoDay(fIso, calendar: cal) else { return 0 }
                 let d = cal.dateComponents([.day], from: cal.startOfDay(for: fDate), to: anchor).day ?? 0
                 return max(d + 1, 1)
             }()
 
+            let totalLoggedDays = max(windowLoggedDays, lifetimeExplicitCountByHabit[entry.id] ?? 0)
             let yCount = yesVals.count
             let nCount = noVals.count
-            let reachedThreshold = hasUserFilledForm && totalExplicitDays >= 4 && (spanDays >= Self.diarioRequiredTrackingDays || totalExplicitDays >= Self.diarioRequiredTrackingDays)
+            let reachedThreshold = hasUserFilledForm
+                && totalLoggedDays >= 4
+                && (spanDays >= Self.diarioRequiredTrackingDays || totalLoggedDays >= Self.diarioRequiredTrackingDays)
 
-            // Prefer confounder-adjusted rolling deviations when both groups have >= 4 observations
-            let useAdjusted = (useRollingDetrend || didAdjustConfounders) && yesDevs.count >= 4 && noDevs.count >= 4
-            let activeYes = useAdjusted ? yesDevs : yesVals
-            let activeNo = useAdjusted ? noDevs : noVals
-            let welch = WhoopPhysiologyEngine.computeWelchTTest(yesValues: activeYes, noValues: activeNo)
+            let eb = WhoopPhysiologyEngine.computeEmpiricalBayesHabitEffect(
+                yesValues: yesVals,
+                noValues: noVals,
+                priorSigma: priorSigma
+            )
 
             let tier: JournalReliabilityTier
             let impact: Int
             var pVal: Double? = nil
             var sig95 = false
             var statBadge: String? = nil
-            if reachedThreshold && yCount >= 5 && nCount >= 5 {
+            var moe: Int? = nil
+
+            if reachedThreshold && yCount >= 5 && nCount >= 5, let eb {
                 tier = .high
-                let diffVal = welch?.meanDifference
-                    ?? ((activeYes.reduce(0, +) / Double(activeYes.count)) - (activeNo.reduce(0, +) / Double(activeNo.count)))
-                impact = Int(diffVal.rounded())
-                pVal = welch?.pValue
-                sig95 = welch?.isSignificant95 ?? false
-                statBadge = welch?.confidenceBadge
-                if let pv = pVal { fdrInput.append((id: entry.id, pValue: pv)) }
-            } else if reachedThreshold && yCount >= 2 && nCount >= 2 {
+                impact = Int(eb.shrunkMeanDiff.rounded())
+                pVal = eb.welch.pValue
+                sig95 = eb.welch.isSignificant95
+                moe = max(1, Int(eb.marginOfError95.rounded()))
+                tStatByHabitId[entry.id] = abs(eb.welch.tStatistic)
+                if eb.welch.pValue < 0.01 {
+                    statBadge = "Muy fiable (p < 0,01)"
+                } else if eb.welch.pValue < 0.05 {
+                    statBadge = "Significativo (p < 0,05)"
+                } else if eb.welch.pValue < 0.15 {
+                    statBadge = "Tendencia leve"
+                } else {
+                    statBadge = "Sin efecto claro"
+                }
+                fdrInput.append((id: entry.id, pValue: eb.welch.pValue))
+            } else if reachedThreshold && yCount >= 2 && nCount >= 2, let eb {
                 tier = .low
-                let diffVal = welch?.meanDifference
-                    ?? ((activeYes.reduce(0, +) / Double(activeYes.count)) - (activeNo.reduce(0, +) / Double(activeNo.count)))
-                impact = Int(diffVal.rounded())
-                pVal = welch?.pValue
+                impact = Int(eb.shrunkMeanDiff.rounded())
+                pVal = eb.welch.pValue
+                moe = max(1, Int(eb.marginOfError95.rounded()))
+                tStatByHabitId[entry.id] = abs(eb.welch.tStatistic)
                 statBadge = "Preliminar"
             } else {
                 tier = .locked
@@ -1047,7 +1201,7 @@ extension ImprovingStore {
                 impactPct: impact,
                 yesCount: yCount,
                 noCount: nCount,
-                loggedDaysCount: totalExplicitDays,
+                loggedDaysCount: totalLoggedDays,
                 daysSpanCount: spanDays,
                 reliability: tier,
                 isAutomatic: entry.isAuto,
@@ -1057,11 +1211,16 @@ extension ImprovingStore {
                 isStatisticallySignificant: sig95,
                 statisticalBadge: statBadge,
                 fdrQValue: nil,
-                isConfounderAdjusted: useAdjusted && didAdjustConfounders
+                isConfounderAdjusted: didAdjustConfounders,
+                marginOfError: moe,
+                rawImpactDelta: eb?.rawMeanDiff,
+                shrinkageWeight: eb?.shrinkageWeight,
+                anchorDateIso: anchorIso,
+                causalAlignmentLabel: alignmentLabel
             ))
         }
 
-        // Apply Benjamini-Hochberg FDR multiple-testing correction across all high-tier habits
+        // 5. Benjamini-Hochberg FDR multiple-testing control across all high-tier habits
         if fdrInput.count >= 2 {
             let qMap = WhoopPhysiologyEngine.applyBenjaminiHochbergFDR(pValues: fdrInput)
             for idx in 0..<items.count where items[idx].reliability == .high {
@@ -1069,11 +1228,15 @@ extension ImprovingStore {
                     items[idx].fdrQValue = q
                     items[idx].isStatisticallySignificant = (q < 0.10)
                     if q < 0.05 {
-                        items[idx].statisticalBadge = "Alta (FDR q<0.05)"
+                        items[idx].statisticalBadge = "Muy fiable (FDR q<0,05)"
                     } else if q < 0.10 {
-                        items[idx].statisticalBadge = "Significativo (q<0.10)"
+                        items[idx].statisticalBadge = "Significativo (q<0,10)"
                     } else if (items[idx].pValue ?? 1.0) < 0.05 {
-                        items[idx].statisticalBadge = "Tendencia (no supera FDR)"
+                        items[idx].statisticalBadge = "Tendencia probable"
+                    } else if (items[idx].pValue ?? 1.0) < 0.15 {
+                        items[idx].statisticalBadge = "Tendencia leve"
+                    } else {
+                        items[idx].statisticalBadge = "Sin efecto claro"
                     }
                 }
             }
@@ -1084,35 +1247,67 @@ extension ImprovingStore {
                 let rank: (JournalReliabilityTier) -> Int = { $0 == .high ? 0 : ($0 == .low ? 1 : 2) }
                 return rank(a.reliability) < rank(b.reliability)
             }
+            if a.reliability == .high {
+                // Prioritize statistically significant drivers over noise/flat habits
+                let evidenceRank: (JournalHabitImpactItem) -> Int = { item in
+                    if item.isStatisticallySignificant { return 0 }
+                    if (item.pValue ?? 1.0) < 0.15 { return 1 }
+                    return 2
+                }
+                let ra = evidenceRank(a)
+                let rb = evidenceRank(b)
+                if ra != rb { return ra < rb }
+            }
             if a.reliability != .locked && abs(a.impactPct) != abs(b.impactPct) {
                 return abs(a.impactPct) > abs(b.impactPct)
+            }
+            if a.reliability != .locked {
+                let ta = Int(((tStatByHabitId[a.id] ?? 0) * 100.0).rounded())
+                let tb = Int(((tStatByHabitId[b.id] ?? 0) * 100.0).rounded())
+                if ta != tb { return ta > tb }
             }
             if a.isAutomatic != b.isAutomatic {
                 return !a.isAutomatic // Show manual habits first when locked
             }
-            return (a.yesCount + a.noCount) > (b.yesCount + b.noCount)
+            let totalA = a.yesCount + a.noCount
+            let totalB = b.yesCount + b.noCount
+            if totalA != totalB {
+                return totalA > totalB
+            }
+            return a.id < b.id
         }
         cachedJournalImpacts[cacheKey] = sortedItems
         return sortedItems
     }
 
-    /// Compact summary of 30-day and 6-month (180d) Journal habit correlations across Recovery, HRV, Sleep & Stress for AI context.
+    /// Compact summary of 90-day and 6-month (180d) Journal habit correlations across Recovery, HRV, Sleep & Stress for AI context.
     func computeLongTermJournalTrendsSummaryForAI() -> [[String: Any]] {
         var rows: [[String: Any]] = []
-        for (winLabel, winDays) in [("30d", 30), ("6m", 180)] {
+        for (winLabel, winDays) in [("90d", 90), ("6m", 180)] {
             for tgt in [JournalImpactTarget.recovery, .hrv, .sleep, .stress] {
                 let top = computeJournalImpacts(for: tgt, windowDays: winDays)
-                    .filter { $0.reliability != .locked && abs($0.impactPct) >= 2 }
+                    .filter { item in
+                        guard item.reliability != .locked else { return false }
+                        let hasEffect = abs(item.impactPct) >= 2
+                        let notable = item.isStatisticallySignificant || (item.pValue ?? 1.0) < 0.20 || item.reliability == .low
+                        return hasEffect && notable
+                    }
                     .prefix(3)
                 for item in top {
-                    rows.append([
+                    var row: [String: Any] = [
                         "ventana": winLabel,
                         "habito": item.title,
                         "metrica": tgt.rawValue,
                         "impacto": item.formattedImpactText,
+                        "fiabilidad": item.statisticalBadge ?? "Preliminar",
+                        "significativo": item.isStatisticallySignificant,
                         "dias_si": item.yesCount,
                         "dias_no": item.noCount
-                    ])
+                    ]
+                    if let moe = item.marginOfError { row["margen_error"] = "±\(moe)\(item.unitSuffix)" }
+                    if let align = item.causalAlignmentLabel { row["alineacion"] = align }
+                    if let cutoff = item.anchorDateIso { row["datos_cerrados_hasta"] = cutoff }
+                    rows.append(row)
                 }
             }
         }

@@ -27,11 +27,18 @@ extension GeminiCoachService {
         let validMuscleList = MuscleGroupKind.allCases.map(\.rawValue).joined(separator: ", ")
 
         let sysPrompt = """
-        Eres un especialista en biomecánica deportiva y entrenamiento de fuerza dentro de Improving.
-        Tu tarea es interpretar el texto del usuario con uno o varios ejercicios de fuerza, calistenia, isométricos o gimnasio y devolver:
-        1. El nombre limpio y estándar de cada ejercicio en español.
-        2. TODOS los músculos involucrados con su porcentaje exacto de activación (`share_pct`, enteros que sumen exactamente 100 por ejercicio) y si son primarios (`is_primary: true`) o secundarios (`is_primary: false`).
-        3. Las series indicadas por el usuario en modo repeticiones (`tracking_mode: "reps"`, con `weight_kg` y `reps`) O en modo tiempo (`tracking_mode: "time"`, con `weight_kg` y `duration_sec` en segundos, por ejemplo planchas, isométricos, paseo del granjero, cuelgue pasivo, L-sit, sentadilla isométrica, 45s, 1 min 30s).
+        Eres un especialista en biomecánica deportiva, anatomía funcional (evidencia EMG) y entrenamiento de fuerza dentro de Improving.
+        Tu tarea es escanear y desglosar con máxima precisión uno o varios ejercicios de fuerza, hipertrofia, calistenia, isométricos o gimnasio y devolver:
+        1. El nombre limpio y estándar de cada ejercicio en español (conservando ángulo, agarre, postura y equipamiento si el usuario los indicó, ej. "Press banca inclinado con mancuernas", "Remo con mancuerna a una mano").
+        2. TODOS los músculos involucrados con su porcentaje exacto de activación (`share_pct`, enteros que sumen exactamente 100 por ejercicio) y si son primarios (`is_primary: true`) o secundarios (`is_primary: false`). Diferencia con rigor el reparto EMG según variantes:
+           - Press plano vs inclinado (más hombros) vs declinado vs agarre cerrado (más tríceps).
+           - Dominada prona (más dorsal) vs supina/chin-up (más bíceps) vs jalón agarre neutro.
+           - Remo con barra/Pendlay (más espalda alta + lumbares) vs remo mancuerna unilateral (más dorsal + oblicuos) vs polea baja.
+           - Sentadilla trasera vs frontal/hack/sissy (más cuádriceps) vs búlgara/zancadas (cuádriceps + glúteos + estabilizadores).
+           - Peso muerto convencional vs rumano/RDL (isquios + glúteos) vs sumo (aductores + glúteos + cuádriceps).
+           - Aislamientos (ej. extensión cuádriceps, curl predicador, gemelo): otorga 85–100% al agonista real sin inflar estabilizadores ficticios.
+        3. Si el ejercicio se realiza de forma unilateral (`is_unilateral: true` cuando trabaja 1 brazo o 1 pierna a la vez: remo a una mano, búlgara, zancadas, curl alterno, jalón unilateral, prensa a 1 pierna; `false` si ambos lados trabajan simultáneamente).
+        4. Las series indicadas por el usuario en modo repeticiones (`tracking_mode: "reps"`, con `weight_kg` y `reps`) O en modo tiempo (`tracking_mode: "time"`, con `weight_kg` y `duration_sec` en segundos, por ejemplo planchas, isométricos, paseo del granjero, cuelgue pasivo, L-sit, sentadilla isométrica, 45s, 1 min 30s).
 
         REGLAS ESTRICTAS (CERO INVENCIÓN):
         - Usa ÚNICAMENTE nombres de músculos de esta lista exacta: [\(validMuscleList)].
@@ -45,6 +52,7 @@ extension GeminiCoachService {
             {
               "name": "Press banca inclinado con mancuernas",
               "tracking_mode": "reps",
+              "is_unilateral": false,
               "muscles": [
                 {"muscle": "Pectorales", "share_pct": 55, "is_primary": true},
                 {"muscle": "Hombros", "share_pct": 25, "is_primary": false},
@@ -209,6 +217,7 @@ extension GeminiCoachService {
             }
 
             let note = (obj["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isUni: Bool = (obj["is_unilateral"] as? Bool) ?? Self.isLikelyUnilateralExercise(name)
             parsedExercises.append(
                 WorkoutExerciseEntry(
                     name: name,
@@ -217,7 +226,8 @@ extension GeminiCoachService {
                     muscleBreakdown: shares,
                     aiExplanation: (note?.isEmpty == false) ? note : nil,
                     detectedByAI: usedLiveAI,
-                    rawInputNote: rawInput
+                    rawInputNote: rawInput,
+                    isUnilateral: isUni
                 )
             )
         }
@@ -258,6 +268,7 @@ extension GeminiCoachService {
                 if let m = explicitTrackingMode { finalMode = m }
             }
             let muscles = normalizeMuscleShares(inferBiomechanicalMuscles(for: parsed.cleanName))
+            let isUni = Self.isLikelyUnilateralExercise(parsed.cleanName)
             entries.append(
                 WorkoutExerciseEntry(
                     name: parsed.cleanName,
@@ -266,7 +277,8 @@ extension GeminiCoachService {
                     muscleBreakdown: muscles,
                     aiExplanation: "Análisis biomecánico local · Puedes ajustar músculos o series antes de guardar.",
                     detectedByAI: false,
-                    rawInputNote: seg
+                    rawInputNote: seg,
+                    isUnilateral: isUni
                 )
             )
         }
@@ -349,9 +361,10 @@ extension GeminiCoachService {
             }
         }
 
-        // Strip numeric set/weight expressions to obtain clean exercise name
+        // Strip leading list markers ("1.", "2)", "-", "•", "*") and numeric set/weight expressions
         var clean = raw
         let stripPatterns = [
+            "^\\s*(?:\\d+[\\.\\)\\-:]|[•\\-\\*])\\s*",
             "\\b\\d+\\s*(?:x|×|series?\\s+de)\\s*\\d+(?:\\s*(?:m|min|minutos?|s|seg|segundos?|reps?|repeticiones?)(?:\\s*\\d+\\s*(?:s|seg)?)?)?",
             "(?:con|a|@)?\\s*\\d+(?:[\\.,]\\d+)?\\s*(?:kg|kilos?|lb|libras?)\\b",
             "\\b(?:peso corporal|bodyweight|sin peso)\\b"
@@ -380,6 +393,26 @@ extension GeminiCoachService {
             "paseo", "carry", "hold", "aguante", "estatico", "superman"
         ]
         return timeKeywords.contains(where: { normalizedLower.contains($0) })
+    }
+
+    nonisolated static func isNaturallyBodyweightExercise(_ normalizedLower: String) -> Bool {
+        if normalizedLower.contains("peso corporal") || normalizedLower.contains("sin peso") || normalizedLower.contains("bodyweight") {
+            return true
+        }
+        let externalLoadHints = [
+            "barra", "mancuerna", "polea", "maquina", "disco", "kettlebell", "pesa rusa",
+            "lastrad", "con peso", "smith", "multipower", "cable"
+        ]
+        if externalLoadHints.contains(where: { normalizedLower.contains($0) }) {
+            return false
+        }
+        let bwKeywords = [
+            "dominada", "pull up", "pullup", "chin up", "chinup", "flexion", "push up", "pushup",
+            "fondo", "dip", "plancha", "plank", "dead hang", "cuelgue", "colgad", "l-sit",
+            "hollow", "wall sit", "superman", "burpee", "mountain climber", "abdominal",
+            "crunch", "elevacion de piernas", "puente de gluteo", "pistol"
+        ]
+        return bwKeywords.contains(where: { normalizedLower.contains($0) })
     }
 
     nonisolated static func resolveMuscleKind(_ raw: String) -> MuscleGroupKind? {
@@ -416,12 +449,9 @@ extension GeminiCoachService {
 
     nonisolated static func inferBiomechanicalMuscles(for exerciseName: String) -> [MuscleShareEntry] {
         let low = exerciseName.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Check built-in catalog first
-        if let cat = StrengthCatalogExercise.all.first(where: {
-            let cLow = $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
-            return cLow == low || low.contains(cLow) || cLow.contains(low)
-        }) {
+        func buildCatalogShares(_ cat: StrengthCatalogExercise) -> [MuscleShareEntry] {
             var list: [MuscleShareEntry] = []
             let primShare = cat.secondaryMuscles.isEmpty ? 100 : 70
             let secShare = cat.secondaryMuscles.isEmpty ? 0 : 30
@@ -434,13 +464,40 @@ extension GeminiCoachService {
             return normalizeMuscleShares(list)
         }
 
-        // Comprehensive Spanish + English biomechanical rules
+        // 1. Exact built-in catalog match first (never shadows specialized variants like "Dominadas supinas" or "Peso muerto sumo")
+        if let exactCat = StrengthCatalogExercise.all.first(where: {
+            $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale) == low
+        }) {
+            return buildCatalogShares(exactCat)
+        }
+
+        // Comprehensive Spanish + English biomechanical rules (differentiating angle, grip, stance & laterality)
+        if low.contains("press cerrado") || low.contains("close grip") || low.contains("agarre cerrado") {
+            return [
+                MuscleShareEntry(muscle: .triceps, sharePct: 50, isPrimary: true),
+                MuscleShareEntry(muscle: .pectorales, sharePct: 35, isPrimary: true),
+                MuscleShareEntry(muscle: .hombros, sharePct: 15, isPrimary: false)
+            ]
+        }
         if low.contains("press banca") || low.contains("bench press") || low.contains("pecho") || low.contains("apertura") || low.contains("cruce") || low.contains("pec deck") || low.contains("flexion") || low.contains("push up") || low.contains("pushup") || low.contains("chest") {
+            if low.contains("apertura") || low.contains("cruce") || low.contains("pec deck") || low.contains("fly") {
+                return [
+                    MuscleShareEntry(muscle: .pectorales, sharePct: 82, isPrimary: true),
+                    MuscleShareEntry(muscle: .hombros, sharePct: 18, isPrimary: false)
+                ]
+            }
             if low.contains("inclinad") {
                 return [
-                    MuscleShareEntry(muscle: .pectorales, sharePct: 55, isPrimary: true),
-                    MuscleShareEntry(muscle: .hombros, sharePct: 25, isPrimary: true),
+                    MuscleShareEntry(muscle: .pectorales, sharePct: 52, isPrimary: true),
+                    MuscleShareEntry(muscle: .hombros, sharePct: 28, isPrimary: true),
                     MuscleShareEntry(muscle: .triceps, sharePct: 20, isPrimary: false)
+                ]
+            }
+            if low.contains("declinad") {
+                return [
+                    MuscleShareEntry(muscle: .pectorales, sharePct: 65, isPrimary: true),
+                    MuscleShareEntry(muscle: .triceps, sharePct: 23, isPrimary: false),
+                    MuscleShareEntry(muscle: .hombros, sharePct: 12, isPrimary: false)
                 ]
             }
             return [
@@ -456,11 +513,18 @@ extension GeminiCoachService {
                 MuscleShareEntry(muscle: .hombros, sharePct: 20, isPrimary: false)
             ]
         }
-        if low.contains("press militar") || low.contains("press hombro") || low.contains("overhead") || low.contains("arnold") || low.contains("hombro") || low.contains("elevacion lateral") || low.contains("elevaciones laterales") || low.contains("pajaro") || low.contains("deltoid") {
+        if low.contains("pajaro") || low.contains("deltoide posterior") || low.contains("rear delt") || low.contains("reverse fly") || low.contains("apertura inversa") {
+            return [
+                MuscleShareEntry(muscle: .hombros, sharePct: 55, isPrimary: true),
+                MuscleShareEntry(muscle: .espaldaAlta, sharePct: 28, isPrimary: false),
+                MuscleShareEntry(muscle: .trapecio, sharePct: 17, isPrimary: false)
+            ]
+        }
+        if low.contains("press militar") || low.contains("press hombro") || low.contains("overhead") || low.contains("arnold") || low.contains("hombro") || low.contains("elevacion lateral") || low.contains("elevaciones laterales") || low.contains("deltoid") {
             if low.contains("lateral") {
                 return [
-                    MuscleShareEntry(muscle: .hombros, sharePct: 80, isPrimary: true),
-                    MuscleShareEntry(muscle: .trapecio, sharePct: 20, isPrimary: false)
+                    MuscleShareEntry(muscle: .hombros, sharePct: 82, isPrimary: true),
+                    MuscleShareEntry(muscle: .trapecio, sharePct: 18, isPrimary: false)
                 ]
             }
             return [
@@ -478,6 +542,21 @@ extension GeminiCoachService {
             ]
         }
         if low.contains("dominada") || low.contains("pull up") || low.contains("pullup") || low.contains("chin up") || low.contains("jalon") || low.contains("lat pulldown") || low.contains("pullover") {
+            if low.contains("supin") || low.contains("chin up") || low.contains("chinup") {
+                return [
+                    MuscleShareEntry(muscle: .dorsales, sharePct: 45, isPrimary: true),
+                    MuscleShareEntry(muscle: .biceps, sharePct: 30, isPrimary: true),
+                    MuscleShareEntry(muscle: .espaldaAlta, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .antebrazo, sharePct: 10, isPrimary: false)
+                ]
+            }
+            if low.contains("pullover") {
+                return [
+                    MuscleShareEntry(muscle: .dorsales, sharePct: 65, isPrimary: true),
+                    MuscleShareEntry(muscle: .pectorales, sharePct: 20, isPrimary: false),
+                    MuscleShareEntry(muscle: .triceps, sharePct: 15, isPrimary: false)
+                ]
+            }
             return [
                 MuscleShareEntry(muscle: .dorsales, sharePct: 50, isPrimary: true),
                 MuscleShareEntry(muscle: .espaldaAlta, sharePct: 22, isPrimary: false),
@@ -486,6 +565,15 @@ extension GeminiCoachService {
             ]
         }
         if low.contains("remo") || low.contains("row") || low.contains("espalda") {
+            if Self.isLikelyUnilateralExercise(low) {
+                return [
+                    MuscleShareEntry(muscle: .dorsales, sharePct: 44, isPrimary: true),
+                    MuscleShareEntry(muscle: .espaldaAlta, sharePct: 26, isPrimary: true),
+                    MuscleShareEntry(muscle: .biceps, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .oblicuos, sharePct: 8, isPrimary: false),
+                    MuscleShareEntry(muscle: .antebrazo, sharePct: 7, isPrimary: false)
+                ]
+            }
             return [
                 MuscleShareEntry(muscle: .espaldaAlta, sharePct: 38, isPrimary: true),
                 MuscleShareEntry(muscle: .dorsales, sharePct: 32, isPrimary: true),
@@ -493,32 +581,55 @@ extension GeminiCoachService {
                 MuscleShareEntry(muscle: .lumbares, sharePct: 15, isPrimary: false)
             ]
         }
-        if low.contains("tricep") || low.contains("frances") || low.contains("rompecraneo") || low.contains("patada") || low.contains("pushdown") {
+        if low.contains("tricep") || low.contains("frances") || low.contains("rompecraneo") || low.contains("patada") || low.contains("pushdown") || low.contains("katana") || low.contains("tras nuca") {
             return [
-                MuscleShareEntry(muscle: .triceps, sharePct: 85, isPrimary: true),
-                MuscleShareEntry(muscle: .antebrazo, sharePct: 15, isPrimary: false)
+                MuscleShareEntry(muscle: .triceps, sharePct: 88, isPrimary: true),
+                MuscleShareEntry(muscle: .antebrazo, sharePct: 12, isPrimary: false)
             ]
         }
         if low.contains("curl femoral") || low.contains("femoral") || low.contains("isquio") || low.contains("nordic") {
             return [
-                MuscleShareEntry(muscle: .isquiotibiales, sharePct: 75, isPrimary: true),
-                MuscleShareEntry(muscle: .gluteos, sharePct: 15, isPrimary: false),
+                MuscleShareEntry(muscle: .isquiotibiales, sharePct: 78, isPrimary: true),
+                MuscleShareEntry(muscle: .gluteos, sharePct: 12, isPrimary: false),
                 MuscleShareEntry(muscle: .pantorrillas, sharePct: 10, isPrimary: false)
             ]
         }
-        if low.contains("bicep") || low.contains("curl") || low.contains("martillo") || low.contains("predicador") {
+        if low.contains("martillo") || low.contains("hammer") {
             return [
-                MuscleShareEntry(muscle: .biceps, sharePct: 75, isPrimary: true),
-                MuscleShareEntry(muscle: .antebrazo, sharePct: 25, isPrimary: false)
+                MuscleShareEntry(muscle: .biceps, sharePct: 60, isPrimary: true),
+                MuscleShareEntry(muscle: .antebrazo, sharePct: 40, isPrimary: true)
+            ]
+        }
+        if low.contains("bicep") || low.contains("curl") || low.contains("predicador") {
+            return [
+                MuscleShareEntry(muscle: .biceps, sharePct: 78, isPrimary: true),
+                MuscleShareEntry(muscle: .antebrazo, sharePct: 22, isPrimary: false)
             ]
         }
         if low.contains("peso muerto") || low.contains("deadlift") || low.contains("rumano") || low.contains("rdl") || low.contains("buenos dias") || low.contains("good morning") {
+            if low.contains("sumo") {
+                return [
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 30, isPrimary: true),
+                    MuscleShareEntry(muscle: .aductores, sharePct: 25, isPrimary: true),
+                    MuscleShareEntry(muscle: .cuadriceps, sharePct: 20, isPrimary: false),
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .lumbares, sharePct: 10, isPrimary: false)
+                ]
+            }
+            if low.contains("rumano") || low.contains("rdl") || low.contains("rigidas") {
+                return [
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 48, isPrimary: true),
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 32, isPrimary: true),
+                    MuscleShareEntry(muscle: .lumbares, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .antebrazo, sharePct: 5, isPrimary: false)
+                ]
+            }
             return [
-                MuscleShareEntry(muscle: .isquiotibiales, sharePct: 35, isPrimary: true),
+                MuscleShareEntry(muscle: .isquiotibiales, sharePct: 32, isPrimary: true),
                 MuscleShareEntry(muscle: .gluteos, sharePct: 30, isPrimary: true),
-                MuscleShareEntry(muscle: .lumbares, sharePct: 20, isPrimary: false),
+                MuscleShareEntry(muscle: .lumbares, sharePct: 22, isPrimary: false),
                 MuscleShareEntry(muscle: .trapecio, sharePct: 10, isPrimary: false),
-                MuscleShareEntry(muscle: .antebrazo, sharePct: 5, isPrimary: false)
+                MuscleShareEntry(muscle: .antebrazo, sharePct: 6, isPrimary: false)
             ]
         }
         if low.contains("hip thrust") || low.contains("puente de gluteo") || low.contains("glute") || low.contains("patada de gluteo") {
@@ -532,7 +643,23 @@ extension GeminiCoachService {
         if low.contains("extension de cuadriceps") || low.contains("extension cuadriceps") || low.contains("leg extension") {
             return [MuscleShareEntry(muscle: .cuadriceps, sharePct: 100, isPrimary: true)]
         }
-        if low.contains("sentadilla") || low.contains("squat") || low.contains("prensa") || low.contains("leg press") || low.contains("zancada") || low.contains("lunge") || low.contains("bulgara") || low.contains("hack") || low.contains("wall sit") || low.contains("step up") {
+        if low.contains("sentadilla") || low.contains("squat") || low.contains("prensa") || low.contains("leg press") || low.contains("zancada") || low.contains("lunge") || low.contains("bulgara") || low.contains("hack") || low.contains("sissy") || low.contains("wall sit") || low.contains("step up") {
+            if low.contains("frontal") || low.contains("hack") || low.contains("sissy") {
+                return [
+                    MuscleShareEntry(muscle: .cuadriceps, sharePct: 62, isPrimary: true),
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 22, isPrimary: false),
+                    MuscleShareEntry(muscle: .abdominales, sharePct: 10, isPrimary: false),
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 6, isPrimary: false)
+                ]
+            }
+            if low.contains("bulgara") || low.contains("zancada") || low.contains("lunge") || low.contains("step up") {
+                return [
+                    MuscleShareEntry(muscle: .cuadriceps, sharePct: 45, isPrimary: true),
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 35, isPrimary: true),
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 12, isPrimary: false),
+                    MuscleShareEntry(muscle: .abductores, sharePct: 8, isPrimary: false)
+                ]
+            }
             return [
                 MuscleShareEntry(muscle: .cuadriceps, sharePct: 48, isPrimary: true),
                 MuscleShareEntry(muscle: .gluteos, sharePct: 30, isPrimary: true),
@@ -593,7 +720,15 @@ extension GeminiCoachService {
             return [MuscleShareEntry(muscle: .cuello, sharePct: 100, isPrimary: true)]
         }
 
-        // Neutral compound fallback when exercise name is completely unknown offline
+        // 2. Partial built-in catalog fallback after specialized angle/grip/stance rules
+        if let partialCat = StrengthCatalogExercise.all.first(where: {
+            let cLow = $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            return low.contains(cLow) || cLow.contains(low)
+        }) {
+            return buildCatalogShares(partialCat)
+        }
+
+        // 3. Neutral compound fallback when exercise name is completely unknown offline
         return [
             MuscleShareEntry(muscle: .abdominales, sharePct: 40, isPrimary: true),
             MuscleShareEntry(muscle: .cuadriceps, sharePct: 30, isPrimary: false),
@@ -603,7 +738,23 @@ extension GeminiCoachService {
 
     nonisolated static func normalizeMuscleShares(_ raw: [MuscleShareEntry]) -> [MuscleShareEntry] {
         guard !raw.isEmpty else { return [] }
-        let sorted = raw.sorted { $0.sharePct > $1.sharePct }
+        // Deduplicate by `MuscleGroupKind` first so SwiftUI `ForEach` IDs never collide and loads never double-count
+        var merged: [MuscleShareEntry] = []
+        merged.reserveCapacity(raw.count)
+        for item in raw {
+            let clamped = max(item.sharePct, 1)
+            if let idx = merged.firstIndex(where: { $0.muscle == item.muscle }) {
+                merged[idx].sharePct += clamped
+                merged[idx].isPrimary = merged[idx].isPrimary || item.isPrimary
+            } else {
+                merged.append(MuscleShareEntry(muscle: item.muscle, sharePct: clamped, isPrimary: item.isPrimary))
+            }
+        }
+        let sorted = merged.sorted {
+            if $0.sharePct != $1.sharePct { return $0.sharePct > $1.sharePct }
+            if $0.isPrimary != $1.isPrimary { return $0.isPrimary && !$1.isPrimary }
+            return $0.muscle.rawValue < $1.muscle.rawValue
+        }
         let total = max(sorted.reduce(0) { $0 + max($1.sharePct, 1) }, 1)
         var out: [MuscleShareEntry] = []
         var used = 0

@@ -125,8 +125,11 @@ enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
             return .restSleep
         }
         if isMorningCalibrating { return .morningCalibrating }
-        if isHighStressActive { return .highStress }
         if isLowBatteryCritical { return .lowBattery }
+        if hasRecoveryData, let rec = recoveryPct, rec < 34 {
+            return .fatigue
+        }
+        if isHighStressActive { return .highStress }
         if isOverreachingActive { return .overreaching }
         if hasRecoveryData, let rec = recoveryPct {
             if rec >= 80 && isPeakWindowActive { return .peakWindow }
@@ -137,6 +140,30 @@ enum CoreMascotState: String, CaseIterable, Equatable, Sendable {
         }
         if isDeepRestCalm { return .vagalCalm }
         return .defaultState
+    }
+
+    /// True for states whose liquid fill level should honestly track the user's real recovery & body battery reserve.
+    var usesBiometricReserveFill: Bool {
+        switch self {
+        case .defaultState, .highEnergy, .peakWindow, .fatigue, .lowBattery, .overreaching, .highStress, .liveWorkout:
+            return true
+        case .restSleep, .analyzing, .voiceCall, .goalCompleted, .vagalCalm, .morningCalibrating:
+            return false
+        }
+    }
+
+    /// Combines state aesthetics with the user's real physiological reserve so low recovery/battery
+    /// never renders a misleadingly full tank (even during overreaching, high stress, or live workouts).
+    static func resolvedFillFraction(for state: CoreMascotState, specFill: Double, reserveFraction: Double?) -> Double {
+        guard state.usesBiometricReserveFill, let reserve = reserveFraction else {
+            return specFill
+        }
+        let clampedReserve = min(max(reserve, 0.16), 0.84)
+        let blended = clampedReserve * 0.75 + specFill * 0.25
+        if clampedReserve <= 0.36 {
+            return min(blended, clampedReserve + 0.06)
+        }
+        return min(max(blended, 0.16), 0.84)
     }
 
     var accessibilityDescription: String {
@@ -271,7 +298,7 @@ private struct CoreVisualSpec {
             )
         case .fatigue:
             return CoreVisualSpec(
-                fillFraction: 0.29,
+                fillFraction: 0.26,
                 deepBaseLiquid: Color(hex: 0x261B12),
                 primaryLiquid: Color(hex: 0xD68D40),
                 secondaryLiquid: Color(hex: 0x4E6E8F),
@@ -328,7 +355,7 @@ private struct CoreVisualSpec {
             )
         case .liveWorkout:
             return CoreVisualSpec(
-                fillFraction: 0.68,
+                fillFraction: 0.56,
                 deepBaseLiquid: Color(hex: 0x330B10),
                 primaryLiquid: Color(hex: 0xFF4557),
                 secondaryLiquid: Color(hex: 0xFF8A2B),
@@ -366,7 +393,7 @@ private struct CoreVisualSpec {
             )
         case .highStress:
             return CoreVisualSpec(
-                fillFraction: 0.63,
+                fillFraction: 0.44,
                 deepBaseLiquid: Color(hex: 0x2B0C2E),
                 primaryLiquid: Color(hex: 0xD946EF),
                 secondaryLiquid: Color(hex: 0xFF5C77),
@@ -385,7 +412,7 @@ private struct CoreVisualSpec {
             )
         case .overreaching:
             return CoreVisualSpec(
-                fillFraction: 0.78,
+                fillFraction: 0.34,
                 deepBaseLiquid: Color(hex: 0x301609),
                 primaryLiquid: Color(hex: 0xFF7A29),
                 secondaryLiquid: Color(hex: 0xE8483B),
@@ -463,11 +490,28 @@ private struct CoreVisualSpec {
     }
 }
 
+// MARK: - Live Biometric Reserve Environment Key
+
+private struct CoreMascotReserveFractionKey: EnvironmentKey {
+    static let defaultValue: Double? = nil
+}
+
+extension EnvironmentValues {
+    /// Real physiological reserve fraction (`0.16...0.82`) derived from Body Battery + Recovery %,
+    /// propagated once from `ImprovingRootView` so every CORE mascot honestly mirrors the user's tank level.
+    var coreMascotReserveFraction: Double? {
+        get { self[CoreMascotReserveFractionKey.self] }
+        set { self[CoreMascotReserveFractionKey.self] = newValue }
+    }
+}
+
 // MARK: - CORE Full Interactive 120Hz ProMotion Smoked-Glass Fluid Mascot (Zero-Clipping Circular Aura + 8K Optics)
 
 struct CoreMascotView: View {
     let state: CoreMascotState
     var height: CGFloat = 152
+    /// Optional explicit biometric reserve fill override (`0.16...0.84`); falls back to `@Environment(\.coreMascotReserveFraction)`.
+    var liveFillFraction: Double? = nil
     /// Real-time audio amplitude [0...1] used during `.voiceCall` mode.
     var audioLevel: Double = 0.0
     /// Distinguishes AI speaking vs user listening tint during `.voiceCall`.
@@ -499,6 +543,7 @@ struct CoreMascotView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isTabActive) private var isTabActive
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.coreMascotReserveFraction) private var envReserveFraction
 
     @State private var previousState: CoreMascotState? = nil
     @State private var stateTransitionStart: TimeInterval = 0
@@ -627,8 +672,13 @@ struct CoreMascotView: View {
             let effectiveState: CoreMascotState = isGuidedBreathing ? .vagalCalm : state
             let targetSpec = CoreVisualSpec.spec(for: effectiveState, isAssistantSpeaking: isAssistantSpeaking)
             let prevSpec = previousState.map { CoreVisualSpec.spec(for: $0, isAssistantSpeaking: isAssistantSpeaking) } ?? targetSpec
+            let activeReserve = liveFillFraction ?? envReserveFraction
+            let resolvedTargetFill = CoreMascotState.resolvedFillFraction(for: effectiveState, specFill: targetSpec.fillFraction, reserveFraction: activeReserve)
+            let resolvedPrevFill = previousState.map {
+                CoreMascotState.resolvedFillFraction(for: $0, specFill: prevSpec.fillFraction, reserveFraction: activeReserve)
+            } ?? resolvedTargetFill
 
-            let baseFill = lerpDouble(prevSpec.fillFraction, targetSpec.fillFraction, blendP)
+            let baseFill = lerpDouble(resolvedPrevFill, resolvedTargetFill, blendP)
             // In `.vagalCalm`, fluid level smoothly rises & falls at ~5.5 breaths/min coherence cadence!
             let vagalBreathMod: Double = {
                 if animPaused { return 0.0 }
@@ -2326,13 +2376,20 @@ struct CoreMascotView: View {
 struct CoreMascotMiniBadge: View {
     var size: CGFloat = 28
     var state: CoreMascotState = .defaultState
+    var liveFillFraction: Double? = nil
 
+    @Environment(\.coreMascotReserveFraction) private var envReserveFraction
     @State private var transitionBounceScale: CGFloat = 1.0
     @State private var transitionGlowBoost: Double = 0.0
     @State private var badgeBounceTask: Task<Void, Never>? = nil
 
     var body: some View {
         let spec = CoreVisualSpec.spec(for: state)
+        let resolvedFill = CoreMascotState.resolvedFillFraction(
+            for: state,
+            specFill: spec.fillFraction,
+            reserveFraction: liveFillFraction ?? envReserveFraction
+        )
         Canvas { ctx, canvasSize in
             let ch = min(canvasSize.width, canvasSize.height) * 0.96
             let cw = ch * 0.64
@@ -2359,7 +2416,7 @@ struct CoreMascotMiniBadge: View {
             let innerPath = Path(roundedRect: innerRect, cornerRadius: innerRect.width * 0.5)
             ctx.drawLayer { inner in
                 inner.clip(to: innerPath)
-                let fillY = innerRect.maxY - innerRect.height * CGFloat(spec.fillFraction)
+                let fillY = innerRect.maxY - innerRect.height * CGFloat(resolvedFill)
                 var wave = Path()
                 wave.move(to: CGPoint(x: innerRect.minX, y: fillY + 0.9))
                 wave.addQuadCurve(

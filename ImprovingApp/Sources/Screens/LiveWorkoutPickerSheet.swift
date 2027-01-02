@@ -5,7 +5,7 @@ import SwiftUI
 struct LiveWorkoutPickerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
-    let onStartActivity: (AppleWorkoutActivityDefinition, Bool, Double, Bool) -> Void
+    let onStartActivity: (AppleWorkoutActivityDefinition, Bool, Double, LiveWorkoutSensorMode) -> Void
     let onOpenExerciseLoggerStandalone: () -> Void
     let onClose: () -> Void
 
@@ -13,7 +13,7 @@ struct LiveWorkoutPickerSheet: View {
     @State private var selectedActivity: AppleWorkoutActivityDefinition = AppleWorkoutActivityCatalog.defaultStrength
     @State private var gpsEnabled: Bool = false
     @State private var poolLengthMeters: Double = 25.0
-    @State private var launchOnAppleWatch: Bool = true
+    @State private var selectedSensorMode: LiveWorkoutSensorMode = .iphoneOnly
     @State private var expandedCategories: Set<WorkoutActivityCategory> = []
 
     private var live: LiveWorkoutCoordinator { store.liveWorkout }
@@ -49,9 +49,18 @@ struct LiveWorkoutPickerSheet: View {
         .onAppear {
             poolLengthMeters = live.poolLengthMeters
             let watchReady = WatchConnectivityBridge.shared.canDeliverToWatch
-            let strapReady = AppDistributionChannel.supportsProprietaryWearableProtocols && (store.whoopConnected || store.helioConnected)
             let watchRecentlyWorn = store.lastWatchWornSignalEpoch.map { Date().timeIntervalSince1970 - $0 < 20 * 60 } ?? false
-            launchOnAppleWatch = watchReady && !(strapReady && store.activeLiveBandHrBpm != nil && !watchRecentlyWorn)
+            let whoopWorn = store.whoopConnected && (store.whoopSkinContactDetected != false)
+            let helioWorn = store.helioConnected && !store.helioTelemetry.skinContactLost
+            selectedSensorMode = LiveWorkoutCoordinator.recommendedSensorMode(
+                watchReady: watchReady,
+                whoopConnected: store.whoopConnected,
+                helioConnected: store.helioConnected,
+                fusionMode: store.dualSensorFusionMode,
+                whoopActivelyWorn: whoopWorn,
+                helioActivelyWorn: helioWorn,
+                watchRecentlyWorn: watchRecentlyWorn
+            )
             if let firstRecent = live.recentActivityIds.first,
                let def = AppleWorkoutActivityCatalog.definition(forId: firstRecent) {
                 selectActivity(def)
@@ -399,28 +408,49 @@ struct LiveWorkoutPickerSheet: View {
 
     private func bottomLaunchDock(dark: Bool) -> some View {
         let watchReady = WatchConnectivityBridge.shared.canDeliverToWatch
-        let strapLabel: String? = {
-            if AppDistributionChannel.supportsProprietaryWearableProtocols {
-                if store.whoopConnected { return "WHOOP BLE" }
-                if store.helioConnected { return "Helio Strap" }
-                return nil
-            }
-            return store.helioConnected ? "Sensor BLE" : nil
-        }()
+        let availableModes = LiveWorkoutCoordinator.availableSensorModes(
+            watchReady: watchReady,
+            whoopConnected: store.whoopConnected,
+            helioConnected: store.helioConnected
+        )
+        let effectiveMode = availableModes.contains(selectedSensorMode)
+            ? selectedSensorMode
+            : (availableModes.first ?? .iphoneOnly)
+        let multipleStraps = AppDistributionChannel.supportsProprietaryWearableProtocols
+            && store.whoopConnected
+            && store.helioConnected
         let targetRange = LiveWorkoutCoordinator.optimalStrainTarget(
             forRecoveryPct: store.validRecoveryPct(for: store.currentDaySummary) ?? 65
         )
+        let liveBpmForMode: Int? = {
+            switch effectiveMode {
+            case .fusionWatchWhoop, .whoopOnly:
+                return AppDistributionChannel.supportsProprietaryWearableProtocols ? store.whoopLiveHrBpm : nil
+            case .fusionWatchHelio, .helioOnly, .fusionWatchBle, .bleSensorOnly:
+                return store.helioTelemetry.liveHrBpm
+            case .appleWatchOnly, .iphoneOnly:
+                return nil
+            }
+        }()
         let sensorText: String = {
-            if watchReady && launchOnAppleWatch {
-                return "Apple Watch · Se abrirá en tu reloj"
-            }
-            if let strap = strapLabel {
-                if let bpm = store.activeLiveBandHrBpm {
-                    return "\(strap) · \(bpm) ppm en directo"
+            switch effectiveMode {
+            case .fusionWatchWhoop, .fusionWatchHelio, .fusionWatchBle:
+                let strap = effectiveMode.shortStrapName ?? "BLE"
+                if let bpm = liveBpmForMode {
+                    return "Fusión · Watch + \(strap) (\(bpm) ppm en directo)"
                 }
-                return "\(strap) · FC en directo (sin Watch)"
+                return "Fusión · Watch (reloj/GPS) + \(strap) (FC continua)"
+            case .appleWatchOnly:
+                return "Solo Apple Watch · Se abrirá en tu reloj"
+            case .whoopOnly, .helioOnly, .bleSensorOnly:
+                let label = effectiveMode.displaySourceLabel
+                if let bpm = liveBpmForMode {
+                    return "\(label) · \(bpm) ppm en directo (sin Watch)"
+                }
+                return "\(label) · FC en directo (sin Watch)"
+            case .iphoneOnly:
+                return gpsEnabled ? "iPhone · GPS en directo" : "iPhone · Cronómetro y esfuerzo"
             }
-            return gpsEnabled ? "iPhone · GPS en directo" : "iPhone · Cronómetro y esfuerzo"
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -445,12 +475,14 @@ struct LiveWorkoutPickerSheet: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill((watchReady && launchOnAppleWatch) || strapLabel != nil ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent)
+                    .fill(effectiveMode != .iphoneOnly ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent)
                     .frame(width: 7, height: 7)
                 Text(sensorText)
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .foregroundColor(AiRedesignPalette.textSecondary)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
                 if selectedActivity.supportsExerciseLogger {
                     Text("Ejercicios aparte")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -458,14 +490,39 @@ struct LiveWorkoutPickerSheet: View {
                 }
             }
 
-            // When BOTH Apple Watch AND a BLE strap (Helio/WHOOP in TestFlight) are available, let user pick in 1 tap
-            if watchReady, let strap = strapLabel {
-                HStack(spacing: 6) {
-                    sourceChoiceChip(title: "Apple Watch", icon: "applewatch", selected: launchOnAppleWatch) {
-                        launchOnAppleWatch = true
+            // Dynamic sensor mode selector: shows Fusión (Watch + WHOOP/Helio/BLE) alongside single-sensor modes!
+            if availableModes.count >= 2 {
+                if availableModes.count <= 3 {
+                    HStack(spacing: 6) {
+                        ForEach(availableModes) { mode in
+                            sourceChoiceChip(
+                                title: mode.chipTitle(multipleStraps: multipleStraps),
+                                icon: mode.chipIcon,
+                                selected: effectiveMode == mode,
+                                isFusion: mode.isFusion,
+                                dark: dark,
+                                expand: true
+                            ) {
+                                selectedSensorMode = mode
+                            }
+                        }
                     }
-                    sourceChoiceChip(title: strap, icon: "bolt.heart.fill", selected: !launchOnAppleWatch) {
-                        launchOnAppleWatch = false
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(availableModes) { mode in
+                                sourceChoiceChip(
+                                    title: mode.chipTitle(multipleStraps: multipleStraps),
+                                    icon: mode.chipIcon,
+                                    selected: effectiveMode == mode,
+                                    isFusion: mode.isFusion,
+                                    dark: dark,
+                                    expand: false
+                                ) {
+                                    selectedSensorMode = mode
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -512,7 +569,7 @@ struct LiveWorkoutPickerSheet: View {
 
             Button {
                 AppHaptics.mediumImpact()
-                onStartActivity(selectedActivity, gpsEnabled, poolLengthMeters, watchReady && launchOnAppleWatch)
+                onStartActivity(selectedActivity, gpsEnabled, poolLengthMeters, effectiveMode)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "play.fill")
@@ -544,21 +601,39 @@ struct LiveWorkoutPickerSheet: View {
 
     // MARK: - Helpers
 
-    private func sourceChoiceChip(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
+    private func sourceChoiceChip(
+        title: String,
+        icon: String,
+        selected: Bool,
+        isFusion: Bool,
+        dark: Bool,
+        expand: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let activeFill: Color = isFusion
+            ? (dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x2F6B43))
+            : AiRedesignPalette.primaryAccent
+        let activeFg: Color = (isFusion && dark) ? Color(hex: 0x05140A) : .white
+        return Button {
             AppHaptics.selection()
             action()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .bold))
+                    .font(.system(size: 11, weight: .bold))
                 Text(title)
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
-            .foregroundColor(selected ? .white : AiRedesignPalette.textSecondary)
-            .frame(maxWidth: .infinity)
+            .foregroundColor(selected ? activeFg : AiRedesignPalette.textSecondary)
+            .padding(.horizontal, expand ? 6 : 12)
             .padding(.vertical, 7.5)
-            .background(Capsule().fill(selected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedTile))
+            .frame(maxWidth: expand ? .infinity : nil)
+            .background(Capsule().fill(selected ? activeFill : AiRedesignPalette.nestedTile))
+            .overlay(
+                Capsule().strokeBorder(selected ? Color.clear : AiRedesignPalette.nestedBorder, lineWidth: 0.6)
+            )
         }
         .buttonStyle(.plain)
     }

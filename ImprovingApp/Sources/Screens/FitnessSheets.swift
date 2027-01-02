@@ -18,6 +18,10 @@ struct StrengthSessionLoggerSheet: View {
     @State private var newRepsText: String = "8"
     @State private var newMuscle: MuscleGroupKind = .pectorales
     @State private var newSecondaryMuscles: [MuscleGroupKind] = [.triceps, .hombros]
+    @State private var newMuscleBreakdown: [MuscleShareEntry] = []
+    @State private var newAiCue: String? = nil
+    @State private var isScanningBuilderExercise: Bool = false
+    @State private var builderScanTask: Task<Void, Never>? = nil
     @State private var newSetKind: StrengthSetKind = .effective
     @State private var newSetRir: Int = 2
     @State private var rpeDraft: Int = 7
@@ -216,13 +220,59 @@ struct StrengthSessionLoggerSheet: View {
                                 .buttonStyle(.plain)
                             }
 
-                            TextField("Ejercicio (ej. Press inclinado, Dominadas…)", text: $newExerciseName)
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                            HStack(spacing: 8) {
+                                TextField("Ejercicio (ej. Press inclinado, Dominadas…)", text: $newExerciseName)
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .submitLabel(.done)
+                                    .onSubmit { triggerBuilderExerciseScan() }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 12)
+                                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+
+                                Button {
+                                    builderFocus = nil
+                                    triggerBuilderExerciseScan()
+                                } label: {
+                                    Group {
+                                        if isScanningBuilderExercise {
+                                            ProgressView().scaleEffect(0.75).tint(dark ? Color(hex: 0x06101B) : .white)
+                                        } else {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 15, weight: .bold))
+                                                .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                                        }
+                                    }
+                                    .frame(width: 44, height: 44)
+                                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.primaryAccent))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isScanningBuilderExercise)
+                                .accessibilityLabel("Escanear ejercicio con IA")
+                            }
+
+                            if !newMuscleBreakdown.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(newMuscleBreakdown) { m in
+                                            Text("\(m.muscle.rawValue) \(m.sharePct)%")
+                                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                                .foregroundColor(m.isPrimary ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
+                                                .padding(.horizontal, 8.5)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(m.isPrimary ? DetailSemanticColors.recoveryGreen.opacity(0.14) : AiRedesignPalette.nestedTile))
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let cue = newAiCue, !cue.isEmpty {
+                                Text(cue)
+                                    .font(ImprovingFont.caption(11.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
                             progressiveOverloadBanner(perfSnap)
 
@@ -335,19 +385,31 @@ struct StrengthSessionLoggerSheet: View {
                                 Button {
                                     builderFocus = nil
                                     let trimmed = newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let resolvedName = trimmed.isEmpty ? "Ejercicio de fuerza" : trimmed
+                                    let activeShares: [MuscleShareEntry] = {
+                                        if !newMuscleBreakdown.isEmpty {
+                                            return GeminiCoachService.normalizeMuscleShares(newMuscleBreakdown)
+                                        }
+                                        return GeminiCoachService.normalizeMuscleShares(
+                                            GeminiCoachService.inferBiomechanicalMuscles(for: resolvedName)
+                                        )
+                                    }()
+                                    let prim = activeShares.filter(\.isPrimary).map(\.muscle)
+                                    let sec = activeShares.filter { !$0.isPrimary }.map(\.muscle)
                                     setsDraft.append(
                                         StrengthLoggedSet(
                                             id: UUID().uuidString,
                                             dateIso: store.selectedDateIso,
-                                            exercise: trimmed.isEmpty ? "Ejercicio de fuerza" : trimmed,
+                                            exercise: resolvedName,
                                             reps: parsedRepsCount,
                                             weightKg: parsedWeightKg,
-                                            primaryMuscles: [newMuscle],
-                                            secondaryMuscles: newSecondaryMuscles,
+                                            primaryMuscles: prim.isEmpty ? [newMuscle] : prim,
+                                            secondaryMuscles: prim.isEmpty ? newSecondaryMuscles : sec,
                                             completed: true,
                                             setKind: newSetKind,
                                             rpe: max(1, 10 - newSetRir),
-                                            rir: newSetRir
+                                            rir: newSetRir,
+                                            muscleShares: activeShares
                                         )
                                     )
                                     if store.restTimer.autoStartAfterSet {
@@ -435,6 +497,10 @@ struct StrengthSessionLoggerSheet: View {
                     newMuscle = firstM
                 }
                 newSecondaryMuscles = chosen.secondaryMuscles
+                newMuscleBreakdown = GeminiCoachService.normalizeMuscleShares(
+                    GeminiCoachService.inferBiomechanicalMuscles(for: chosen.name)
+                )
+                newAiCue = nil
                 let snap = store.exercisePerformanceSnapshot(for: chosen.name)
                 newWeightText = Self.formatWeightText(snap.suggestedWeightKg)
                 newRepsText = "\(snap.suggestedReps)"
@@ -448,6 +514,10 @@ struct StrengthSessionLoggerSheet: View {
                     let snap = store.exercisePerformanceSnapshot(for: ex.name)
                     let wToUse = snap.totalHistoricalSets > 0 ? snap.suggestedWeightKg : ex.defaultWeightKg
                     let rToUse = snap.totalHistoricalSets > 0 ? snap.suggestedReps : ex.targetReps
+                    let exactShares = ex.effectiveMuscleBreakdown
+                    let prim = exactShares.filter(\.isPrimary).map(\.muscle)
+                    let sec = exactShares.filter { !$0.isPrimary }.map(\.muscle)
+                    let durSec: Int? = (ex.effectiveTrackingMode == .time) ? (ex.targetDurationSeconds ?? ex.targetReps) : nil
                     return (0..<max(ex.targetSets, 1)).map { _ in
                         StrengthLoggedSet(
                             id: UUID().uuidString,
@@ -455,9 +525,11 @@ struct StrengthSessionLoggerSheet: View {
                             exercise: ex.name,
                             reps: rToUse,
                             weightKg: wToUse,
-                            primaryMuscles: ex.primaryMuscles,
-                            secondaryMuscles: ex.secondaryMuscles,
-                            completed: true
+                            primaryMuscles: prim.isEmpty ? ex.primaryMuscles : prim,
+                            secondaryMuscles: sec.isEmpty ? ex.secondaryMuscles : sec,
+                            completed: true,
+                            durationSeconds: durSec,
+                            muscleShares: exactShares
                         )
                     }
                 }
@@ -467,6 +539,43 @@ struct StrengthSessionLoggerSheet: View {
                     newWeightText = Self.formatWeightText(initialSnap.suggestedWeightKg)
                     newRepsText = "\(initialSnap.suggestedReps)"
                 }
+            }
+        }
+        .onDisappear {
+            builderScanTask?.cancel()
+            builderScanTask = nil
+        }
+    }
+
+    private func triggerBuilderExerciseScan() {
+        let raw = newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        builderScanTask?.cancel()
+        isScanningBuilderExercise = true
+        builderScanTask = Task { @MainActor in
+            let res = await store.scanRoutineExercisesWithAI(
+                inputText: raw,
+                fallbackSets: 3,
+                fallbackReps: parsedRepsCount,
+                fallbackWeightKg: parsedWeightKg,
+                preferExplicitFallbackPrescription: true
+            )
+            guard !Task.isCancelled else { return }
+            isScanningBuilderExercise = false
+            if let first = res.exercises.first {
+                newExerciseName = first.name
+                let shares = first.effectiveMuscleBreakdown
+                newMuscleBreakdown = shares
+                if let top = first.primaryMuscles.first {
+                    newMuscle = top
+                }
+                newSecondaryMuscles = first.secondaryMuscles
+                newAiCue = first.aiExplanation
+                newWeightText = Self.formatWeightText(first.defaultWeightKg)
+                if first.targetReps > 0 && first.targetReps != parsedRepsCount {
+                    newRepsText = "\(first.targetReps)"
+                }
+                AppHaptics.selection()
             }
         }
     }
@@ -598,12 +707,21 @@ struct StrengthSessionLoggerSheet: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text("\(s.reps) reps · \(String(format: "%.1f", locale: AppFormatters.esLocale, s.weightKg)) kg · 1RM \(String(format: "%.1f", locale: AppFormatters.esLocale, s.estimatedOneRepMaxKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
-                        .font(ImprovingFont.caption(12))
-                        .monospacedDigit()
-                        .foregroundColor(AiRedesignPalette.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                    if let dur = s.durationSeconds, dur > 0 {
+                        Text("\(dur) s · \(String(format: "%.1f", locale: AppFormatters.esLocale, s.weightKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
+                            .font(ImprovingFont.caption(12))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    } else {
+                        Text("\(s.reps) reps · \(String(format: "%.1f", locale: AppFormatters.esLocale, s.weightKg)) kg · 1RM \(String(format: "%.1f", locale: AppFormatters.esLocale, s.estimatedOneRepMaxKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
+                            .font(ImprovingFont.caption(12))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
                     Spacer(minLength: 4)
                     Button {
                         AppHaptics.selection()
@@ -618,7 +736,10 @@ struct StrengthSessionLoggerSheet: View {
                             completed: s.completed,
                             setKind: s.setKind,
                             rpe: s.rpe,
-                            rir: s.rir
+                            rir: s.rir,
+                            durationSeconds: s.durationSeconds,
+                            workoutId: s.workoutId,
+                            muscleShares: s.muscleShares
                         )
                         if let idx = setsDraft.firstIndex(where: { $0.id == s.id }) {
                             setsDraft.insert(copy, at: idx + 1)
@@ -1334,16 +1455,43 @@ private struct RoutineEditorSheet: View {
     let existingRoutine: WorkoutRoutineTemplate?
     let onClose: () -> Void
 
+    private enum ScanInputMode: String, CaseIterable {
+        case single = "Un ejercicio"
+        case fullList = "Escanear lista IA"
+    }
+
     @State private var nameDraft: String = ""
     @State private var categoryDraft: String = "Fuerza"
     @State private var isPinnedDraft: Bool = true
     @State private var exercisesDraft: [WorkoutRoutineExercise] = []
 
+    // Single-exercise AI scanner state
+    @State private var scanInputMode: ScanInputMode = .single
     @State private var exName: String = ""
     @State private var exSetsText: String = "3"
     @State private var exRepsText: String = "10"
-    @State private var exWeightText: String = "40"
-    @State private var exMuscle: MuscleGroupKind = .pectorales
+    @State private var exDurationText: String = "45"
+    @State private var exWeightText: String = ""
+    @State private var exTrackingMode: ExerciseTrackingMode = .reps
+    @State private var exIsUnilateral: Bool = false
+    @State private var exBreakdown: [MuscleShareEntry] = []
+    @State private var exAiNote: String? = nil
+    @State private var exScannedByAI: Bool = false
+    @State private var exScannedSourceQuery: String = ""
+    @State private var isScanningSingle: Bool = false
+    @State private var showManualMuscleAdjust: Bool = false
+
+    // Batch multi-exercise routine AI scanner state
+    @State private var batchListText: String = ""
+    @State private var batchPreviewExercises: [WorkoutRoutineExercise] = []
+    @State private var isScanningBatch: Bool = false
+    @State private var batchStatusNote: String? = nil
+
+    // Re-scan existing exercises state
+    @State private var isRescanningAll: Bool = false
+    @State private var rescanningExerciseId: String? = nil
+    @State private var rescanBanner: String? = nil
+
     @State private var showDeleteRoutineConfirm: Bool = false
     @State private var pendingDeleteExercise: WorkoutRoutineExercise? = nil
 
@@ -1355,6 +1503,10 @@ private struct RoutineEditorSheet: View {
         min(max(Int(exRepsText.filter(\.isNumber)) ?? 10, 1), 200)
     }
 
+    private var parsedExDurationSec: Int {
+        min(max(Int(exDurationText.filter(\.isNumber)) ?? 45, 5), 600)
+    }
+
     private var parsedExWeight: Double {
         let norm = exWeightText
             .replacingOccurrences(of: ",", with: ".")
@@ -1363,7 +1515,37 @@ private struct RoutineEditorSheet: View {
         return min((v * 2.0).rounded() / 2.0, 500.0)
     }
 
+    private static func formatKg(_ kg: Double) -> String {
+        if kg <= 0 { return "0" }
+        return kg.truncatingRemainder(dividingBy: 1.0) == 0
+            ? "\(Int(kg))"
+            : String(format: "%.1f", locale: AppFormatters.esLocale, kg)
+    }
+
     private let categories = ["Fuerza", "Cardio", "Movilidad", "HIIT"]
+
+    /// Set-weighted aggregate muscle distribution across the whole routine (sums to 100%).
+    private var routineMuscleSummary: [MuscleShareEntry] {
+        guard !exercisesDraft.isEmpty else { return [] }
+        var totals: [MuscleGroupKind: Double] = [:]
+        var primaryFlags: [MuscleGroupKind: Bool] = [:]
+        for ex in exercisesDraft {
+            let weightSets = Double(max(ex.targetSets, 1))
+            for m in ex.effectiveMuscleBreakdown {
+                totals[m.muscle, default: 0] += weightSets * Double(max(m.sharePct, 1))
+                if m.isPrimary { primaryFlags[m.muscle] = true }
+            }
+        }
+        let grand = max(totals.values.reduce(0, +), 1.0)
+        let raw = totals.map { kind, val in
+            MuscleShareEntry(
+                muscle: kind,
+                sharePct: max(1, Int((val / grand * 100.0).rounded())),
+                isPrimary: primaryFlags[kind] ?? false
+            )
+        }
+        return GeminiCoachService.normalizeMuscleShares(raw)
+    }
 
     var body: some View {
         let _ = colorScheme
@@ -1371,239 +1553,17 @@ private struct RoutineEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    AiSurfaceCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 11) {
-                            Text("DATOS DE LA RUTINA")
-                                .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(AiRedesignPalette.textSecondary)
+                    routineMetadataCard
 
-                            TextField("Nombre (ej. Torso Fuerza A)", text: $nameDraft)
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .padding(12)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
-                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                    aiExerciseInputCard(dark: dark)
 
-                            Picker("Categoría", selection: $categoryDraft) {
-                                ForEach(categories, id: \.self) { c in Text(c).tag(c) }
-                            }
-                            .pickerStyle(.segmented)
-
-                            Toggle("Fijar en acceso rápido de Fitness", isOn: $isPinnedDraft)
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .tint(DetailSemanticColors.recoveryGreen)
-                        }
-                        .padding(16)
+                    if !exercisesDraft.isEmpty {
+                        routineMuscleDistributionCard
                     }
 
-                    AiSurfaceCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("AÑADIR EJERCICIO A LA RUTINA")
-                                .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(AiRedesignPalette.primaryAccent)
+                    routineExercisesListSection(dark: dark)
 
-                            TextField("Ej: Press inclinado, Dominadas, Sentadilla…", text: $exName)
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .padding(12)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
-                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-
-                            HStack {
-                                Text("Músculo")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .foregroundColor(AiRedesignPalette.textSecondary)
-                                Spacer()
-                                Picker("Músculo", selection: $exMuscle) {
-                                    ForEach(MuscleGroupKind.allCases) { m in Text(m.rawValue).tag(m) }
-                                }
-                                .pickerStyle(.menu)
-                                .tint(AiRedesignPalette.primaryAccent)
-                            }
-
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("SERIES")
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .foregroundColor(AiRedesignPalette.textSecondary)
-                                    TextField("3", text: $exSetsText)
-                                        .keyboardType(.numberPad)
-                                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(AiRedesignPalette.textPrimary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8.5)
-                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
-                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-                                }
-                                .frame(maxWidth: .infinity)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("REPS")
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .foregroundColor(AiRedesignPalette.textSecondary)
-                                    TextField("10", text: $exRepsText)
-                                        .keyboardType(.numberPad)
-                                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(AiRedesignPalette.textPrimary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8.5)
-                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
-                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-                                }
-                                .frame(maxWidth: .infinity)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("PESO (KG)")
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .foregroundColor(AiRedesignPalette.textSecondary)
-                                    TextField("40", text: $exWeightText)
-                                        .keyboardType(.decimalPad)
-                                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(AiRedesignPalette.textPrimary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8.5)
-                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
-                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-
-                            Button {
-                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                let clean = exName.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !clean.isEmpty else { return }
-                                exercisesDraft.append(
-                                    WorkoutRoutineExercise(
-                                        id: UUID().uuidString,
-                                        name: clean,
-                                        targetSets: parsedExSets,
-                                        targetReps: parsedExReps,
-                                        defaultWeightKg: parsedExWeight,
-                                        primaryMuscles: [exMuscle],
-                                        secondaryMuscles: []
-                                    )
-                                )
-                                exName = ""
-                            } label: {
-                                Label("Añadir ejercicio", systemImage: "plus")
-                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                                    .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .opacity(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
-                        }
-                        .padding(16)
-                    }
-
-                    Text("Ejercicios en esta rutina (\(exercisesDraft.count))")
-                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
-                        .foregroundColor(AiRedesignPalette.textPrimary)
-
-                    if exercisesDraft.isEmpty {
-                        AiSurfaceCard(cornerRadius: 18) {
-                            Text("Añade al menos un ejercicio arriba para guardar la rutina.")
-                                .font(ImprovingFont.body(13))
-                                .foregroundColor(AiRedesignPalette.textSecondary)
-                                .padding(15)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        ForEach(Array(exercisesDraft.enumerated()), id: \.element.id) { idx, ex in
-                            AiSurfaceCard(cornerRadius: 18) {
-                                HStack(spacing: 10) {
-                                    VStack(spacing: 4) {
-                                        Button {
-                                            if idx > 0 { exercisesDraft.swapAt(idx, idx - 1) }
-                                        } label: {
-                                            Image(systemName: "chevron.up")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundColor(idx > 0 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
-                                        }
-                                        .disabled(idx == 0)
-                                        Button {
-                                            if idx < exercisesDraft.count - 1 { exercisesDraft.swapAt(idx, idx + 1) }
-                                        } label: {
-                                            Image(systemName: "chevron.down")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundColor(idx < exercisesDraft.count - 1 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
-                                        }
-                                        .disabled(idx == exercisesDraft.count - 1)
-                                    }
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(ex.name)
-                                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                                            .foregroundColor(AiRedesignPalette.textPrimary)
-                                        Text("\(ex.targetSets) × \(ex.targetReps) reps · \(Int(ex.defaultWeightKg)) kg · \(ex.primaryMuscles.map(\.rawValue).joined(separator: ", "))")
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(AiRedesignPalette.textSecondary)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        pendingDeleteExercise = ex
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13))
-                                            .foregroundColor(DetailSemanticColors.hrCoral)
-                                            .frame(width: 36, height: 36)
-                                    }
-                                    .accessibilityLabel("Quitar ejercicio")
-                                }
-                                .padding(13)
-                            }
-                        }
-                    }
-
-                    Button {
-                        let cleanName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleanName.isEmpty else { return }
-                        let finalExercises: [WorkoutRoutineExercise] = exercisesDraft.isEmpty
-                            ? [WorkoutRoutineExercise(id: UUID().uuidString, name: cleanName, targetSets: 3, targetReps: 10, defaultWeightKg: 40, primaryMuscles: [exMuscle], secondaryMuscles: [])]
-                            : exercisesDraft
-                        let icon = WorkoutSportStyle.resolve(title: cleanName, category: categoryDraft).icon
-                        let model = WorkoutRoutineTemplate(
-                            id: existingRoutine?.id ?? UUID().uuidString,
-                            name: cleanName,
-                            category: categoryDraft,
-                            iconName: icon,
-                            isPinned: isPinnedDraft,
-                            exercises: finalExercises
-                        )
-                        store.saveRoutine(model)
-                        onClose()
-                    } label: {
-                        Text(existingRoutine == nil ? "Guardar rutina" : "Guardar cambios")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
-
-                    if existingRoutine != nil {
-                        Button {
-                            showDeleteRoutineConfirm = true
-                        } label: {
-                            Label("Eliminar rutina", systemImage: "trash")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                .foregroundColor(DetailSemanticColors.hrCoral)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Capsule().fill(DetailSemanticColors.hrCoral.opacity(0.13)))
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    saveAndDeleteSection(dark: dark)
                 }
                 .padding(16)
             }
@@ -1652,6 +1612,868 @@ private struct RoutineEditorSheet: View {
                     exercisesDraft = r.exercises
                 }
             }
+        }
+    }
+
+    // MARK: - Section 1: Metadata
+
+    private var routineMetadataCard: some View {
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 11) {
+                Text("DATOS DE LA RUTINA")
+                    .font(ImprovingFont.microLabel(10.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+
+                TextField("Nombre (ej. Torso Fuerza A)", text: $nameDraft)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+
+                Picker("Categoría", selection: $categoryDraft) {
+                    ForEach(categories, id: \.self) { c in Text(c).tag(c) }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Fijar en acceso rápido de Fitness", isOn: $isPinnedDraft)
+                    .font(ImprovingFont.body(13.5))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .tint(DetailSemanticColors.recoveryGreen)
+            }
+            .padding(16)
+        }
+    }
+
+    // MARK: - Section 2: AI Exercise Scanner (Single + Full Routine List)
+
+    private func aiExerciseInputCard(dark: Bool) -> some View {
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    Text("ESCÁNER BIOMECÁNICO IA DE EJERCICIOS")
+                        .font(ImprovingFont.microLabel(10.5))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    Spacer()
+                }
+
+                // 2-mode pill switcher: Single exercise vs Paste full routine list
+                HStack(spacing: 4) {
+                    ForEach(ScanInputMode.allCases, id: \.self) { mode in
+                        let active = (scanInputMode == mode)
+                        Button {
+                            AppHaptics.selection()
+                            scanInputMode = mode
+                        } label: {
+                            Text(mode.rawValue)
+                                .font(.system(size: 12, weight: active ? .bold : .semibold, design: .rounded))
+                                .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7.5)
+                                .background(Capsule().fill(active ? AiRedesignPalette.card : Color.clear))
+                                .overlay(Capsule().strokeBorder(active ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3.5)
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+
+                if scanInputMode == .single {
+                    singleExerciseScannerBody(dark: dark)
+                } else {
+                    batchRoutineScannerBody(dark: dark)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func singleExerciseScannerBody(dark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField("Ej: Press inclinado 4x8 60kg, Remo unilateral…", text: $exName)
+                    .font(ImprovingFont.body(14))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        Task { await scanSingleExercise() }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+
+                Button {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    Task { await scanSingleExercise() }
+                } label: {
+                    Group {
+                        if isScanningSingle {
+                            ProgressView().scaleEffect(0.75).tint(dark ? Color(hex: 0x06101B) : .white)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.primaryAccent))
+                }
+                .buttonStyle(.plain)
+                .disabled(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isScanningSingle)
+                .accessibilityLabel("Escanear ejercicio con IA")
+            }
+
+            // Live scanned biomechanical breakdown preview
+            if !exBreakdown.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Label(exScannedByAI ? "Desglose IA" : "Desglose biomecánico", systemImage: exScannedByAI ? "sparkles" : "cpu")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                        if exIsUnilateral {
+                            Text("Unilateral")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundColor(DetailSemanticColors.strainWarm)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.14)))
+                        }
+                        Spacer()
+                        Button(showManualMuscleAdjust ? "Listo" : "Ajustar") {
+                            AppHaptics.selection()
+                            showManualMuscleAdjust.toggle()
+                        }
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                        .buttonStyle(.plain)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(exBreakdown) { item in
+                                Text("\(item.muscle.rawValue) \(item.sharePct)%")
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundColor(item.isPrimary ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
+                                    .padding(.horizontal, 8.5)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(item.isPrimary ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
+                            }
+                        }
+                    }
+
+                    if let note = exAiNote, !note.isEmpty {
+                        Text(note)
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if showManualMuscleAdjust {
+                        Divider().background(AiRedesignPalette.divider)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 6)], spacing: 6) {
+                            ForEach(MuscleGroupKind.allCases) { m in
+                                let sel = exBreakdown.contains(where: { $0.muscle == m })
+                                Button {
+                                    AppHaptics.selection()
+                                    toggleSingleManualMuscle(m)
+                                } label: {
+                                    Text(m.rawValue)
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .lineLimit(1)
+                                        .foregroundColor(sel ? (dark ? Color(hex: 0x06150C) : .white) : AiRedesignPalette.textSecondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 5.5)
+                                        .background(Capsule().fill(sel ? (dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)) : AiRedesignPalette.card))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(DetailSemanticColors.recoveryGreen.opacity(0.28), lineWidth: 0.7))
+            } else {
+                Text("Al pulsar «Escanear» o «Añadir», la IA desglosa automáticamente músculos primarios, secundarios, porcentajes exactos y lateralidad.")
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Tracking mode toggle (Reps vs Tiempo) + Unilateral pill
+            HStack(spacing: 8) {
+                Button {
+                    AppHaptics.selection()
+                    exTrackingMode = (exTrackingMode == .reps) ? .time : .reps
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: exTrackingMode == .reps ? "repeat" : "timer")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text(exTrackingMode == .reps ? "Por repeticiones" : "Por tiempo (seg)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AppHaptics.selection()
+                    exIsUnilateral.toggle()
+                } label: {
+                    Text(exIsUnilateral ? "Unilateral (1 lado)" : "Bilateral")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(exIsUnilateral ? DetailSemanticColors.strainWarm : AiRedesignPalette.textSecondary)
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(exIsUnilateral ? DetailSemanticColors.strainWarm.opacity(0.15) : AiRedesignPalette.nestedTile))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("SERIES")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    TextField("3", text: $exSetsText)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8.5)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                }
+                .frame(maxWidth: .infinity)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(exTrackingMode == .reps ? "REPS" : "SEG")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    TextField(exTrackingMode == .reps ? "10" : "45", text: exTrackingMode == .reps ? $exRepsText : $exDurationText)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8.5)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                }
+                .frame(maxWidth: .infinity)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("PESO (KG)")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    TextField("0", text: $exWeightText)
+                        .keyboardType(.decimalPad)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8.5)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            Button {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                Task { await addSingleExerciseWithAutoScan() }
+            } label: {
+                HStack(spacing: 6) {
+                    if isScanningSingle {
+                        ProgressView().scaleEffect(0.75).tint(dark ? Color(hex: 0x06101B) : .white)
+                        Text("Escaneando y añadiendo…")
+                    } else {
+                        Image(systemName: exBreakdown.isEmpty ? "sparkles" : "plus")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text(exBreakdown.isEmpty ? "Escanear con IA y añadir" : "Añadir ejercicio desglosado")
+                    }
+                }
+                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11.5)
+                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+            }
+            .buttonStyle(.plain)
+            .disabled(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isScanningSingle)
+            .opacity(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+        }
+    }
+
+    private func batchRoutineScannerBody(dark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Pega o escribe varios ejercicios (con o sin series, reps y peso) y la IA desglosará cada ejercicio con sus porcentajes musculares exactos.")
+                .font(ImprovingFont.caption(12))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TextEditor(text: $batchListText)
+                .font(ImprovingFont.body(14))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 96)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+
+            Text("Ej: «Press banca inclinado 4x8 65kg, Remo mancuerna a una mano 3x10 28kg, Elevaciones laterales 4x15 10kg, Plancha 3x60s»")
+                .font(ImprovingFont.caption(11))
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                Task { await scanBatchList() }
+            } label: {
+                HStack(spacing: 7) {
+                    if isScanningBatch {
+                        ProgressView().scaleEffect(0.75).tint(dark ? Color(hex: 0x06101B) : .white)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    Text(isScanningBatch ? "Escaneando rutina con IA…" : "Escanear lista con IA")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11.5)
+                .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+            }
+            .buttonStyle(.plain)
+            .disabled(batchListText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isScanningBatch)
+            .opacity(batchListText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+
+            if let note = batchStatusNote, !note.isEmpty {
+                Text(note)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(DetailSemanticColors.recoveryGreen)
+            }
+
+            if !batchPreviewExercises.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(batchPreviewExercises) { ex in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(ex.name)
+                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                if ex.isUnilateral == true {
+                                    Text("Unilateral")
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(DetailSemanticColors.strainWarm)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.14)))
+                                }
+                                Spacer()
+                                Button {
+                                    AppHaptics.selection()
+                                    batchPreviewExercises.removeAll { $0.id == ex.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Text(exercisePrescriptionLabel(ex))
+                                .font(ImprovingFont.caption(11.5))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(ex.effectiveMuscleBreakdown) { m in
+                                        Text("\(m.muscle.rawValue) \(m.sharePct)%")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(m.isPrimary ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
+                                            .padding(.horizontal, 7.5)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(m.isPrimary ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.card))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    }
+
+                    Button {
+                        AppHaptics.success()
+                        exercisesDraft.append(contentsOf: batchPreviewExercises)
+                        batchPreviewExercises = []
+                        batchListText = ""
+                        batchStatusNote = nil
+                    } label: {
+                        Text("Añadir \(batchPreviewExercises.count) ejercicio\(batchPreviewExercises.count == 1 ? "" : "s") a la rutina")
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11.5)
+                            .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: - Section 3: Aggregate Routine Muscle Balance
+
+    private var routineMuscleDistributionCard: some View {
+        let summary = routineMuscleSummary
+        return AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("DESGLOSE MUSCULAR DE LA RUTINA")
+                        .font(ImprovingFont.microLabel(10.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    Spacer()
+                    let totalSets = exercisesDraft.reduce(0) { $0 + max($1.targetSets, 1) }
+                    Text("\(totalSets) series totales")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(DetailSemanticColors.recoveryGreen)
+                }
+
+                VStack(spacing: 7) {
+                    ForEach(summary.prefix(5)) { item in
+                        HStack(spacing: 8) {
+                            Text(item.muscle.rawValue)
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .frame(width: 118, alignment: .leading)
+                                .lineLimit(1)
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(AiRedesignPalette.trackFill).frame(height: 6)
+                                    Capsule()
+                                        .fill(item.isPrimary ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.sleepBlue)
+                                        .frame(width: max(8, geo.size.width * CGFloat(item.sharePct) / 100.0), height: 6)
+                                }
+                            }
+                            .frame(height: 6)
+                            Text("\(item.sharePct)%")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    // MARK: - Section 4: Exercises List with Individual & Batch AI Rescan
+
+    private func routineExercisesListSection(dark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Ejercicios (\(exercisesDraft.count))")
+                    .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                Spacer()
+                if !exercisesDraft.isEmpty {
+                    Button {
+                        Task { await rescanAllExercises() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isRescanningAll {
+                                ProgressView().scaleEffect(0.7).tint(AiRedesignPalette.primaryAccent)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            Text(isRescanningAll ? "Escaneando…" : "Escanear todos con IA")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        }
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRescanningAll)
+                }
+            }
+
+            if let banner = rescanBanner, !banner.isEmpty {
+                Text(banner)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(DetailSemanticColors.recoveryGreen)
+            }
+
+            if exercisesDraft.isEmpty {
+                AiSurfaceCard(cornerRadius: 18) {
+                    Text("Añade al menos un ejercicio arriba: la IA desglosará automáticamente cada músculo implicado y sus porcentajes.")
+                        .font(ImprovingFont.body(13))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .padding(15)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                ForEach(Array(exercisesDraft.enumerated()), id: \.element.id) { idx, ex in
+                    routineExerciseRow(idx: idx, ex: ex)
+                }
+            }
+        }
+    }
+
+    private func routineExerciseRow(idx: Int, ex: WorkoutRoutineExercise) -> some View {
+        let shares = ex.effectiveMuscleBreakdown
+        let isRescanningThis = (rescanningExerciseId == ex.id)
+        return AiSurfaceCard(cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    VStack(spacing: 4) {
+                        Button {
+                            if idx > 0 { exercisesDraft.swapAt(idx, idx - 1) }
+                        } label: {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(idx > 0 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
+                        }
+                        .disabled(idx == 0)
+                        Button {
+                            if idx < exercisesDraft.count - 1 { exercisesDraft.swapAt(idx, idx + 1) }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(idx < exercisesDraft.count - 1 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
+                        }
+                        .disabled(idx == exercisesDraft.count - 1)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(ex.name)
+                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(2)
+                            if ex.scannedByAI == true {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(DetailSemanticColors.recoveryGreen)
+                            }
+                            if ex.isUnilateral == true {
+                                Text("Unilateral")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(DetailSemanticColors.strainWarm)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.14)))
+                            }
+                        }
+                        Text(exercisePrescriptionLabel(ex))
+                            .font(ImprovingFont.caption(12))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        Task { await rescanSingleExistingExercise(id: ex.id) }
+                    } label: {
+                        Group {
+                            if isRescanningThis {
+                                ProgressView().scaleEffect(0.7).tint(AiRedesignPalette.primaryAccent)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(AiRedesignPalette.bluePillBg))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rescanningExerciseId != nil || isRescanningAll)
+                    .accessibilityLabel("Re-escanear \(ex.name) con IA")
+
+                    Button {
+                        pendingDeleteExercise = ex
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13))
+                            .foregroundColor(DetailSemanticColors.hrCoral)
+                            .frame(width: 32, height: 32)
+                    }
+                    .accessibilityLabel("Quitar ejercicio")
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5.5) {
+                        ForEach(shares) { m in
+                            Text("\(m.muscle.rawValue) \(m.sharePct)%")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(m.isPrimary ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3.5)
+                                .background(Capsule().fill(m.isPrimary ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.nestedTile))
+                        }
+                    }
+                }
+
+                if let note = ex.aiExplanation, !note.isEmpty {
+                    Text(note)
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(13)
+        }
+    }
+
+    // MARK: - Section 5: Save & Delete
+
+    private func saveAndDeleteSection(dark: Bool) -> some View {
+        VStack(spacing: 12) {
+            Button {
+                let cleanName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanName.isEmpty else { return }
+                let finalExercises: [WorkoutRoutineExercise] = {
+                    if !exercisesDraft.isEmpty { return exercisesDraft }
+                    let shares = GeminiCoachService.normalizeMuscleShares(
+                        GeminiCoachService.inferBiomechanicalMuscles(for: cleanName)
+                    )
+                    let prim = shares.filter(\.isPrimary).map(\.muscle)
+                    let sec = shares.filter { !$0.isPrimary }.map(\.muscle)
+                    return [
+                        WorkoutRoutineExercise(
+                            id: UUID().uuidString,
+                            name: cleanName,
+                            targetSets: 3,
+                            targetReps: 10,
+                            defaultWeightKg: 40,
+                            primaryMuscles: prim.isEmpty ? [.pectorales] : prim,
+                            secondaryMuscles: sec,
+                            muscleBreakdown: shares,
+                            trackingMode: .reps,
+                            isUnilateral: GeminiCoachService.isLikelyUnilateralExercise(cleanName),
+                            scannedByAI: false
+                        )
+                    ]
+                }()
+                let icon = WorkoutSportStyle.resolve(title: cleanName, category: categoryDraft).icon
+                let model = WorkoutRoutineTemplate(
+                    id: existingRoutine?.id ?? UUID().uuidString,
+                    name: cleanName,
+                    category: categoryDraft,
+                    iconName: icon,
+                    isPinned: isPinnedDraft,
+                    exercises: finalExercises
+                )
+                store.saveRoutine(model)
+                AppHaptics.success()
+                onClose()
+            } label: {
+                Text(existingRoutine == nil ? "Guardar rutina" : "Guardar cambios")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
+            }
+            .buttonStyle(.plain)
+            .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isScanningSingle || isScanningBatch || isRescanningAll)
+            .opacity(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+
+            if existingRoutine != nil {
+                Button {
+                    showDeleteRoutineConfirm = true
+                } label: {
+                    Label("Eliminar rutina", systemImage: "trash")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(DetailSemanticColors.hrCoral)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(DetailSemanticColors.hrCoral.opacity(0.13)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - AI Scanning Actions & Helpers
+
+    private func exercisePrescriptionLabel(_ ex: WorkoutRoutineExercise) -> String {
+        let wTxt = Self.formatKg(ex.defaultWeightKg)
+        if ex.effectiveTrackingMode == .time {
+            let secs = ex.targetDurationSeconds ?? ex.targetReps
+            return "\(ex.targetSets) × \(secs) s · \(wTxt) kg"
+        }
+        return "\(ex.targetSets) × \(ex.targetReps) reps · \(wTxt) kg"
+    }
+
+    private func toggleSingleManualMuscle(_ muscle: MuscleGroupKind) {
+        if let idx = exBreakdown.firstIndex(where: { $0.muscle == muscle }) {
+            if exBreakdown.count > 1 {
+                exBreakdown.remove(at: idx)
+                exBreakdown = GeminiCoachService.normalizeMuscleShares(exBreakdown)
+            }
+        } else {
+            let isFirst = exBreakdown.isEmpty
+            exBreakdown.append(MuscleShareEntry(muscle: muscle, sharePct: isFirst ? 60 : 20, isPrimary: isFirst))
+            exBreakdown = GeminiCoachService.normalizeMuscleShares(exBreakdown)
+        }
+    }
+
+    @MainActor
+    private func scanSingleExercise() async {
+        let raw = exName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        isScanningSingle = true
+        let hasUserWeight = !exWeightText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let res = await store.scanRoutineExercisesWithAI(
+            inputText: raw,
+            fallbackSets: parsedExSets,
+            fallbackReps: parsedExReps,
+            fallbackWeightKg: parsedExWeight,
+            preferExplicitFallbackPrescription: hasUserWeight
+        )
+        isScanningSingle = false
+        if let first = res.exercises.first {
+            exName = first.name
+            exBreakdown = first.effectiveMuscleBreakdown
+            exTrackingMode = first.effectiveTrackingMode
+            exIsUnilateral = first.isUnilateral ?? false
+            exAiNote = first.aiExplanation
+            exScannedByAI = res.usedLiveAI
+            exScannedSourceQuery = first.name
+            exSetsText = "\(first.targetSets)"
+            if first.effectiveTrackingMode == .time {
+                exDurationText = "\(first.targetDurationSeconds ?? parsedExDurationSec)"
+            } else {
+                exRepsText = "\(first.targetReps)"
+            }
+            exWeightText = Self.formatKg(first.defaultWeightKg)
+            AppHaptics.selection()
+        }
+    }
+
+    @MainActor
+    private func addSingleExerciseWithAutoScan() async {
+        let clean = exName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+
+        // Auto-scan if the user typed an exercise without tapping the sparkle button first!
+        if exBreakdown.isEmpty || exScannedSourceQuery.compare(clean, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame {
+            await scanSingleExercise()
+        }
+
+        let finalName = exName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalName.isEmpty else { return }
+        let shares = exBreakdown.isEmpty
+            ? GeminiCoachService.normalizeMuscleShares(GeminiCoachService.inferBiomechanicalMuscles(for: finalName))
+            : GeminiCoachService.normalizeMuscleShares(exBreakdown)
+        let prim = shares.filter(\.isPrimary).map(\.muscle)
+        let sec = shares.filter { !$0.isPrimary }.map(\.muscle)
+        let durSec: Int? = (exTrackingMode == .time) ? parsedExDurationSec : nil
+
+        exercisesDraft.append(
+            WorkoutRoutineExercise(
+                id: UUID().uuidString,
+                name: finalName,
+                targetSets: parsedExSets,
+                targetReps: exTrackingMode == .time ? parsedExDurationSec : parsedExReps,
+                defaultWeightKg: parsedExWeight,
+                primaryMuscles: prim.isEmpty ? [.pectorales] : prim,
+                secondaryMuscles: sec,
+                muscleBreakdown: shares,
+                trackingMode: exTrackingMode,
+                targetDurationSeconds: durSec,
+                isUnilateral: exIsUnilateral,
+                aiExplanation: exAiNote,
+                scannedByAI: exScannedByAI
+            )
+        )
+        exName = ""
+        exSetsText = "3"
+        exRepsText = "10"
+        exDurationText = "45"
+        exWeightText = ""
+        exBreakdown = []
+        exAiNote = nil
+        exScannedByAI = false
+        exScannedSourceQuery = ""
+        exIsUnilateral = false
+        exTrackingMode = .reps
+        showManualMuscleAdjust = false
+        AppHaptics.success()
+    }
+
+    @MainActor
+    private func scanBatchList() async {
+        let raw = batchListText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        isScanningBatch = true
+        batchStatusNote = nil
+        let res = await store.scanRoutineExercisesWithAI(
+            inputText: raw,
+            fallbackSets: 3,
+            fallbackReps: 10,
+            fallbackWeightKg: 0,
+            preferExplicitFallbackPrescription: false
+        )
+        isScanningBatch = false
+        batchPreviewExercises = res.exercises
+        if res.exercises.isEmpty {
+            batchStatusNote = "No se detectaron ejercicios. Prueba escribiendo uno por línea."
+        } else {
+            batchStatusNote = res.usedLiveAI
+                ? "✓ \(res.exercises.count) ejercicio\(res.exercises.count == 1 ? "" : "s") desglosado\(res.exercises.count == 1 ? "" : "s") con IA."
+                : "✓ \(res.exercises.count) ejercicio\(res.exercises.count == 1 ? "" : "s") desglosado\(res.exercises.count == 1 ? "" : "s") con motor biomecánico local."
+            AppHaptics.selection()
+        }
+    }
+
+    @MainActor
+    private func rescanAllExercises() async {
+        guard !exercisesDraft.isEmpty else { return }
+        isRescanningAll = true
+        rescanBanner = nil
+        let res = await store.rescanRoutineExercisesWithAI(exercisesDraft)
+        isRescanningAll = false
+        if !res.exercises.isEmpty {
+            exercisesDraft = res.exercises
+            rescanBanner = res.usedLiveAI
+                ? "✓ Todos los ejercicios actualizados con desglose IA preciso."
+                : "✓ Desglose biomecánico actualizado en todos los ejercicios."
+            AppHaptics.success()
+        }
+    }
+
+    @MainActor
+    private func rescanSingleExistingExercise(id: String) async {
+        guard let idx = exercisesDraft.firstIndex(where: { $0.id == id }) else { return }
+        rescanningExerciseId = id
+        let target = exercisesDraft[idx]
+        let res = await store.rescanRoutineExercisesWithAI([target])
+        rescanningExerciseId = nil
+        if let updated = res.exercises.first,
+           let liveIdx = exercisesDraft.firstIndex(where: { $0.id == id }) {
+            exercisesDraft[liveIdx] = updated
+            AppHaptics.selection()
         }
     }
 }

@@ -156,6 +156,15 @@ struct LiveWorkoutSessionScreen: View {
                             .font(.system(size: 11.5, weight: .medium, design: .rounded))
                             .foregroundColor(AiRedesignPalette.textSecondary)
                             .lineLimit(1)
+                        if live.selectedSensorMode.isFusion, let hrCh = live.activeHrChannelLabel, !hrCh.isEmpty {
+                            Text("FC: \(hrCh)")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(DetailSemanticColors.recoveryGreen.opacity(0.14)))
+                                .lineLimit(1)
+                        }
                         if live.gpsEnabled {
                             gpsSignalPill
                         }

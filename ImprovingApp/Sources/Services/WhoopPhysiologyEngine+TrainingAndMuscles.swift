@@ -440,27 +440,47 @@ extension WhoopPhysiologyEngine {
             let hoursAgo = Double(back * 24 + 12)
             let loadDecay = exp(-Double(back) / 10.0)
 
-            // 1. Explicit logged strength sets (exact exercise -> muscle mapping!)
+            // 1. Explicit logged strength sets (exact AI muscle shares when available, legacy primary/secondary fallback)
             if let daySets = setsByDay[iso] {
                 for s in daySets {
                     let vol = Double(s.reps) * max(s.weightKg, 10.0)
-                    for m in s.primaryMuscles {
-                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
-                        setsMap[m, default: 0] += 1
-                        volMap[m, default: 0] += vol
-                        trainedCountMap[m, default: 0] += 1
-                        loadMap[m, default: 0] += (4.5 + vol / 220.0) * loadDecay
-                        if back < 14 {
-                            fatigueMap[m, default: 0] += (11.5 + min(vol / 180.0, 9.0)) * decay
+                    if let shares = s.muscleShares, !shares.isEmpty {
+                        let maxPct = Double(max(shares.map(\.sharePct).max() ?? 100, 1))
+                        for sh in shares {
+                            let ratio = Double(max(sh.sharePct, 1)) / maxPct
+                            let eff = sh.isPrimary
+                                ? min(max(ratio, 0.60), 1.0)
+                                : min(max(ratio, 0.15), 0.70)
+                            let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: sh.muscle))
+                            if sh.isPrimary {
+                                setsMap[sh.muscle, default: 0] += 1
+                            }
+                            volMap[sh.muscle, default: 0] += vol * eff
+                            trainedCountMap[sh.muscle, default: 0] += 1
+                            loadMap[sh.muscle, default: 0] += (4.5 + vol / 220.0) * eff * loadDecay
+                            if back < 14 {
+                                fatigueMap[sh.muscle, default: 0] += (11.5 + min(vol / 180.0, 9.0)) * eff * decay
+                            }
                         }
-                    }
-                    for m in s.secondaryMuscles {
-                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
-                        volMap[m, default: 0] += vol * 0.4
-                        trainedCountMap[m, default: 0] += 1
-                        loadMap[m, default: 0] += (2.0 + vol / 440.0) * loadDecay
-                        if back < 14 {
-                            fatigueMap[m, default: 0] += (5.2 + min(vol / 380.0, 4.5)) * decay
+                    } else {
+                        for m in s.primaryMuscles {
+                            let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
+                            setsMap[m, default: 0] += 1
+                            volMap[m, default: 0] += vol
+                            trainedCountMap[m, default: 0] += 1
+                            loadMap[m, default: 0] += (4.5 + vol / 220.0) * loadDecay
+                            if back < 14 {
+                                fatigueMap[m, default: 0] += (11.5 + min(vol / 180.0, 9.0)) * decay
+                            }
+                        }
+                        for m in s.secondaryMuscles {
+                            let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
+                            volMap[m, default: 0] += vol * 0.4
+                            trainedCountMap[m, default: 0] += 1
+                            loadMap[m, default: 0] += (2.0 + vol / 440.0) * loadDecay
+                            if back < 14 {
+                                fatigueMap[m, default: 0] += (5.2 + min(vol / 380.0, 4.5)) * decay
+                            }
                         }
                     }
                 }

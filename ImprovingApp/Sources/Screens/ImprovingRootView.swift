@@ -236,6 +236,7 @@ struct ImprovingRootView: View {
             }
         }
         .preferredColorScheme(themeSettings.isDarkMode ? .dark : .light)
+        .environment(\.coreMascotReserveFraction, store.liveCoreLiquidFillFraction)
         .task {
             // Wait until the 1.92s 120 Hz CORE launch motion graphic completes before warming
             // heavy tab caches on MainActor so cold launch animations stay locked at 120 FPS!
@@ -332,12 +333,13 @@ struct ImprovingRootView: View {
         )) {
             LiveWorkoutPickerSheet(
                 store: store,
-                onStartActivity: { activity, gpsOn, poolLen, useWatch in
+                onStartActivity: { activity, gpsOn, poolLen, sensorMode in
                     store.liveWorkout.startFromPhone(
                         activity: activity,
                         gpsEnabled: gpsOn,
                         poolLengthMeters: poolLen,
-                        useAppleWatch: useWatch,
+                        sensorMode: sensorMode,
+                        useAppleWatch: sensorMode.launchesAppleWatch,
                         store: store
                     )
                     store.showLiveWorkoutPickerModal = false

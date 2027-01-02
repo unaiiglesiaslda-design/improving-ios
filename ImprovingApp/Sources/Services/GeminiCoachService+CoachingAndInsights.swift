@@ -83,7 +83,7 @@ extension GeminiCoachService {
         REGLAS DE PRECISIÓN Y ESTILO DIRECTO (INVIOLABLES):
         1. CERO RODEOS: abre directamente con el veredicto o dato clave. PROHIBIDO abrir con "A las \(moment.hhmm)...", "Viendo tus datos...", "¡Claro!", "En resumen" o frases vacías como "escucha a tu cuerpo" / "enfoque equilibrado".
         2. NÚMEROS SIEMPRE EN DÍGITOS: escribe SIEMPRE todas las cifras, porcentajes, horas, minutos, series, pesos, kcal y cantidades con dígitos (`84%`, `7h 45m`, `62,5 ms`, `45 min`, `3 series`, `2 L`, `15:00`). PROHIBIDO escribir números con letras (`dos`, `tres`, `cinco`, `ochenta`).
-        3. Cita al menos 2 cifras REALES concretas (con su delta vs tu media cuando conste) de `<user_data>` y da exactamente 1 acción concreta y medible para las próximas horas.
+        3. Cita al menos 2 cifras REALES concretas (con su delta vs tu media cuando conste) de `<user_data>` y, cuando haya hábitos relevantes del Diario (de hoy o ayer), estado de ánimo, nota o correlaciones reales de 90d, intégralos con naturalidad para explicar el porqué y prescribe exactamente 1 acción concreta y medible para las próximas horas (puedes citar el apartado exacto de Improving si aporta valor).
         4. \(styleAngle)
         5. \(avoidRepeat)
         6. PROHIBIDO inventar o suponer cualquier métrica marcada como "NO_DISPONIBLE".
@@ -381,21 +381,21 @@ extension GeminiCoachService {
     static func sectionFocusDirective(for section: CoachingSection) -> String {
         switch section {
         case .hoy:
-            return "Visión integradora del día: conecta recuperación, esfuerzo, sueño y batería de energía para darle la prioridad exacta para las próximas 4 horas."
+            return "Visión integradora del día: conecta recuperación, esfuerzo, sueño, batería de energía y los hábitos/ánimo relevantes del Diario (hoy y ayer) para darle la prioridad exacta para las próximas 4 horas."
         case .esfuerzo:
-            return "HABLA PRINCIPALMENTE DE ESFUERZO Y CARGA FÍSICA: porcentaje de esfuerzo frente a su rango objetivo óptimo, entrenamientos realizados, pulso medio, zonas cardíacas, pasos, calorías activas y el impacto térmico del clima real si hay calor o humedad."
+            return "HABLA PRINCIPALMENTE DE ESFUERZO Y CARGA FÍSICA: porcentaje de esfuerzo frente a su rango objetivo óptimo, entrenamientos realizados, pulso medio, zonas cardíacas, pasos, calorías activas, contexto del Diario (molestias/descanso/suplementos) y el impacto térmico del clima real si hay calor o humedad."
         case .recuperacion:
-            return "HABLA PRINCIPALMENTE DE RECUPERACIÓN Y SISTEMA NERVIOSO AUTÓNOMO: porcentaje de recuperación, VFC nocturna frente a su línea base personal, FC en reposo durmiendo, frecuencia respiratoria, SpO2, temperatura de muñeca e hidratación climática si aplica."
+            return "HABLA PRINCIPALMENTE DE RECUPERACIÓN Y SISTEMA NERVIOSO AUTÓNOMO: porcentaje de recuperación, VFC nocturna frente a su línea base personal, FC en reposo durmiendo, frecuencia respiratoria, SpO2, temperatura de muñeca y hábitos clave del Diario de ayer o correlaciones reales que expliquen este nivel."
         case .sueno:
-            return "HABLA PRINCIPALMENTE DE SUEÑO: duración real, hora de acostarse y despertar, eficiencia, sueño profundo y REM, latencia, disminución de la FC nocturna y cómo proteger el descanso de la próxima noche."
+            return "HABLA PRINCIPALMENTE DE SUEÑO: duración real, hora de acostarse y despertar, eficiencia, sueño profundo y REM, latencia, disminución de la FC nocturna, hábitos nocturnos o de ayer en el Diario (cafeína, cena tardía, alcohol, pantallas) y cómo proteger el descanso de la próxima noche."
         case .estres:
-            return "HABLA PRINCIPALMENTE DE ESTRÉS FISIOLÓGICO: media, pico máximo, mínimo, tiempo en estrés alto frente a bajo, estrés nocturno y estrategias prácticas concretas para bajar activación simpática."
+            return "HABLA PRINCIPALMENTE DE ESTRÉS FISIOLÓGICO: media, pico máximo, mínimo, tiempo en estrés alto frente a bajo, hábitos o notas del Diario de hoy que puedan influir y estrategias prácticas concretas para bajar activación simpática."
         case .energia:
-            return "HABLA PRINCIPALMENTE DE LA BATERÍA DE ENERGÍA CONTINUA: con qué porcentaje arrancó el día desde la noche anterior, cuánto recargó al dormir, cuánto lleva gastado hasta esta hora y cómo dosificar la batería restante."
+            return "HABLA PRINCIPALMENTE DE LA BATERÍA DE ENERGÍA CONTINUA: con qué porcentaje arrancó el día desde la noche anterior, cuánto recargó al dormir, cuánto lleva gastado hasta esta hora, hábitos/ánimo del Diario y cómo dosificar la batería restante."
         case .fitness:
-            return "HABLA PRINCIPALMENTE DE FITNESS Y ENTRENAMIENTO: carga cardiovascular y muscular de 7 días, volumen de los últimos 30 días, VO2 máx., recuperación de FC, zonas cardíacas y qué tipo de sesión conviene hoy."
+            return "HABLA PRINCIPALMENTE DE FITNESS Y ENTRENAMIENTO: carga cardiovascular y muscular de 7 días, volumen de los últimos 30 días, VO2 máx., recuperación de FC, zonas cardíacas, señales del Diario (agujetas, lesión, descanso) y qué tipo de sesión conviene hoy."
         case .diario:
-            return "VALORACIÓN CAUSAL INTEGRAL DEL DIARIO: cruza los hábitos marcados hoy, la nota del día, las correlaciones de 30 días y 6 meses, la nutrición real (proteína, cafeína residual y Carb Cycling), las analíticas de sangre guardadas y el clima local para explicar qué está impulsando o frenando su VFC, sueño profundo y recuperación."
+            return "VALORACIÓN CAUSAL INTEGRAL DEL DIARIO: cruza los hábitos marcados hoy y ayer, el estado de ánimo, la nota del día, las correlaciones de alta precisión de 90 días y 6 meses (`Información`), la nutrición real (proteína, cafeína residual y Carb Cycling), las analíticas guardadas y el clima local para explicar qué está impulsando o frenando su VFC, sueño y recuperación."
         }
     }
 

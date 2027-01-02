@@ -12,6 +12,151 @@ enum LiveExerciseLoggerMode: String, CaseIterable, Codable, Identifiable, Sendab
     var id: String { rawValue }
 }
 
+/// Hardware HR telemetry channel feeding a live workout session.
+enum LiveWorkoutHrChannel: String, Codable, Equatable, Hashable, Sendable {
+    case appleWatch
+    case whoopBle
+    case helioBle
+    case genericBle
+    case unspecified
+
+    var shortLabel: String {
+        switch self {
+        case .appleWatch:
+            return "Apple Watch"
+        case .whoopBle:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
+        case .helioBle:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
+        case .genericBle:
+            return "Sensor BLE"
+        case .unspecified:
+            return "iPhone"
+        }
+    }
+
+    static func infer(from sourceName: String?) -> LiveWorkoutHrChannel {
+        guard let raw = sourceName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .unspecified
+        }
+        let low = raw.lowercased()
+        if low.contains("watch") { return .appleWatch }
+        if low.contains("whoop") { return .whoopBle }
+        if low.contains("helio") || low.contains("amazfit") { return .helioBle }
+        if low.contains("ble") || low.contains("sensor") { return .genericBle }
+        return .unspecified
+    }
+}
+
+/// Explicit sensor routing mode for a live workout session — supports true **Dual-Sensor Fusion**
+/// (Apple Watch controls/GPS/HealthKit + continuous BLE strap HR with automatic 8 s failover) as well as
+/// strict single-sensor isolation (`Apple Watch`, `WHOOP BLE`, `Helio Strap`, generic BLE, or `iPhone`).
+enum LiveWorkoutSensorMode: String, Codable, Equatable, Hashable, Identifiable, Sendable {
+    case fusionWatchWhoop
+    case fusionWatchHelio
+    case fusionWatchBle
+    case appleWatchOnly
+    case whoopOnly
+    case helioOnly
+    case bleSensorOnly
+    case iphoneOnly
+
+    var id: String { rawValue }
+
+    var isFusion: Bool {
+        switch self {
+        case .fusionWatchWhoop, .fusionWatchHelio, .fusionWatchBle: return true
+        default: return false
+        }
+    }
+
+    var launchesAppleWatch: Bool {
+        switch self {
+        case .fusionWatchWhoop, .fusionWatchHelio, .fusionWatchBle, .appleWatchOnly: return true
+        case .whoopOnly, .helioOnly, .bleSensorOnly, .iphoneOnly: return false
+        }
+    }
+
+    var strapChannel: LiveWorkoutHrChannel? {
+        switch self {
+        case .fusionWatchWhoop, .whoopOnly: return .whoopBle
+        case .fusionWatchHelio, .helioOnly: return .helioBle
+        case .fusionWatchBle, .bleSensorOnly: return .genericBle
+        case .appleWatchOnly, .iphoneOnly: return nil
+        }
+    }
+
+    var shortStrapName: String? {
+        switch self {
+        case .fusionWatchWhoop, .whoopOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP" : "BLE"
+        case .fusionWatchHelio, .helioOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio" : "BLE"
+        case .fusionWatchBle, .bleSensorOnly:
+            return "Sensor BLE"
+        case .appleWatchOnly, .iphoneOnly:
+            return nil
+        }
+    }
+
+    func chipTitle(multipleStraps: Bool) -> String {
+        switch self {
+        case .fusionWatchWhoop:
+            if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                return multipleStraps ? "Fusión WHOOP" : "Fusión"
+            }
+            return "Fusión"
+        case .fusionWatchHelio:
+            if AppDistributionChannel.supportsProprietaryWearableProtocols {
+                return multipleStraps ? "Fusión Helio" : "Fusión"
+            }
+            return "Fusión"
+        case .fusionWatchBle:
+            return "Fusión"
+        case .appleWatchOnly:
+            return "Apple Watch"
+        case .whoopOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
+        case .helioOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
+        case .bleSensorOnly:
+            return "Sensor BLE"
+        case .iphoneOnly:
+            return "iPhone"
+        }
+    }
+
+    var chipIcon: String {
+        switch self {
+        case .fusionWatchWhoop, .fusionWatchHelio, .fusionWatchBle: return "arrow.triangle.merge"
+        case .appleWatchOnly: return "applewatch"
+        case .whoopOnly, .helioOnly, .bleSensorOnly: return "bolt.heart.fill"
+        case .iphoneOnly: return "iphone"
+        }
+    }
+
+    var displaySourceLabel: String {
+        switch self {
+        case .fusionWatchWhoop:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Fusión · Watch + WHOOP" : "Fusión · Watch + BLE"
+        case .fusionWatchHelio:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Fusión · Watch + Helio" : "Fusión · Watch + BLE"
+        case .fusionWatchBle:
+            return "Fusión · Watch + BLE"
+        case .appleWatchOnly:
+            return "Apple Watch"
+        case .whoopOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
+        case .helioOnly:
+            return AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
+        case .bleSensorOnly:
+            return "Sensor BLE"
+        case .iphoneOnly:
+            return "iPhone"
+        }
+    }
+}
+
 /// Single manual lap / interval / round / period recorded during a live workout.
 struct LiveWorkoutLapRecord: Identifiable, Codable, Equatable, Sendable {
     let id: String
@@ -53,6 +198,8 @@ final class LiveWorkoutCoordinator {
     var watchMirrorConnected: Bool = false
     var watchLaunchNote: String? = nil
     var activeSourceLabel: String = "iPhone"
+    var selectedSensorMode: LiveWorkoutSensorMode = .iphoneOnly
+    var activeHrChannelLabel: String? = nil
 
     // Live biometrics (O(1) running stats)
     var latestHrBpm: Int? = nil
@@ -94,6 +241,10 @@ final class LiveWorkoutCoordinator {
     @ObservationIgnored private var pauseIntervals: [(pause: Date, resume: Date)] = []
     @ObservationIgnored private var rawHrSamples: [(epoch: Int64, bpm: Int)] = []
     @ObservationIgnored private var lastHrIngestDate: Date? = nil
+    @ObservationIgnored private var fusionPrefersStrapHr: Bool = true
+    @ObservationIgnored private var lastPrimaryHrChannelDate: Date? = nil
+    @ObservationIgnored private var lastSecondaryHrChannelDate: Date? = nil
+    static let fusionFailoverTimeoutSec: TimeInterval = 8.0
     @ObservationIgnored private var lastLapAnchorSec: Int = 0
     @ObservationIgnored private var cachedRhr: Double = 55.0
     @ObservationIgnored private var cachedMaxHr: Double = 190.0
@@ -242,13 +393,85 @@ final class LiveWorkoutCoordinator {
         return locallySavedSessionIds.contains(sid)
     }
 
-    // MARK: - Start from iPhone (Auto-Launches Apple Watch!)
+    // MARK: - Sensor Mode Discovery & Smart Default
+
+    nonisolated static func availableSensorModes(
+        watchReady: Bool,
+        whoopConnected: Bool,
+        helioConnected: Bool,
+        supportsProprietary: Bool = AppDistributionChannel.supportsProprietaryWearableProtocols
+    ) -> [LiveWorkoutSensorMode] {
+        if supportsProprietary {
+            var modes: [LiveWorkoutSensorMode] = []
+            if watchReady && whoopConnected { modes.append(.fusionWatchWhoop) }
+            if watchReady && helioConnected { modes.append(.fusionWatchHelio) }
+            if watchReady { modes.append(.appleWatchOnly) }
+            if whoopConnected { modes.append(.whoopOnly) }
+            if helioConnected { modes.append(.helioOnly) }
+            return modes.isEmpty ? [.iphoneOnly] : modes
+        } else {
+            var modes: [LiveWorkoutSensorMode] = []
+            if watchReady && helioConnected { modes.append(.fusionWatchBle) }
+            if watchReady { modes.append(.appleWatchOnly) }
+            if helioConnected { modes.append(.bleSensorOnly) }
+            return modes.isEmpty ? [.iphoneOnly] : modes
+        }
+    }
+
+    nonisolated static func recommendedSensorMode(
+        watchReady: Bool,
+        whoopConnected: Bool,
+        helioConnected: Bool,
+        fusionMode: DualSensorFusionMode,
+        whoopActivelyWorn: Bool,
+        helioActivelyWorn: Bool,
+        watchRecentlyWorn: Bool,
+        supportsProprietary: Bool = AppDistributionChannel.supportsProprietaryWearableProtocols
+    ) -> LiveWorkoutSensorMode {
+        if !supportsProprietary {
+            if watchReady && helioConnected {
+                return (fusionMode == .appleWatchPrimary) ? .appleWatchOnly : .fusionWatchBle
+            }
+            if watchReady { return .appleWatchOnly }
+            if helioConnected { return .bleSensorOnly }
+            return .iphoneOnly
+        }
+
+        let preferWhoopOverHelio = whoopConnected && (whoopActivelyWorn || !helioConnected || !helioActivelyWorn)
+        if watchReady {
+            if whoopConnected || helioConnected {
+                let fusionCandidate: LiveWorkoutSensorMode = preferWhoopOverHelio ? .fusionWatchWhoop : .fusionWatchHelio
+                let strapOnlyCandidate: LiveWorkoutSensorMode = preferWhoopOverHelio ? .whoopOnly : .helioOnly
+                switch fusionMode {
+                case .autoBestOfBoth:
+                    // In Modo Fusión, default directly to Dual Fusion so Watch + Strap work together seamlessly!
+                    return fusionCandidate
+                case .whoopPrimary:
+                    // If Watch is actively worn, fuse Watch controls/GPS with WHOOP primary HR; if Watch is off-wrist, strap-only!
+                    return watchRecentlyWorn ? fusionCandidate : strapOnlyCandidate
+                case .appleWatchPrimary:
+                    return .appleWatchOnly
+                }
+            }
+            return .appleWatchOnly
+        }
+
+        if whoopConnected && helioConnected {
+            return preferWhoopOverHelio ? .whoopOnly : .helioOnly
+        }
+        if whoopConnected { return .whoopOnly }
+        if helioConnected { return .helioOnly }
+        return .iphoneOnly
+    }
+
+    // MARK: - Start from iPhone (Auto-Launches Apple Watch in Watch / Fusion Modes!)
 
     func startFromPhone(
         activity: AppleWorkoutActivityDefinition,
         gpsEnabled: Bool,
         poolLengthMeters: Double? = nil,
         customTitle: String? = nil,
+        sensorMode: LiveWorkoutSensorMode? = nil,
         useAppleWatch: Bool = true,
         store: ImprovingStore
     ) {
@@ -260,6 +483,24 @@ final class LiveWorkoutCoordinator {
         }
         recordRecentActivity(activity.id)
 
+        let watchReady = WatchConnectivityBridge.shared.canDeliverToWatch
+        let resolvedSensorMode: LiveWorkoutSensorMode = {
+            if let explicit = sensorMode { return explicit }
+            let proprietary = AppDistributionChannel.supportsProprietaryWearableProtocols
+            if useAppleWatch && watchReady {
+                if store.dualSensorFusionMode != .appleWatchPrimary {
+                    if proprietary && store.whoopConnected { return .fusionWatchWhoop }
+                    if proprietary && store.helioConnected { return .fusionWatchHelio }
+                    if !proprietary && store.helioConnected { return .fusionWatchBle }
+                }
+                return .appleWatchOnly
+            }
+            if proprietary && store.whoopConnected { return .whoopOnly }
+            if proprietary && store.helioConnected { return .helioOnly }
+            if !proprietary && store.helioConnected { return .bleSensorOnly }
+            return .iphoneOnly
+        }()
+
         beginLocalSession(
             sessionId: sid,
             activity: activity,
@@ -268,13 +509,16 @@ final class LiveWorkoutCoordinator {
             poolLengthMeters: resolvedPool,
             startedAt: now,
             fromWatch: false,
+            sensorMode: resolvedSensorMode,
             store: store
         )
 
         // Bidirectional Launch: Wake up & start ImprovingWatch when enabled & paired (skipped cleanly when training
-        // with Helio Strap / WHOOP BLE or without Apple Watch!).
-        if useAppleWatch && WatchConnectivityBridge.shared.canDeliverToWatch {
-            watchLaunchNote = "Abriendo Apple Watch…"
+        // strictly with WHOOP BLE / Helio Strap only or without Apple Watch!).
+        if resolvedSensorMode.launchesAppleWatch && watchReady {
+            watchLaunchNote = resolvedSensorMode.isFusion
+                ? "Abriendo Apple Watch (Modo Fusión)…"
+                : "Abriendo Apple Watch…"
             let cmd = WatchWorkoutRemoteCommand(
                 action: .start,
                 sessionId: sid,
@@ -296,13 +540,22 @@ final class LiveWorkoutCoordinator {
                     try await HealthKitReader.shared.startWatchWorkoutApp(with: hkConfig)
                     if self.isActive && self.sessionId == sid {
                         self.watchMirrorConnected = true
-                        self.activeSourceLabel = "Apple Watch"
-                        self.watchLaunchNote = "Sincronizado con Apple Watch"
+                        if self.selectedSensorMode.isFusion {
+                            self.activeSourceLabel = self.selectedSensorMode.displaySourceLabel
+                            self.watchLaunchNote = self.selectedSensorMode.displaySourceLabel
+                        } else {
+                            self.activeSourceLabel = "Apple Watch"
+                            self.watchLaunchNote = "Sincronizado con Apple Watch"
+                        }
                         self.pushLiveActivity(now: Date(), force: true)
                     }
                 } catch {
                     if self.isActive && self.sessionId == sid && !self.watchMirrorConnected {
-                        self.watchLaunchNote = "Apple Watch no disponible ahora · Grabando en iPhone"
+                        if self.selectedSensorMode.isFusion, let strap = self.selectedSensorMode.shortStrapName {
+                            self.watchLaunchNote = "Watch no disponible · FC activa vía \(strap)"
+                        } else {
+                            self.watchLaunchNote = "Apple Watch no disponible ahora · Grabando en iPhone"
+                        }
                     }
                 }
             }
@@ -319,6 +572,7 @@ final class LiveWorkoutCoordinator {
         poolLengthMeters: Double,
         startedAt: Date,
         fromWatch: Bool,
+        sensorMode: LiveWorkoutSensorMode,
         store: ImprovingStore
     ) {
         terminatedSessionIds.remove(sessionId)
@@ -343,6 +597,11 @@ final class LiveWorkoutCoordinator {
         self.poolLengthMeters = poolLengthMeters
         self.startedFromWatch = fromWatch
         self.watchMirrorConnected = fromWatch
+        self.selectedSensorMode = sensorMode
+        self.fusionPrefersStrapHr = (store.dualSensorFusionMode != .appleWatchPrimary)
+        self.lastPrimaryHrChannelDate = nil
+        self.lastSecondaryHrChannelDate = nil
+        self.activeHrChannelLabel = nil
         self.startDate = startedAt
         self.lastResumeDate = startedAt
         self.accumulatedActiveSec = 0
@@ -369,11 +628,20 @@ final class LiveWorkoutCoordinator {
         self.zoneSeconds6 = [0, 0, 0, 0, 0, 0]
 
         let initialHr: Int? = {
-            if fromWatch { return nil }
-            if AppDistributionChannel.supportsProprietaryWearableProtocols, let bandHr = store.activeLiveBandHrBpm {
-                return bandHr
+            switch sensorMode {
+            case .appleWatchOnly:
+                return nil
+            case .whoopOnly:
+                return AppDistributionChannel.supportsProprietaryWearableProtocols ? store.whoopLiveHrBpm : nil
+            case .helioOnly, .bleSensorOnly:
+                return store.helioTelemetry.liveHrBpm
+            case .fusionWatchWhoop:
+                return AppDistributionChannel.supportsProprietaryWearableProtocols ? store.whoopLiveHrBpm : nil
+            case .fusionWatchHelio, .fusionWatchBle:
+                return store.helioTelemetry.liveHrBpm
+            case .iphoneOnly:
+                return store.currentDaySummary?.liveHrBpm
             }
-            return store.currentDaySummary?.liveHrBpm
         }()
         self.latestHrBpm = initialHr
         self.liveZoneIndex = initialHr.map {
@@ -381,16 +649,13 @@ final class LiveWorkoutCoordinator {
         } ?? 0
         self.recentHrTrace = initialHr.map { [Double($0)] } ?? []
 
-        if fromWatch {
-            self.activeSourceLabel = "Apple Watch"
-        } else if AppDistributionChannel.supportsProprietaryWearableProtocols && store.whoopConnected {
-            self.activeSourceLabel = "WHOOP BLE"
-        } else if AppDistributionChannel.supportsProprietaryWearableProtocols && store.helioConnected {
-            self.activeSourceLabel = "Helio Strap"
-        } else if gpsEnabled {
+        if sensorMode == .iphoneOnly && gpsEnabled {
             self.activeSourceLabel = "iPhone GPS"
         } else {
-            self.activeSourceLabel = "iPhone"
+            self.activeSourceLabel = sensorMode.displaySourceLabel
+        }
+        if initialHr != nil, let strapCh = sensorMode.strapChannel {
+            self.activeHrChannelLabel = strapCh.shortLabel
         }
 
         gpsTracker.activeElapsedProvider = { [weak self] in
@@ -420,18 +685,41 @@ final class LiveWorkoutCoordinator {
     func handleWatchLiveStarted(_ payload: WatchLiveWorkoutPayload, store: ImprovingStore) {
         terminatedSessionIds.remove(payload.sessionId)
         let resolvedActivity = resolveActivity(from: payload)
-        if isActive && (sessionId == payload.sessionId || (!startedFromWatch && abs((startDate?.timeIntervalSince1970 ?? 0) - payload.startedAtEpoch) < 25)) {
-            // Confirm handshake for iPhone-initiated session!
+        if isActive && (sessionId == payload.sessionId || (!startedFromWatch && selectedSensorMode.launchesAppleWatch && abs((startDate?.timeIntervalSince1970 ?? 0) - payload.startedAtEpoch) < 25)) {
+            // Confirm handshake for iPhone-initiated session (preserve Fusion label when active!)
             watchMirrorConnected = true
-            activeSourceLabel = "Apple Watch"
-            watchLaunchNote = "Sincronizado con Apple Watch"
+            if selectedSensorMode.isFusion {
+                activeSourceLabel = selectedSensorMode.displaySourceLabel
+                watchLaunchNote = selectedSensorMode.displaySourceLabel
+            } else {
+                activeSourceLabel = "Apple Watch"
+                watchLaunchNote = "Sincronizado con Apple Watch"
+            }
             if payload.liveHrBpm > 30 {
-                ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch")
+                ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch", channel: .appleWatch)
             }
             pushLiveActivity(now: Date(), force: true)
             return
         }
         if isActive { return }
+
+        // If user started directly on Apple Watch while in Fusion mode with an actively connected & worn strap,
+        // promote the mirrored session into Dual-Sensor Fusion automatically!
+        let watchStartMode: LiveWorkoutSensorMode = {
+            let proprietary = AppDistributionChannel.supportsProprietaryWearableProtocols
+            if store.dualSensorFusionMode != .appleWatchPrimary {
+                if proprietary && store.whoopConnected && store.whoopSkinContactDetected != false {
+                    return .fusionWatchWhoop
+                }
+                if proprietary && store.helioConnected && !store.helioTelemetry.skinContactLost {
+                    return .fusionWatchHelio
+                }
+                if !proprietary && store.helioConnected && !store.helioTelemetry.skinContactLost {
+                    return .fusionWatchBle
+                }
+            }
+            return .appleWatchOnly
+        }()
 
         let started = Date(timeIntervalSince1970: payload.startedAtEpoch)
         beginLocalSession(
@@ -442,11 +730,14 @@ final class LiveWorkoutCoordinator {
             poolLengthMeters: payload.poolLengthMeters ?? poolLengthMeters,
             startedAt: started,
             fromWatch: true,
+            sensorMode: watchStartMode,
             store: store
         )
-        watchLaunchNote = "Iniciado desde Apple Watch"
+        watchLaunchNote = watchStartMode.isFusion
+            ? watchStartMode.displaySourceLabel
+            : "Iniciado desde Apple Watch"
         if payload.liveHrBpm > 30 {
-            ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch")
+            ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch", channel: .appleWatch)
         }
         watchReportedActiveKcal = max(watchReportedActiveKcal, payload.activeKcal)
         if let dm = payload.distanceMeters, dm > 0 {
@@ -477,12 +768,19 @@ final class LiveWorkoutCoordinator {
             handleWatchLiveStarted(payload, store: store)
         }
         guard isActive else { return }
+        // Never allow an unrelated Watch packet to hijack a strap-only (.whoopOnly/.helioOnly/.bleSensorOnly) workout!
+        guard payload.sessionId == sessionId || startedFromWatch || selectedSensorMode.launchesAppleWatch else { return }
 
         watchMirrorConnected = true
-        if activeSourceLabel == "iPhone" || activeSourceLabel == "iPhone GPS" {
-            activeSourceLabel = "Apple Watch"
+        if selectedSensorMode.isFusion {
+            activeSourceLabel = selectedSensorMode.displaySourceLabel
+            watchLaunchNote = selectedSensorMode.displaySourceLabel
+        } else {
+            if activeSourceLabel == "iPhone" || activeSourceLabel == "iPhone GPS" {
+                activeSourceLabel = "Apple Watch"
+            }
+            watchLaunchNote = "Sincronizado con Apple Watch"
         }
-        watchLaunchNote = "Sincronizado con Apple Watch"
 
         let now = Date()
         if payload.isPaused != isPaused {
@@ -501,14 +799,14 @@ final class LiveWorkoutCoordinator {
             watchReportedSwimStrokes = strokes
         }
         if payload.liveHrBpm > 30 {
-            ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch", at: now)
+            ingestLiveHeartRate(bpm: payload.liveHrBpm, sourceName: "Apple Watch", channel: .appleWatch, at: now)
         }
     }
 
     func handleWatchLiveEnded(_ payload: WatchLiveWorkoutPayload, store: ImprovingStore) {
         terminatedSessionIds.insert(payload.sessionId)
         guard isActive else { return }
-        guard payload.sessionId == sessionId || startedFromWatch else { return }
+        guard payload.sessionId == sessionId || startedFromWatch || (watchMirrorConnected && selectedSensorMode.launchesAppleWatch) else { return }
         // If user ended directly on Watch (not triggered by our iPhone finish), close iPhone live view cleanly
         // and archive any exercises logged on iPhone so they auto-attach to the Watch HKWorkout!
         if !isFinishing {
@@ -662,16 +960,61 @@ final class LiveWorkoutCoordinator {
         )
     }
 
-    // MARK: - Live HR Ingestion (Watch + BLE Sensors)
+    // MARK: - Live HR Ingestion (Dual-Sensor Fusion Arbitration + Strict Single-Sensor Isolation)
 
-    func ingestLiveHeartRate(bpm: Int, sourceName: String? = nil, at now: Date = Date()) {
+    func ingestLiveHeartRate(
+        bpm: Int,
+        sourceName: String? = nil,
+        channel: LiveWorkoutHrChannel = .unspecified,
+        at now: Date = Date()
+    ) {
         guard isActive, (30...235).contains(bpm) else { return }
-        latestHrBpm = bpm
-        if let src = sourceName, !src.isEmpty {
-            if src == "Apple Watch" || activeSourceLabel == "iPhone" || activeSourceLabel == "iPhone GPS" {
+        let resolvedChannel: LiveWorkoutHrChannel = (channel == .unspecified)
+            ? LiveWorkoutHrChannel.infer(from: sourceName)
+            : channel
+
+        switch selectedSensorMode {
+        case .appleWatchOnly:
+            guard resolvedChannel == .appleWatch || resolvedChannel == .unspecified else { return }
+            activeHrChannelLabel = "Apple Watch"
+        case .whoopOnly:
+            guard resolvedChannel == .whoopBle || resolvedChannel == .unspecified else { return }
+            activeHrChannelLabel = LiveWorkoutHrChannel.whoopBle.shortLabel
+        case .helioOnly:
+            guard resolvedChannel == .helioBle || resolvedChannel == .unspecified else { return }
+            activeHrChannelLabel = LiveWorkoutHrChannel.helioBle.shortLabel
+        case .bleSensorOnly:
+            guard resolvedChannel == .genericBle || resolvedChannel == .helioBle || resolvedChannel == .unspecified else { return }
+            activeHrChannelLabel = LiveWorkoutHrChannel.genericBle.shortLabel
+        case .iphoneOnly:
+            if let src = sourceName, !src.isEmpty, activeSourceLabel == "iPhone" || activeSourceLabel == "iPhone GPS" {
                 activeSourceLabel = src
             }
+            if resolvedChannel != .unspecified {
+                activeHrChannelLabel = resolvedChannel.shortLabel
+            }
+        case .fusionWatchWhoop, .fusionWatchHelio, .fusionWatchBle:
+            guard let expectedStrap = selectedSensorMode.strapChannel else { return }
+            let isAllowed = (resolvedChannel == .appleWatch || resolvedChannel == expectedStrap || resolvedChannel == .unspecified)
+            guard isAllowed else { return }
+
+            let primaryChannel: LiveWorkoutHrChannel = fusionPrefersStrapHr ? expectedStrap : .appleWatch
+            if resolvedChannel == primaryChannel || resolvedChannel == .unspecified {
+                lastPrimaryHrChannelDate = now
+                activeHrChannelLabel = primaryChannel.shortLabel
+            } else {
+                // Secondary channel in Fusion: stay silent while primary is healthy (< 8 s); take over seamlessly on dropout!
+                if let lastPrimary = lastPrimaryHrChannelDate,
+                   now.timeIntervalSince(lastPrimary) < Self.fusionFailoverTimeoutSec {
+                    return
+                }
+                lastSecondaryHrChannelDate = now
+                activeHrChannelLabel = "\(resolvedChannel.shortLabel) (respaldo)"
+            }
+            activeSourceLabel = selectedSensorMode.displaySourceLabel
         }
+
+        latestHrBpm = bpm
         guard !isPaused else { return }
 
         let dtSec: Int = {
@@ -981,6 +1324,10 @@ final class LiveWorkoutCoordinator {
         startedFromWatch = false
         isProVbtModeActive = false
         watchLaunchNote = nil
+        activeHrChannelLabel = nil
+        selectedSensorMode = .iphoneOnly
+        lastPrimaryHrChannelDate = nil
+        lastSecondaryHrChannelDate = nil
         gpsTracker.stop()
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false

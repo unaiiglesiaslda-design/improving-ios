@@ -102,7 +102,7 @@ extension ImprovingStore {
             .filter { hiddenJournalHabitIds.contains($0.id) }
             .map(\.title)
 
-        return [
+        var dict: [String: Any] = [
             "tema_oscuro": isDarkModeActive,
             "pestanas_visibles": visibleTabNames,
             "inicio_compacto": homeLayout.isCompactMode,
@@ -123,21 +123,8 @@ extension ImprovingStore {
             "ocultar_datos_personales_ia": redactPIIFromAI,
             "bloqueo_biometrico_faceid": biometricAppLockEnabled,
             "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
-            "modo_fusion_sensores": dualSensorFusionMode.displayName,
-            "cambio_automatico_sensor": autoSensorModeSwitchingEnabled,
             "metodo_vfc": AppDistributionChannel.displayName(for: hrvCalculationMethod),
             "vfc_respiracion_matutina": useMindfulMorningHrv,
-            "ubicacion_whoop": whoopWearPlacementMode.displayName,
-            "whoop_broadcast_fc": whoopBroadcastHrEnabled,
-            "whoop_sincronizar_alarma": whoopFirmwareAlarmSyncEnabled,
-            "whoop_haptica_entrenos": whoopWorkoutHapticsEnabled,
-            "whoop_haptica_dlmo": whoopCircadianDlmoHapticEnabled,
-            "auto_deteccion_entrenos_whoop": notificationSettings.autoWhoopWorkoutDetectionEnabled,
-            "helio_modo_directo_0xfee0": helioTelemetry.isChannelAuthenticated,
-            "helio_colocacion": helioTelemetry.placementIsBicep ? "Bíceps" : "Muñeca",
-            "helio_alarma_inteligente": notificationSettings.helioSmartAlarmEnabled,
-            "helio_auto_deteccion_entrenos": notificationSettings.autoHelioWorkoutDetectionEnabled,
-            "helio_exportar_apple_salud": helioTelemetry.autoExportHealthKitEnabled,
             "alarma_inteligente_activa": smartAlarmEnabled,
             "alarma_hora": alarmHHmm,
             "alarma_ventana_min": notificationSettings.smartAlarmWindowMinutes,
@@ -161,6 +148,22 @@ extension ImprovingStore {
             "calendario_permite_escribir_ia": calendarAllowCoachWrites,
             "seguimiento_ciclo_activo": cycleTrackingSettings.isEnabled
         ]
+        if AppDistributionChannel.supportsProprietaryWearableProtocols {
+            dict["modo_fusion_sensores"] = dualSensorFusionMode.displayName
+            dict["cambio_automatico_sensor"] = autoSensorModeSwitchingEnabled
+            dict["ubicacion_whoop"] = whoopWearPlacementMode.displayName
+            dict["whoop_broadcast_fc"] = whoopBroadcastHrEnabled
+            dict["whoop_sincronizar_alarma"] = whoopFirmwareAlarmSyncEnabled
+            dict["whoop_haptica_entrenos"] = whoopWorkoutHapticsEnabled
+            dict["whoop_haptica_dlmo"] = whoopCircadianDlmoHapticEnabled
+            dict["auto_deteccion_entrenos_whoop"] = notificationSettings.autoWhoopWorkoutDetectionEnabled
+            dict["helio_modo_directo_0xfee0"] = helioTelemetry.isChannelAuthenticated
+            dict["helio_colocacion"] = helioTelemetry.placementIsBicep ? "Bíceps" : "Muñeca"
+            dict["helio_alarma_inteligente"] = notificationSettings.helioSmartAlarmEnabled
+            dict["helio_auto_deteccion_entrenos"] = notificationSettings.autoHelioWorkoutDetectionEnabled
+            dict["helio_exportar_apple_salud"] = helioTelemetry.autoExportHealthKitEnabled
+        }
+        return dict
     }
 
     // MARK: - 2. Real Wearable HR Window Extractor (WHOOP BLE + Live HealthKit / Watch / Helio + WatchRaw Fallback)

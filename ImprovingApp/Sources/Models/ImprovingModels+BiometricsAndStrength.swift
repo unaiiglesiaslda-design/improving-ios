@@ -356,7 +356,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
 
 // MARK: - Dual-Sensor Fusion (WHOOP 4.0 / 5.0 Direct BLE + Apple Watch HealthKit)
 
-enum DualSensorFusionMode: String, Codable, CaseIterable, Identifiable, Hashable {
+enum DualSensorFusionMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case autoBestOfBoth = "autoBestOfBoth"
     case whoopPrimary = "whoopPrimary"
     case appleWatchPrimary = "appleWatchPrimary"
@@ -860,6 +860,99 @@ struct WorkoutRoutineExercise: Identifiable, Codable, Equatable, Hashable {
     var defaultWeightKg: Double
     var primaryMuscles: [MuscleGroupKind]
     var secondaryMuscles: [MuscleGroupKind]
+    /// Exact AI-scanned biomechanical muscle activation breakdown summing to 100% (optional for legacy routines).
+    var muscleBreakdown: [MuscleShareEntry]? = nil
+    /// `.reps` (default) or `.time` for isometrics / carries (plancha, cuelgue, granjero).
+    var trackingMode: ExerciseTrackingMode? = nil
+    /// Target duration in seconds when `trackingMode == .time`.
+    var targetDurationSeconds: Int? = nil
+    /// True when the movement is performed unilaterally (1 arm / 1 leg at a time).
+    var isUnilateral: Bool? = nil
+    /// Short biomechanical rationale returned by the AI scanner.
+    var aiExplanation: String? = nil
+    /// True when broken down by live AI (on-device Apple Intelligence or Gemini in TestFlight).
+    var scannedByAI: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, targetSets, targetReps, defaultWeightKg, primaryMuscles, secondaryMuscles
+        case muscleBreakdown, trackingMode, targetDurationSeconds, isUnilateral, aiExplanation, scannedByAI
+    }
+
+    init(
+        id: String,
+        name: String,
+        targetSets: Int,
+        targetReps: Int,
+        defaultWeightKg: Double,
+        primaryMuscles: [MuscleGroupKind],
+        secondaryMuscles: [MuscleGroupKind],
+        muscleBreakdown: [MuscleShareEntry]? = nil,
+        trackingMode: ExerciseTrackingMode? = nil,
+        targetDurationSeconds: Int? = nil,
+        isUnilateral: Bool? = nil,
+        aiExplanation: String? = nil,
+        scannedByAI: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.targetSets = targetSets
+        self.targetReps = targetReps
+        self.defaultWeightKg = defaultWeightKg
+        self.primaryMuscles = primaryMuscles
+        self.secondaryMuscles = secondaryMuscles
+        self.muscleBreakdown = muscleBreakdown
+        self.trackingMode = trackingMode
+        self.targetDurationSeconds = targetDurationSeconds
+        self.isUnilateral = isUnilateral
+        self.aiExplanation = aiExplanation
+        self.scannedByAI = scannedByAI
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        targetSets = try c.decodeIfPresent(Int.self, forKey: .targetSets) ?? 3
+        targetReps = try c.decodeIfPresent(Int.self, forKey: .targetReps) ?? 10
+        defaultWeightKg = try c.decodeIfPresent(Double.self, forKey: .defaultWeightKg) ?? 0
+        primaryMuscles = try c.decodeIfPresent([MuscleGroupKind].self, forKey: .primaryMuscles) ?? []
+        secondaryMuscles = try c.decodeIfPresent([MuscleGroupKind].self, forKey: .secondaryMuscles) ?? []
+        muscleBreakdown = try c.decodeIfPresent([MuscleShareEntry].self, forKey: .muscleBreakdown)
+        trackingMode = try c.decodeIfPresent(ExerciseTrackingMode.self, forKey: .trackingMode)
+        targetDurationSeconds = try c.decodeIfPresent(Int.self, forKey: .targetDurationSeconds)
+        isUnilateral = try c.decodeIfPresent(Bool.self, forKey: .isUnilateral)
+        aiExplanation = try c.decodeIfPresent(String.self, forKey: .aiExplanation)
+        scannedByAI = try c.decodeIfPresent(Bool.self, forKey: .scannedByAI)
+    }
+
+    var effectiveTrackingMode: ExerciseTrackingMode {
+        trackingMode ?? .reps
+    }
+
+    /// Returns the exact 100%-normalized muscle breakdown (preferring AI-scanned shares, falling back cleanly
+    /// to `primaryMuscles` + `secondaryMuscles` or deterministic biomechanics).
+    var effectiveMuscleBreakdown: [MuscleShareEntry] {
+        if let explicit = muscleBreakdown, !explicit.isEmpty {
+            return GeminiCoachService.normalizeMuscleShares(explicit)
+        }
+        var built: [MuscleShareEntry] = []
+        let primSet = Set(primaryMuscles)
+        let cleanSec = secondaryMuscles.filter { !primSet.contains($0) }
+        if !primaryMuscles.isEmpty {
+            let pool = cleanSec.isEmpty ? 100 : 70
+            let per = max(1, pool / primaryMuscles.count)
+            built.append(contentsOf: primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: per, isPrimary: true) })
+        }
+        if !cleanSec.isEmpty {
+            let pool = primaryMuscles.isEmpty ? 100 : 30
+            let per = max(1, pool / cleanSec.count)
+            built.append(contentsOf: cleanSec.map { MuscleShareEntry(muscle: $0, sharePct: per, isPrimary: false) })
+        }
+        if built.isEmpty {
+            return GeminiCoachService.normalizeMuscleShares(GeminiCoachService.inferBiomechanicalMuscles(for: name))
+        }
+        return GeminiCoachService.normalizeMuscleShares(built)
+    }
 }
 
 struct WorkoutRoutineTemplate: Identifiable, Codable, Equatable, Hashable {
@@ -936,10 +1029,12 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
     var rir: Int? = nil
     var durationSeconds: Int? = nil
     var workoutId: String? = nil
+    /// Exact AI-scanned muscle activation breakdown summing to 100% (used to weight anatomical muscle fatigue precisely).
+    var muscleShares: [MuscleShareEntry]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, dateIso, exercise, reps, weightKg, primaryMuscles, secondaryMuscles, completed
-        case setKind, rpe, rir, durationSeconds, workoutId
+        case setKind, rpe, rir, durationSeconds, workoutId, muscleShares
     }
 
     init(
@@ -955,7 +1050,8 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         rpe: Int? = nil,
         rir: Int? = nil,
         durationSeconds: Int? = nil,
-        workoutId: String? = nil
+        workoutId: String? = nil,
+        muscleShares: [MuscleShareEntry]? = nil
     ) {
         self.id = id
         self.dateIso = dateIso
@@ -970,6 +1066,7 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         self.rir = rir
         self.durationSeconds = durationSeconds
         self.workoutId = workoutId
+        self.muscleShares = muscleShares
     }
 
     init(from decoder: Decoder) throws {
@@ -987,6 +1084,7 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         rir = try c.decodeIfPresent(Int.self, forKey: .rir)
         durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
         workoutId = try c.decodeIfPresent(String.self, forKey: .workoutId)
+        muscleShares = try c.decodeIfPresent([MuscleShareEntry].self, forKey: .muscleShares)
     }
 
     /// Epley 1-Rep Max estimation (`weight * (1 + reps / 30)`).

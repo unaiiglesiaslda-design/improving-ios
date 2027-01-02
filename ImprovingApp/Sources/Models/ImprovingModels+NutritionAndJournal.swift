@@ -29,6 +29,7 @@ enum JournalImpactTarget: String, CaseIterable, Identifiable {
 
 enum JournalTrendWindow: Int, CaseIterable, Identifiable {
     case days30 = 30
+    case days90 = 90
     case months6 = 180
     case all = 3650
 
@@ -37,6 +38,7 @@ enum JournalTrendWindow: Int, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .days30: return "30 días"
+        case .days90: return "90 días"
         case .months6: return "6 meses"
         case .all: return "Todo"
         }
@@ -65,6 +67,11 @@ struct JournalHabitImpactItem: Identifiable, Equatable {
     var statisticalBadge: String? = nil
     var fdrQValue: Double? = nil
     var isConfounderAdjusted: Bool = false
+    var marginOfError: Int? = nil
+    var rawImpactDelta: Double? = nil
+    var shrinkageWeight: Double? = nil
+    var anchorDateIso: String? = nil
+    var causalAlignmentLabel: String? = nil
 
     var daysRemainingFor30d: Int {
         max(30 - max(loggedDaysCount, daysSpanCount), 0)

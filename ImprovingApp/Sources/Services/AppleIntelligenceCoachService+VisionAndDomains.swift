@@ -392,9 +392,14 @@ extension AppleIntelligenceCoachService {
         if #available(iOS 26.0, *), Self.isAvailableNow {
             let validMuscles = MuscleGroupKind.allCases.map(\.rawValue).joined(separator: ", ")
             let instructions = """
-            Eres especialista en biomecánica y entrenamiento de fuerza en español.
-            Interpreta los ejercicios del texto del usuario (nombre estándar, modo 'reps' o 'time', series indicadas sin inventarlas, grupos musculares de la lista exacta [\(validMuscles)] con porcentajes sumando 100, y una nota biomecánica breve de 1 frase).
-            Si no se indican series ni peso, deja la lista de series vacía.
+            Eres especialista en biomecánica deportiva (evidencia EMG) y entrenamiento de fuerza en español.
+            Escanea y desglosa con máxima precisión todos los ejercicios del texto del usuario:
+            - name: nombre limpio en español conservando ángulo, agarre y material si se indicaron.
+            - trackingMode: 'reps' para levantamientos o 'time' para isométricos/planchas/carries.
+            - isUnilateral: true si trabaja un brazo o una pierna a la vez (remo a una mano, búlgara, zancadas, curl alterno, jalón unilateral); false si es bilateral.
+            - muscles: lista exacta de [\(validMuscles)] con porcentajes realistas sumando 100% (diferencia inclinación, agarre supino/prono/cerrado, sumo vs rumano, aislamientos vs compuestos).
+            - sets: solo series explícitamente indicadas por el usuario (vacío si solo dio nombres).
+            - note: 1 frase biomecánica breve en español.
             """
             do {
                 let session = LanguageModelSession(model: SystemLanguageModel.default) { instructions }
@@ -409,7 +414,7 @@ extension AppleIntelligenceCoachService {
                     guard !cleanName.isEmpty else { continue }
                     let mode: ExerciseTrackingMode = explicitTrackingMode ?? (ex.trackingMode.lowercased().contains("time") ? .time : .reps)
                     var shares: [MuscleShareEntry] = ex.muscles.compactMap { m in
-                        guard let kind = Self.matchMuscleKind(m.muscle) else { return nil }
+                        guard let kind = GeminiCoachService.resolveMuscleKind(m.muscle) ?? Self.matchMuscleKind(m.muscle) else { return nil }
                         return MuscleShareEntry(muscle: kind, sharePct: max(5, m.sharePct), isPrimary: m.isPrimary)
                     }
                     if shares.isEmpty {
@@ -428,6 +433,7 @@ extension AppleIntelligenceCoachService {
                             }
                         }
                     }()
+                    let isUni = ex.isUnilateral || GeminiCoachService.isLikelyUnilateralExercise(cleanName)
                     mapped.append(WorkoutExerciseEntry(
                         name: cleanName,
                         trackingMode: mode,
@@ -435,7 +441,8 @@ extension AppleIntelligenceCoachService {
                         muscleBreakdown: normShares,
                         aiExplanation: GeminiCoachService.sanitizeDirectHumanText(ex.note),
                         detectedByAI: true,
-                        rawInputNote: trimmed
+                        rawInputNote: trimmed,
+                        isUnilateral: isUni
                     ))
                 }
                 if !mapped.isEmpty {
@@ -589,6 +596,8 @@ struct AppleStrengthExerciseOutput {
     var name: String
     @Guide(description: "'reps' para levantamientos o 'time' para isométricos/planchas")
     var trackingMode: String
+    @Guide(description: "true si trabaja un brazo o pierna a la vez (unilateral); false si es bilateral")
+    var isUnilateral: Bool
     @Guide(description: "Músculos implicados sumando 100%")
     var muscles: [AppleStrengthMuscleOutput]
     @Guide(description: "Series explícitamente mencionadas por el usuario (vacío si solo dio el nombre)")

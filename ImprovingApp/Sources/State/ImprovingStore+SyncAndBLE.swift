@@ -2635,7 +2635,8 @@ extension ImprovingStore {
                         }
                         if self.liveWorkout.isActive {
                             let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
-                            self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, at: ts)
+                            let ch: LiveWorkoutHrChannel = AppDistributionChannel.supportsProprietaryWearableProtocols ? .whoopBle : .genericBle
+                            self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, channel: ch, at: ts)
                         }
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
@@ -2706,7 +2707,8 @@ extension ImprovingStore {
                         }
                         if self.liveWorkout.isActive {
                             let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "WHOOP BLE" : "Sensor BLE"
-                            self.liveWorkout.ingestLiveHeartRate(bpm: realHr, sourceName: src, at: frameDate)
+                            let ch: LiveWorkoutHrChannel = AppDistributionChannel.supportsProprietaryWearableProtocols ? .whoopBle : .genericBle
+                            self.liveWorkout.ingestLiveHeartRate(bpm: realHr, sourceName: src, channel: ch, at: frameDate)
                         }
                         self.ingestLiveHrIntoCardioCoach(realHr, now: frameDate)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: frameDate)
@@ -3303,6 +3305,14 @@ extension ImprovingStore {
                     self.clearPreviewSeededArtifactsOnRealData()
                 }
 
+                // Route Helio BLE HR to active live workout even if WHOOP is also connected (only while skin contact is intact);
+                // `LiveWorkoutCoordinator` strictly filters by `selectedSensorMode` (only accepts Helio in `.helioOnly` / `.fusionWatchHelio` / `.bleSensorOnly` / `.fusionWatchBle`).
+                if !lostContact && self.liveWorkout.isActive {
+                    let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
+                    let ch: LiveWorkoutHrChannel = AppDistributionChannel.supportsProprietaryWearableProtocols ? .helioBle : .genericBle
+                    self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, channel: ch, at: ts)
+                }
+
                 if !whoopActivelyWorn {
                     if self.phoneBleHrBroadcasterEnabled {
                         self.phoneHrBroadcaster.update(heartRate: bpm)
@@ -3312,10 +3322,6 @@ extension ImprovingStore {
                     }
                     if self.helioLiveWorkout.isActive {
                         self.helioLiveWorkout.ingestLiveHeartRate(bpm: bpm, at: ts)
-                    }
-                    if self.liveWorkout.isActive {
-                        let src = AppDistributionChannel.supportsProprietaryWearableProtocols ? "Helio Strap" : "Sensor BLE"
-                        self.liveWorkout.ingestLiveHeartRate(bpm: bpm, sourceName: src, at: ts)
                     }
                     if self.liveBiofeedback.cardioActive {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
